@@ -1,0 +1,608 @@
+import type { RefObject } from "react";
+import {
+  AlertCircle,
+  CheckCircle2,
+  ChevronDown,
+  Loader2,
+  Plug,
+  Sparkles,
+} from "lucide-react";
+import {
+  EXAMPLE_TOPICS,
+  SUBJECT_OPTIONS,
+  VOICE_OPTIONS,
+  type AspectRatio,
+  type ConnectionStatus,
+  type RenderQuality,
+  type ScienceSubject,
+  type StudioMode,
+  type VideoLength,
+  type VoiceId,
+} from "../types";
+
+interface LeftPanelProps {
+  mode: StudioMode;
+  onModeChange: (value: StudioMode) => void;
+  topic: string;
+  onTopicChange: (value: string) => void;
+  topicInputRef: RefObject<HTMLTextAreaElement | null>;
+  subject: ScienceSubject;
+  onSubjectChange: (value: ScienceSubject) => void;
+  videoLength: VideoLength;
+  onVideoLengthChange: (value: VideoLength) => void;
+  aspectRatio: AspectRatio;
+  onAspectRatioChange: (value: AspectRatio) => void;
+  voice: VoiceId;
+  onVoiceChange: (value: VoiceId) => void;
+  quality: RenderQuality;
+  onQualityChange: (value: RenderQuality) => void;
+  enable3D: boolean;
+  onEnable3DChange: (value: boolean) => void;
+  enableSciencePacks: boolean;
+  onEnableSciencePacksChange: (value: boolean) => void;
+  subtitles: boolean;
+  onSubtitlesChange: (value: boolean) => void;
+  autoHeal: boolean;
+  onAutoHealChange: (value: boolean) => void;
+  backendUrl: string;
+  onBackendUrlChange: (value: string) => void;
+  connectionStatus: ConnectionStatus;
+  onTestConnection: () => void;
+  onOpenBackendSetup: () => void;
+  isGenerating: boolean;
+  generationError: string | null;
+  onGenerate: () => void;
+}
+
+export function LeftPanel({
+  mode,
+  onModeChange,
+  topic,
+  onTopicChange,
+  topicInputRef,
+  subject,
+  onSubjectChange,
+  videoLength,
+  onVideoLengthChange,
+  aspectRatio,
+  onAspectRatioChange,
+  voice,
+  onVoiceChange,
+  quality,
+  onQualityChange,
+  enable3D,
+  onEnable3DChange,
+  enableSciencePacks,
+  onEnableSciencePacksChange,
+  subtitles,
+  onSubtitlesChange,
+  autoHeal,
+  onAutoHealChange,
+  backendUrl,
+  onBackendUrlChange,
+  connectionStatus,
+  onTestConnection,
+  onOpenBackendSetup,
+  isGenerating,
+  generationError,
+  onGenerate,
+}: LeftPanelProps) {
+  const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    if ((e.metaKey || e.ctrlKey) && e.key === "Enter" && !isGenerating && topic.trim()) {
+      e.preventDefault();
+      onGenerate();
+    }
+  };
+
+  return (
+    <aside className="bg-[#0E1420] border-b lg:border-b-0 lg:border-r border-slate-800/90 flex flex-col">
+      <div className="p-5 sm:p-6 space-y-5 flex-1">
+        {/* Studio Mode Switch */}
+        <section className="space-y-2">
+          <div className="flex items-baseline justify-between gap-2">
+            <span className="text-sm font-semibold text-slate-100 tracking-wide">
+              Production Mode
+            </span>
+            <span className="text-xs text-slate-500">
+              {mode === "lesson" ? "Multi-engine tutor" : "Quick single clip"}
+            </span>
+          </div>
+          <div
+            role="radiogroup"
+            aria-label="Production mode"
+            className="grid grid-cols-2 gap-1.5 p-1 rounded-lg bg-[#090D14] border border-slate-800/90"
+          >
+            <button
+              type="button"
+              role="radio"
+              aria-checked={mode === "lesson"}
+              onClick={() => onModeChange("lesson")}
+              className={`px-3 py-2 rounded-md text-xs font-medium transition-colors whitespace-nowrap cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#FF6B00] ${
+                mode === "lesson"
+                  ? "bg-slate-800 text-white shadow-sm"
+                  : "text-slate-400 hover:text-slate-200"
+              }`}
+            >
+              Full Lesson <span className="text-slate-400 ml-1">3–6 scenes</span>
+            </button>
+            <button
+              type="button"
+              role="radio"
+              aria-checked={mode === "single"}
+              onClick={() => onModeChange("single")}
+              className={`px-3 py-2 rounded-md text-xs font-medium transition-colors whitespace-nowrap cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#FF6B00] ${
+                mode === "single"
+                  ? "bg-slate-800 text-white shadow-sm"
+                  : "text-slate-400 hover:text-slate-200"
+              }`}
+            >
+              Single Scene
+            </button>
+          </div>
+        </section>
+
+        {/* Step 1: Topic Input */}
+        <section className="space-y-2">
+          <div className="flex items-baseline justify-between gap-2">
+            <label
+              htmlFor="topic-input"
+              className="text-sm font-semibold text-slate-100 tracking-wide"
+            >
+              Lesson Topic or Prompt
+            </label>
+            <span className="text-xs text-slate-500 tabular-nums">
+              {topic.length} / 2000
+            </span>
+          </div>
+
+          <textarea
+            ref={topicInputRef}
+            id="topic-input"
+            rows={4}
+            maxLength={2000}
+            value={topic}
+            onChange={(e) => onTopicChange(e.target.value)}
+            onKeyDown={handleKeyDown}
+            placeholder="Explain any topic: e.g. Spanish greetings with flashcards, English tenses, binary search, or polar covalent bonding"
+            className="w-full rounded-lg bg-[#090D14] border border-slate-800 px-3.5 py-3 text-sm leading-relaxed text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-[#FF6B00] focus:ring-1 focus:ring-[#FF6B00] transition-colors resize-y min-h-[104px]"
+          />
+
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-slate-400">
+            <span className="text-slate-500">Examples:</span>
+            {EXAMPLE_TOPICS.map((item, idx) => (
+              <span key={item.title} className="inline-flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    onTopicChange(item.prompt);
+                    if (mode === "lesson") {
+                      onSubjectChange(item.subject);
+                    }
+                  }}
+                  className="text-slate-400 hover:text-[#FF6B00] underline decoration-slate-700 hover:decoration-[#FF6B00] underline-offset-2 transition-colors cursor-pointer"
+                >
+                  {item.title}
+                </button>
+                {idx < EXAMPLE_TOPICS.length - 1 && (
+                  <span aria-hidden="true" className="text-slate-700">
+                    ·
+                  </span>
+                )}
+              </span>
+            ))}
+          </div>
+        </section>
+
+        {/* Subject Focus (Full Lesson mode) */}
+        {mode === "lesson" && (
+          <section className="space-y-2">
+            <label
+              htmlFor="subject-select"
+              className="block text-sm font-semibold text-slate-100 tracking-wide"
+            >
+              Subject / Learning Track
+            </label>
+            <div className="relative">
+              <select
+                id="subject-select"
+                value={subject}
+                onChange={(e) => onSubjectChange(e.target.value as ScienceSubject)}
+                className="w-full appearance-none rounded-lg bg-[#090D14] border border-slate-800 px-3.5 py-2.5 pr-10 text-sm text-slate-100 focus:outline-none focus:border-[#FF6B00] focus:ring-1 focus:ring-[#FF6B00] transition-colors cursor-pointer"
+              >
+                {SUBJECT_OPTIONS.map((option) => (
+                  <option
+                    key={option.id}
+                    value={option.id}
+                    className="bg-[#0E1420] text-slate-100"
+                  >
+                    {option.label}
+                  </option>
+                ))}
+              </select>
+              <ChevronDown
+                className="w-4 h-4 text-slate-400 pointer-events-none absolute right-3 top-1/2 -translate-y-1/2"
+                aria-hidden="true"
+              />
+            </div>
+          </section>
+        )}
+
+        {/* Video Length Selector */}
+        <section className="space-y-2">
+          <span className="block text-sm font-semibold text-slate-100 tracking-wide">
+            Video Length
+          </span>
+          <div
+            role="radiogroup"
+            aria-label="Video length"
+            className="grid grid-cols-3 gap-1 p-1 rounded-lg bg-[#090D14] border border-slate-800/90"
+          >
+            <button
+              type="button"
+              role="radio"
+              aria-checked={videoLength === "short"}
+              onClick={() => onVideoLengthChange("short")}
+              className={`px-2 py-2 rounded-md text-xs font-medium transition-colors whitespace-nowrap cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#FF6B00] ${
+                videoLength === "short"
+                  ? "bg-slate-800 text-white shadow-sm"
+                  : "text-slate-400 hover:text-slate-200"
+              }`}
+            >
+              Short{" "}
+              <span className="text-slate-400 tabular-nums ml-0.5 text-[10px]">
+                {mode === "lesson" ? "(45s)" : "(15s)"}
+              </span>
+            </button>
+            <button
+              type="button"
+              role="radio"
+              aria-checked={videoLength === "medium"}
+              onClick={() => onVideoLengthChange("medium")}
+              className={`px-2 py-2 rounded-md text-xs font-medium transition-colors whitespace-nowrap cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#FF6B00] ${
+                videoLength === "medium"
+                  ? "bg-slate-800 text-white shadow-sm"
+                  : "text-slate-400 hover:text-slate-200"
+              }`}
+            >
+              Medium{" "}
+              <span className="text-slate-400 tabular-nums ml-0.5 text-[10px]">
+                {mode === "lesson" ? "(90s)" : "(30s)"}
+              </span>
+            </button>
+            <button
+              type="button"
+              role="radio"
+              aria-checked={videoLength === "long"}
+              onClick={() => onVideoLengthChange("long")}
+              className={`px-2 py-2 rounded-md text-xs font-medium transition-colors whitespace-nowrap cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#FF6B00] ${
+                videoLength === "long"
+                  ? "bg-slate-800 text-white shadow-sm"
+                  : "text-slate-400 hover:text-slate-200"
+              }`}
+            >
+              Long{" "}
+              <span className="text-slate-400 tabular-nums ml-0.5 text-[10px]">
+                {mode === "lesson" ? "(150s)" : "(60s)"}
+              </span>
+            </button>
+          </div>
+        </section>
+
+        {/* Format & Quality */}
+        <section className="grid grid-cols-2 gap-3">
+          <div className="space-y-2">
+            <span className="block text-xs font-semibold text-slate-300 tracking-wide">
+              Aspect Ratio
+            </span>
+            <div
+              role="radiogroup"
+              aria-label="Aspect ratio"
+              className="grid grid-cols-3 gap-1 p-1 rounded-lg bg-[#090D14] border border-slate-800/90"
+            >
+              <button
+                type="button"
+                role="radio"
+                aria-checked={aspectRatio === "16:9"}
+                onClick={() => onAspectRatioChange("16:9")}
+                className={`px-1.5 py-1.5 rounded-md text-[11px] font-medium tabular-nums transition-colors whitespace-nowrap cursor-pointer ${
+                  aspectRatio === "16:9"
+                    ? "bg-slate-800 text-white shadow-sm"
+                    : "text-slate-400 hover:text-slate-200"
+                }`}
+              >
+                16:9
+              </button>
+              <button
+                type="button"
+                role="radio"
+                aria-checked={aspectRatio === "9:16"}
+                onClick={() => onAspectRatioChange("9:16")}
+                className={`px-1.5 py-1.5 rounded-md text-[11px] font-medium tabular-nums transition-colors whitespace-nowrap cursor-pointer ${
+                  aspectRatio === "9:16"
+                    ? "bg-slate-800 text-white shadow-sm"
+                    : "text-slate-400 hover:text-slate-200"
+                }`}
+              >
+                9:16
+              </button>
+              <button
+                type="button"
+                role="radio"
+                aria-checked={aspectRatio === "1:1"}
+                onClick={() => onAspectRatioChange("1:1")}
+                className={`px-1.5 py-1.5 rounded-md text-[11px] font-medium tabular-nums transition-colors whitespace-nowrap cursor-pointer ${
+                  aspectRatio === "1:1"
+                    ? "bg-slate-800 text-white shadow-sm"
+                    : "text-slate-400 hover:text-slate-200"
+                }`}
+              >
+                1:1
+              </button>
+            </div>
+          </div>
+
+          <div className="space-y-2">
+            <span className="block text-xs font-semibold text-slate-300 tracking-wide">
+              Render Quality
+            </span>
+            <div
+              role="radiogroup"
+              aria-label="Render quality"
+              className="grid grid-cols-2 gap-1 p-1 rounded-lg bg-[#090D14] border border-slate-800/90"
+            >
+              <button
+                type="button"
+                role="radio"
+                aria-checked={quality === "l"}
+                onClick={() => onQualityChange("l")}
+                className={`px-2 py-1.5 rounded-md text-xs font-medium tabular-nums transition-colors whitespace-nowrap cursor-pointer ${
+                  quality === "l"
+                    ? "bg-slate-800 text-white shadow-sm"
+                    : "text-slate-400 hover:text-slate-200"
+                }`}
+              >
+                480p
+              </button>
+              <button
+                type="button"
+                role="radio"
+                aria-checked={quality === "m"}
+                onClick={() => onQualityChange("m")}
+                className={`px-2 py-1.5 rounded-md text-xs font-medium tabular-nums transition-colors whitespace-nowrap cursor-pointer ${
+                  quality === "m"
+                    ? "bg-slate-800 text-white shadow-sm"
+                    : "text-slate-400 hover:text-slate-200"
+                }`}
+              >
+                720p
+              </button>
+            </div>
+          </div>
+        </section>
+
+        {/* Voiceover Selector (Multilingual Edge-TTS) */}
+        <section className="space-y-2">
+          <div className="flex items-baseline justify-between gap-2">
+            <label
+              htmlFor="voice-select"
+              className="block text-sm font-semibold text-slate-100 tracking-wide"
+            >
+              Language &amp; Edge-TTS Voice
+            </label>
+            <span className="text-xs text-slate-400">
+              {VOICE_OPTIONS.find((v) => v.id === voice)?.language ?? "English"}
+            </span>
+          </div>
+          <div className="relative">
+            <select
+              id="voice-select"
+              value={voice}
+              onChange={(e) => onVoiceChange(e.target.value as VoiceId)}
+              className="w-full appearance-none rounded-lg bg-[#090D14] border border-slate-800 px-3.5 py-2.5 pr-10 text-sm text-slate-100 focus:outline-none focus:border-[#FF6B00] focus:ring-1 focus:ring-[#FF6B00] transition-colors cursor-pointer"
+            >
+              {Array.from(new Set(VOICE_OPTIONS.map((v) => v.language))).map((lang) => (
+                <optgroup key={lang} label={lang} className="bg-[#0E1420] text-slate-300">
+                  {VOICE_OPTIONS.filter((v) => v.language === lang).map((option) => (
+                    <option
+                      key={option.id}
+                      value={option.id}
+                      className="bg-[#0E1420] text-slate-100"
+                    >
+                      {option.label}
+                    </option>
+                  ))}
+                </optgroup>
+              ))}
+            </select>
+            <ChevronDown
+              className="w-4 h-4 text-slate-400 pointer-events-none absolute right-3 top-1/2 -translate-y-1/2"
+              aria-hidden="true"
+            />
+          </div>
+          <p className="text-[11px] text-slate-500">
+            Voiceover script &amp; subtitles auto-match{" "}
+            <span className="text-slate-300">
+              {VOICE_OPTIONS.find((v) => v.id === voice)?.language ?? "English"}
+            </span>
+            {VOICE_OPTIONS.find((v) => v.id === voice)?.isRtl
+              ? " (RTL script supported via Noto fonts)"
+              : ""}
+          </p>
+        </section>
+
+        {/* Phase 1 & 2 Automation Toggles */}
+        <section className="space-y-2.5 pt-1">
+          {mode === "lesson" && (
+            <>
+              <label className="flex items-start gap-2.5 text-xs text-slate-300 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={enableSciencePacks}
+                  onChange={(e) => onEnableSciencePacksChange(e.target.checked)}
+                  className="mt-0.5 rounded border-slate-700 bg-[#090D14] accent-[#FF6B00] cursor-pointer"
+                />
+                <span>
+                  <span className="font-medium text-slate-200">All-Subjects Visual Kit</span>
+                  <span className="block text-slate-500">
+                    Routes to Language Cards, Code Walkthroughs, Timelines, Physics, RDKit &amp; SVG
+                  </span>
+                </span>
+              </label>
+
+              <label className="flex items-start gap-2.5 text-xs text-slate-300 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={enable3D}
+                  onChange={(e) => onEnable3DChange(e.target.checked)}
+                  className="mt-0.5 rounded border-slate-700 bg-[#090D14] accent-[#FF6B00] cursor-pointer"
+                />
+                <span>
+                  <span className="font-medium text-slate-200">Include 3D Manim scenes</span>
+                  <span className="block text-slate-500">
+                    Uses ThreeDScene with orbiting camera for spatial visuals
+                  </span>
+                </span>
+              </label>
+            </>
+          )}
+
+          <label className="flex items-start gap-2.5 text-xs text-slate-300 cursor-pointer select-none">
+            <input
+              type="checkbox"
+              checked={subtitles}
+              onChange={(e) => onSubtitlesChange(e.target.checked)}
+              className="mt-0.5 rounded border-slate-700 bg-[#090D14] accent-[#FF6B00] cursor-pointer"
+            />
+            <span>
+              <span className="font-medium text-slate-200">Auto-burn Edge-TTS captions</span>
+              <span className="block text-slate-500">
+                Free word-timed tutor subtitles via FFmpeg
+              </span>
+            </span>
+          </label>
+
+          {mode === "lesson" && (
+            <label className="flex items-start gap-2.5 text-xs text-slate-300 cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={autoHeal}
+                onChange={(e) => onAutoHealChange(e.target.checked)}
+                className="mt-0.5 rounded border-slate-700 bg-[#090D14] accent-[#FF6B00] cursor-pointer"
+              />
+              <span>
+                <span className="font-medium text-slate-200">Auto-heal failed scenes</span>
+                <span className="block text-slate-500">
+                  Repairs Manim errors automatically with Gemini (up to 3 retries)
+                </span>
+              </span>
+            </label>
+          )}
+        </section>
+
+        {/* Primary CTA */}
+        <div className="space-y-3 pt-1">
+          <button
+            type="button"
+            onClick={onGenerate}
+            disabled={isGenerating || !topic.trim()}
+            className="w-full inline-flex items-center justify-center gap-2 px-5 py-3 rounded-lg text-sm font-semibold text-white bg-[#FF6B00] hover:bg-[#EA580C] active:bg-[#D44E08] disabled:opacity-50 disabled:cursor-not-allowed transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:ring-offset-[#0E1420] focus-visible:ring-[#FF6B00]"
+          >
+            {isGenerating ? (
+              <>
+                <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
+                <span>
+                  {mode === "lesson" ? "Planning & Coding Lesson..." : "Generating Script & Code..."}
+                </span>
+              </>
+            ) : (
+              <>
+                <Sparkles className="w-4 h-4" aria-hidden="true" />
+                <span>
+                  {mode === "lesson" ? "Generate Full Lesson" : "Generate Script & Code"}
+                </span>
+              </>
+            )}
+          </button>
+
+          {generationError && (
+            <div
+              role="alert"
+              className="rounded-lg border border-red-900/70 bg-red-950/30 px-3.5 py-3 text-xs text-red-200 flex items-start gap-2.5"
+            >
+              <AlertCircle className="w-4 h-4 text-red-400 shrink-0 mt-0.5" aria-hidden="true" />
+              <p className="leading-relaxed">{generationError}</p>
+            </div>
+          )}
+        </div>
+
+        {/* Hairline Divider & Backend URL Settings */}
+        <section className="pt-5 border-t border-slate-800/80 space-y-2.5">
+          <div className="flex items-baseline justify-between gap-2">
+            <label
+              htmlFor="backend-url"
+              className="text-sm font-semibold text-slate-100 tracking-wide"
+            >
+              Backend API URL
+            </label>
+            <button
+              type="button"
+              onClick={onOpenBackendSetup}
+              className="text-xs text-[#FF6B00] hover:underline underline-offset-2 cursor-pointer"
+            >
+              Dokploy VPS Setup
+            </button>
+          </div>
+
+          <div className="flex items-stretch gap-2">
+            <input
+              id="backend-url"
+              type="url"
+              value={backendUrl}
+              onChange={(e) => onBackendUrlChange(e.target.value)}
+              placeholder="https://render.yourdomain.com"
+              spellCheck={false}
+              className="min-w-0 flex-1 rounded-lg bg-[#090D14] border border-slate-800 px-3 py-2 text-xs font-mono text-slate-200 placeholder:text-slate-600 focus:outline-none focus:border-[#FF6B00] focus:ring-1 focus:ring-[#FF6B00] transition-colors"
+            />
+            <button
+              type="button"
+              onClick={onTestConnection}
+              disabled={connectionStatus.state === "testing" || !backendUrl.trim()}
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-medium text-slate-200 bg-slate-800/80 hover:bg-slate-800 border border-slate-700/80 disabled:opacity-50 disabled:cursor-not-allowed transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#FF6B00]"
+            >
+              {connectionStatus.state === "testing" ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+              ) : (
+                <Plug className="w-3.5 h-3.5" aria-hidden="true" />
+              )}
+              <span>Test Connection</span>
+            </button>
+          </div>
+
+          {connectionStatus.state !== "idle" && (
+            <div
+              role="status"
+              className={`flex items-start gap-2 text-xs leading-relaxed pt-0.5 ${
+                connectionStatus.state === "connected"
+                  ? "text-emerald-400"
+                  : connectionStatus.state === "error"
+                    ? "text-red-400"
+                    : "text-slate-400"
+              }`}
+            >
+              {connectionStatus.state === "connected" && (
+                <CheckCircle2 className="w-3.5 h-3.5 shrink-0 mt-0.5" aria-hidden="true" />
+              )}
+              {connectionStatus.state === "error" && (
+                <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5" aria-hidden="true" />
+              )}
+              {connectionStatus.state === "testing" && (
+                <Loader2 className="w-3.5 h-3.5 shrink-0 mt-0.5 animate-spin" aria-hidden="true" />
+              )}
+              <span>{connectionStatus.message}</span>
+            </div>
+          )}
+        </section>
+      </div>
+    </aside>
+  );
+}

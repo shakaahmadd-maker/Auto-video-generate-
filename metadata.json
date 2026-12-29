@@ -1,0 +1,6 @@
+{
+  "name": "ManimStudio",
+  "description": "Generate educational Manim explainer videos with AI voiceover scripts, editable Python scenes, and local FastAPI rendering.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

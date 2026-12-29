@@ -1,0 +1,392 @@
+export type StudioMode = "lesson" | "single";
+
+export type VideoLength = "short" | "medium" | "long";
+
+export type RenderQuality = "l" | "m";
+
+export type AspectRatio = "16:9" | "9:16" | "1:1";
+
+export type SceneType = "2d" | "3d";
+
+export type VisualEngine =
+  | "manim_2d"
+  | "manim_3d"
+  | "physics_sim"
+  | "chemistry_mol"
+  | "bio_diagram"
+  | "lang_card"
+  | "code_walkthrough"
+  | "timeline_map";
+
+export type SceneRole = "hook" | "intuition" | "derivation" | "visual_3d" | "recap";
+
+export type ScienceSubject =
+  | "auto"
+  | "language_learning"
+  | "physics"
+  | "mathematics"
+  | "chemistry"
+  | "biology"
+  | "computer_science"
+  | "astronomy"
+  | "history_geography"
+  | "economics_business";
+
+export type VoiceId =
+  | "en-US-AndrewNeural"
+  | "en-US-JennyNeural"
+  | "en-GB-SoniaNeural"
+  | "en-GB-RyanNeural"
+  | "ur-PK-AsadNeural"
+  | "ur-PK-UzmaNeural"
+  | "ar-SA-HamedNeural"
+  | "ar-SA-ZariyahNeural"
+  | "hi-IN-MadhurNeural"
+  | "hi-IN-SwaraNeural"
+  | "es-ES-AlvaroNeural"
+  | "es-MX-DaliaNeural"
+  | "fr-FR-HenriNeural"
+  | "fr-FR-DeniseNeural"
+  | "de-DE-ConradNeural"
+  | "zh-CN-YunxiNeural"
+  | "zh-CN-XiaoxiaoNeural"
+  | "ja-JP-KeitaNeural"
+  | "tr-TR-AhmetNeural";
+
+export type WorkspaceTab = "editor" | "render" | "history" | "backend" | "batch";
+
+export type BatchItemStatus = "pending" | "generating" | "rendering" | "done" | "failed";
+
+export interface BatchQueueItem {
+  id: string;
+  topic: string;
+  subject: ScienceSubject;
+  status: BatchItemStatus;
+  lessonTitle?: string;
+  sceneCount: number;
+  error?: string;
+  renderedBlobUrl?: string;
+  createdAt: string;
+}
+
+export interface VoiceOption {
+  id: VoiceId;
+  name: string;
+  language: string;
+  meta: string;
+  label: string;
+  isRtl?: boolean;
+}
+
+export const VOICE_OPTIONS: VoiceOption[] = [
+  // English
+  {
+    id: "en-US-AndrewNeural",
+    name: "Andrew",
+    language: "English",
+    meta: "Male, US",
+    label: "Andrew — English (Male, US)",
+  },
+  {
+    id: "en-US-JennyNeural",
+    name: "Jenny",
+    language: "English",
+    meta: "Female, US",
+    label: "Jenny — English (Female, US)",
+  },
+  {
+    id: "en-GB-SoniaNeural",
+    name: "Sonia",
+    language: "English",
+    meta: "Female, UK",
+    label: "Sonia — English (Female, UK)",
+  },
+  {
+    id: "en-GB-RyanNeural",
+    name: "Ryan",
+    language: "English",
+    meta: "Male, UK",
+    label: "Ryan — English (Male, UK)",
+  },
+  // Urdu
+  {
+    id: "ur-PK-AsadNeural",
+    name: "Asad",
+    language: "Urdu",
+    meta: "Male, PK",
+    label: "Asad — Urdu (Male, PK)",
+    isRtl: true,
+  },
+  {
+    id: "ur-PK-UzmaNeural",
+    name: "Uzma",
+    language: "Urdu",
+    meta: "Female, PK",
+    label: "Uzma — Urdu (Female, PK)",
+    isRtl: true,
+  },
+  // Arabic
+  {
+    id: "ar-SA-HamedNeural",
+    name: "Hamed",
+    language: "Arabic",
+    meta: "Male, SA",
+    label: "Hamed — Arabic (Male, SA)",
+    isRtl: true,
+  },
+  {
+    id: "ar-SA-ZariyahNeural",
+    name: "Zariyah",
+    language: "Arabic",
+    meta: "Female, SA",
+    label: "Zariyah — Arabic (Female, SA)",
+    isRtl: true,
+  },
+  // Hindi
+  {
+    id: "hi-IN-MadhurNeural",
+    name: "Madhur",
+    language: "Hindi",
+    meta: "Male, IN",
+    label: "Madhur — Hindi (Male, IN)",
+  },
+  {
+    id: "hi-IN-SwaraNeural",
+    name: "Swara",
+    language: "Hindi",
+    meta: "Female, IN",
+    label: "Swara — Hindi (Female, IN)",
+  },
+  // Spanish
+  {
+    id: "es-ES-AlvaroNeural",
+    name: "Alvaro",
+    language: "Spanish",
+    meta: "Male, ES",
+    label: "Alvaro — Spanish (Male, ES)",
+  },
+  {
+    id: "es-MX-DaliaNeural",
+    name: "Dalia",
+    language: "Spanish",
+    meta: "Female, MX",
+    label: "Dalia — Spanish (Female, MX)",
+  },
+  // French
+  {
+    id: "fr-FR-HenriNeural",
+    name: "Henri",
+    language: "French",
+    meta: "Male, FR",
+    label: "Henri — French (Male, FR)",
+  },
+  {
+    id: "fr-FR-DeniseNeural",
+    name: "Denise",
+    language: "French",
+    meta: "Female, FR",
+    label: "Denise — French (Female, FR)",
+  },
+  // German
+  {
+    id: "de-DE-ConradNeural",
+    name: "Conrad",
+    language: "German",
+    meta: "Male, DE",
+    label: "Conrad — German (Male, DE)",
+  },
+  // Chinese Mandarin
+  {
+    id: "zh-CN-YunxiNeural",
+    name: "Yunxi",
+    language: "Chinese (Mandarin)",
+    meta: "Male, CN",
+    label: "Yunxi — Mandarin Chinese (Male, CN)",
+  },
+  {
+    id: "zh-CN-XiaoxiaoNeural",
+    name: "Xiaoxiao",
+    language: "Chinese (Mandarin)",
+    meta: "Female, CN",
+    label: "Xiaoxiao — Mandarin Chinese (Female, CN)",
+  },
+  // Japanese
+  {
+    id: "ja-JP-KeitaNeural",
+    name: "Keita",
+    language: "Japanese",
+    meta: "Male, JP",
+    label: "Keita — Japanese (Male, JP)",
+  },
+  // Turkish
+  {
+    id: "tr-TR-AhmetNeural",
+    name: "Ahmet",
+    language: "Turkish",
+    meta: "Male, TR",
+    label: "Ahmet — Turkish (Male, TR)",
+  },
+];
+
+export const SUBJECT_OPTIONS: Array<{ id: ScienceSubject; label: string }> = [
+  { id: "auto", label: "Auto-Detect Subject" },
+  { id: "language_learning", label: "Language Learning (Vocab, Grammar & Script)" },
+  { id: "physics", label: "Physics" },
+  { id: "mathematics", label: "Mathematics" },
+  { id: "chemistry", label: "Chemistry" },
+  { id: "biology", label: "Biology" },
+  { id: "computer_science", label: "Computer Science & Coding" },
+  { id: "astronomy", label: "Astronomy & Earth Science" },
+  { id: "history_geography", label: "History & Geography" },
+  { id: "economics_business", label: "Economics & Finance" },
+];
+
+export const SCENE_ROLE_LABELS: Record<SceneRole, string> = {
+  hook: "Hook",
+  intuition: "Intuition",
+  derivation: "Board Breakdown",
+  visual_3d: "3D Visual",
+  recap: "Recap",
+};
+
+export const VISUAL_ENGINE_LABELS: Record<VisualEngine, string> = {
+  manim_2d: "2D Board",
+  manim_3d: "3D Manim",
+  physics_sim: "Physics Sim",
+  chemistry_mol: "Chemistry / RDKit",
+  bio_diagram: "SVG Diagram",
+  lang_card: "Language Cards & Grammar",
+  code_walkthrough: "Code Walkthrough",
+  timeline_map: "Timeline & Concept Map",
+};
+
+export const EXAMPLE_TOPICS: Array<{ title: string; subject: ScienceSubject; prompt: string }> = [
+  {
+    title: "Pythagorean theorem",
+    subject: "mathematics",
+    prompt: "Explain the Pythagorean theorem visually with a right triangle and area squares",
+  },
+  {
+    title: "English tenses visually",
+    subject: "language_learning",
+    prompt: "Teach Past, Present, and Future continuous tenses with timeline examples, flashcards, and color-coded grammar",
+  },
+  {
+    title: "Spanish greetings & phrases",
+    subject: "language_learning",
+    prompt: "Teach 5 essential everyday Spanish greetings with pronunciation breakdown, English translation cards, and a short dialogue",
+  },
+  {
+    title: "Binary search algorithm",
+    subject: "computer_science",
+    prompt: "Explain how binary search cuts a sorted array in half step by step with visual pointers and code walkthrough",
+  },
+  {
+    title: "Electromagnetic waves",
+    subject: "physics",
+    prompt: "Explain how electric and magnetic fields oscillate perpendicularly in 3D to form light waves",
+  },
+  {
+    title: "Silk Road trade timeline",
+    subject: "history_geography",
+    prompt: "Explain how the ancient Silk Road connected East and West with an animated historical timeline and concept map",
+  },
+];
+
+export interface Science3DNode {
+  id: string;
+  label?: string;
+  kind: "sphere" | "box" | "cylinder" | "torus" | "cone" | "orbit_ring" | "arrow" | "wave";
+  position: [number, number, number];
+  scale?: [number, number, number];
+  rotation?: [number, number, number];
+  target?: [number, number, number]; // used for cylinder bond or arrow endpoint
+  radius?: number;
+  color: string;
+  metalness?: number;
+  roughness?: number;
+  animation?: "none" | "spin" | "orbit" | "bob" | "wave_travel";
+  orbitRadius?: number;
+  orbitSpeed?: number;
+  orbitTilt?: number;
+}
+
+export interface Science3DSpec {
+  title: string;
+  subtitle?: string;
+  preset: "molecule" | "atom" | "wave" | "orbital" | "geometry" | "custom";
+  cameraPosition?: [number, number, number];
+  nodes: Science3DNode[];
+}
+
+export interface LessonScene {
+  id: string;
+  title: string;
+  role: SceneRole;
+  sceneType: SceneType;
+  visualEngine: VisualEngine;
+  visualPlan: string;
+  narration: string;
+  manimCode: string;
+  svgDiagram?: string;
+  scene3DSpec?: Science3DSpec;
+}
+
+export type SceneRenderStage =
+  | "queued"
+  | "rendering"
+  | "healing"
+  | "done"
+  | "failed";
+
+export interface SceneRenderProgress {
+  sceneId: string;
+  title: string;
+  sceneType: SceneType;
+  visualEngine: VisualEngine;
+  stage: SceneRenderStage;
+  healAttempt: number;
+  maxHealAttempts: number;
+  durationSec?: number;
+  lastFixSummary?: string;
+  error?: string;
+}
+
+export interface HistoryItem {
+  id: string;
+  mode: StudioMode;
+  topic: string;
+  lessonTitle: string;
+  subject: ScienceSubject;
+  length: VideoLength;
+  voice: VoiceId;
+  quality: RenderQuality;
+  aspectRatio: AspectRatio;
+  enable3D: boolean;
+  enableSciencePacks: boolean;
+  subtitles: boolean;
+  narration: string;
+  manimCode: string;
+  scenes: LessonScene[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ConnectionStatus {
+  state: "idle" | "testing" | "connected" | "error";
+  message: string;
+  supportsMultiScene?: boolean;
+  supportsPhase2?: boolean;
+  checkedAt?: string;
+}
+
+export interface RenderResult {
+  blobUrl: string;
+  fileSizeBytes: number;
+  durationMs: number;
+  voice: VoiceId;
+  quality: RenderQuality;
+  aspectRatio: AspectRatio;
+  sceneCount: number;
+  renderedAt: string;
+}
