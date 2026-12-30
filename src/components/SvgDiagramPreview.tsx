@@ -57,7 +57,7 @@ export function SvgDiagramPreview({
 
   return (
     <div className="rounded-xl border border-slate-800 bg-[#090D14] overflow-hidden">
-      <div className="p-4 flex items-center justify-center bg-[#090D14] min-h-[240px]">
+      <div data-preserve-dark="true" className="p-4 flex items-center justify-center bg-[#090D14] min-h-[240px]">
         {blobUrl ? (
           <img
             src={blobUrl}

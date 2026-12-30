@@ -497,7 +497,7 @@ export function Science3DViewer({
   return (
     <div className="rounded-xl border border-slate-800 bg-[#090D14] overflow-hidden">
       {/* Unobstructed 3D Viewport */}
-      <div className="relative h-[320px] sm:h-[360px] w-full select-none">
+      <div data-preserve-dark="true" className="relative h-[320px] sm:h-[360px] w-full select-none bg-[#090D14]">
         <div ref={mountRef} className="w-full h-full" />
 
         {/* Projected Crisp Labels Overlay (no backdrop-blur over WebGL) */}

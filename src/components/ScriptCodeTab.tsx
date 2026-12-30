@@ -11,6 +11,7 @@ import {
   PenLine,
   Play,
   Plus,
+  Sparkles,
   Trash2,
 } from "lucide-react";
 import { Science3DViewer } from "./Science3DViewer";
@@ -55,6 +56,9 @@ interface ScriptCodeTabProps {
   isGeneratingVisual: "3d" | "svg" | null;
   visualError: string | null;
   onGenerateVisual: (kind: "3d" | "svg") => void;
+  isExpandingScene: boolean;
+  expandError: string | null;
+  onExpandScene: () => void;
   voice: VoiceId;
   quality: RenderQuality;
   aspectRatio: AspectRatio;
@@ -90,6 +94,9 @@ export function ScriptCodeTab({
   isGeneratingVisual,
   visualError,
   onGenerateVisual,
+  isExpandingScene,
+  expandError,
+  onExpandScene,
   voice,
   quality,
   aspectRatio,
@@ -414,7 +421,7 @@ export function ScriptCodeTab({
             className="rounded-lg border border-emerald-900/70 bg-emerald-950/25 px-4 py-3 flex items-start justify-between gap-4 text-sm text-emerald-200"
           >
             <div className="space-y-0.5">
-              <p className="font-medium text-emerald-300">Manim code repaired with Gemini</p>
+              <p className="font-medium text-emerald-300">Scene updated with Gemini</p>
               <p className="text-xs text-emerald-200/80 leading-relaxed">{fixSummary}</p>
             </div>
             <button
@@ -424,6 +431,15 @@ export function ScriptCodeTab({
             >
               Dismiss
             </button>
+          </div>
+        )}
+
+        {expandError && (
+          <div
+            role="alert"
+            className="rounded-lg border border-red-900/70 bg-red-950/30 px-4 py-2.5 text-xs text-red-200"
+          >
+            {expandError}
           </div>
         )}
 
@@ -462,6 +478,21 @@ export function ScriptCodeTab({
                     </option>
                   ))}
                 </select>
+
+                <button
+                  type="button"
+                  onClick={onExpandScene}
+                  disabled={isExpandingScene || isGenerating || isRendering || !currentNarration.trim()}
+                  title="Deepen this scene with extra worked examples, intermediate steps, and longer pacing"
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium text-slate-200 bg-slate-800/80 hover:bg-slate-800 border border-[#FF6B00]/50 hover:border-[#FF6B00] disabled:opacity-50 disabled:cursor-not-allowed transition-colors cursor-pointer"
+                >
+                  {isExpandingScene ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin text-[#FF6B00]" aria-hidden="true" />
+                  ) : (
+                    <Sparkles className="w-3.5 h-3.5 text-[#FF6B00]" aria-hidden="true" />
+                  )}
+                  <span>{isExpandingScene ? "Expanding..." : "AI Expand Scene"}</span>
+                </button>
 
                 <button
                   type="button"
@@ -643,23 +674,42 @@ export function ScriptCodeTab({
               </div>
             </div>
 
-            <button
-              type="button"
-              onClick={handleCopyCode}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium text-slate-200 hover:text-white bg-slate-800/80 hover:bg-slate-800 border border-slate-700/80 transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#FF6B00]"
-            >
-              {copiedCode ? (
-                <>
-                  <Check className="w-3.5 h-3.5 text-emerald-400" aria-hidden="true" />
-                  <span>Copied Code</span>
-                </>
-              ) : (
-                <>
-                  <Copy className="w-3.5 h-3.5" aria-hidden="true" />
-                  <span>Copy Code</span>
-                </>
+            <div className="flex items-center gap-2 shrink-0">
+              {!isLessonMode && (
+                <button
+                  type="button"
+                  onClick={onExpandScene}
+                  disabled={isExpandingScene || isGenerating || isRendering || !currentNarration.trim()}
+                  title="Deepen this scene with extra worked examples and step-by-step pacing"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium text-slate-200 hover:text-white bg-slate-800/80 hover:bg-slate-800 border border-[#FF6B00]/50 hover:border-[#FF6B00] disabled:opacity-50 disabled:cursor-not-allowed transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#FF6B00]"
+                >
+                  {isExpandingScene ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin text-[#FF6B00]" aria-hidden="true" />
+                  ) : (
+                    <Sparkles className="w-3.5 h-3.5 text-[#FF6B00]" aria-hidden="true" />
+                  )}
+                  <span>{isExpandingScene ? "Expanding..." : "AI Expand Scene"}</span>
+                </button>
               )}
-            </button>
+
+              <button
+                type="button"
+                onClick={handleCopyCode}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium text-slate-200 hover:text-white bg-slate-800/80 hover:bg-slate-800 border border-slate-700/80 transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#FF6B00]"
+              >
+                {copiedCode ? (
+                  <>
+                    <Check className="w-3.5 h-3.5 text-emerald-400" aria-hidden="true" />
+                    <span>Copied Code</span>
+                  </>
+                ) : (
+                  <>
+                    <Copy className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>Copy Code</span>
+                  </>
+                )}
+              </button>
+            </div>
           </div>
 
           <textarea

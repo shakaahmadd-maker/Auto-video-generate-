@@ -209,6 +209,23 @@ RULES:
 3. NEVER include <script>, <foreignObject>, external image hrefs, or event handlers.
 4. Use clean primitives (<rect>, <circle>, <ellipse>, <path>, <polygon>, <line>, <polyline>, <text>) with font-family="sans-serif" so the diagram renders crisply in browsers and exports cleanly.`;
 
+const EXPAND_SCENE_SYSTEM_INSTRUCTION = `You are a master human tutor and senior Manim Community Edition (Manim CE v0.18+) animator.
+
+Your task is to EXPAND and DEEPEN an existing single educational scene so a student gets a richer, slower, clearer teacher-style walkthrough with concrete worked examples or intermediate steps.
+
+RULES:
+1. Lengthen BOTH the spoken narration and the Manim animation by roughly 50% to 80% (aim for ~65 to 115 spoken words and ~25 to 45 seconds of smooth Manim animations + deliberate self.wait(...) pauses).
+2. Add real teaching depth tailored to the scene:
+   - For math/physics/chemistry/coding: add intermediate algebraic/logical steps, a second concrete worked example (e.g., harder numbers or edge case), visual callout highlights (Indicate, Circumscribe, SurroundingRectangle, Arrow), or a quick "common mistake to avoid" check.
+   - For language learning/humanities: add an extra example sentence, pronunciation/grammar breakdown card, or brief mini-dialogue beat.
+3. STRICTLY preserve the Scene class signature:
+   - If scene_type is "3d": \`class GeneratedScene(ThreeDScene):\` (keep 2D titles fixed via \`self.add_fixed_in_frame_mobjects(...)\`).
+   - If scene_type is "2d": \`class GeneratedScene(Scene):\`.
+4. NEVER use \`MathTex()\` or \`Tex()\`. Always use \`Text(...)\` with crisp Unicode symbols (², ³, √, π, Δ, ×, ÷, →, ±, ≈) and \`font="Noto Sans"\` for non-Latin/RTL/CJK scripts.
+5. Prevent overlap: explicitly \`FadeOut\` the previous board beat before introducing the new worked example or step, and respect the requested aspect ratio bounds (16:9 width <= 13, 9:16 width <= 5.5, 1:1 width <= 7.2).
+6. For "narration": plain natural spoken teacher voiceover in the requested Narration Language with NO markdown, NO stage directions, NO speaker labels.
+7. Return strictly valid JSON with "narration", "manim_code", "visual_plan" (1 updated sentence), and "expansion_summary" (1 short sentence explaining what extra example or steps were added).`;
+
 async function createServer() {
   const app = express();
   app.use(express.json({ limit: "4mb" }));
@@ -339,6 +356,12 @@ async function createServer() {
         typeof req.body?.narration_language === "string" && req.body.narration_language.trim()
           ? req.body.narration_language.trim().slice(0, 60)
           : "English";
+      const teachingTemplate =
+        req.body?.teaching_template === "tutor_examples" ||
+        req.body?.teaching_template === "deep_problem_solver" ||
+        req.body?.teaching_template === "language_dialogue"
+          ? req.body.teaching_template
+          : "standard";
 
       if (!topic) {
         res.status(400).json({ error: "Please provide a topic to generate a lesson." });
@@ -357,7 +380,17 @@ async function createServer() {
             ? "5 scenes (total ~90-130 seconds)"
             : "3 to 4 scenes (total ~45-75 seconds)";
 
-      const isLanguageTrack = subject === "language_learning";
+      const teachingTemplateDirective =
+        teachingTemplate === "tutor_examples"
+          ? "Tutor + 2 Worked Examples structure: Scene 1 explains the core concept/rule clearly on the board; allocate dedicated separate scenes for Easy Worked Example #1 (step-by-step) and Harder Worked Example #2 (with a trickier case or real-world numbers), finishing with a crisp recap. Give harder example scenes richer narration (~45-65 words) and matching Manim waits."
+          : teachingTemplate === "deep_problem_solver"
+            ? "Deep Problem Solver + Practice Quiz structure: Introduce the principle, walk through a thorough multi-step derivation/solution, dedicate a scene to Edge Cases & Common Student Mistakes (highlighting what NOT to do vs. the right way), and end with an interactive Practice Quiz scene (pose a question, pause visually with a brief countdown/wait, then reveal and explain the answer)."
+            : teachingTemplate === "language_dialogue"
+              ? "Language Vocab + Dialogue structure: Present key vocabulary flashcards with pronunciation/phonetics and translations (using 'lang_card'), follow with a color-coded grammar/sentence pattern scene, then an animated Two-Speaker Real-World Dialogue using speech bubbles, and finish with a quick Speak-Along Mini Quiz."
+              : "Standard Explainer structure: Engaging hook -> visual intuition -> step-by-step board breakdown -> optional 3D spatial visual -> concise takeaway recap.";
+
+      const isLanguageTrack =
+        subject === "language_learning" || teachingTemplate === "language_dialogue";
       const threeDDirective =
         enable3D && !isLanguageTrack
           ? "Include at least ONE dedicated 3D visualization scene (scene_type: '3d', visual_engine: 'manim_3d', role: 'visual_3d', using class GeneratedScene(ThreeDScene)) where 3D spatial geometry helps explain the concept."
@@ -380,6 +413,7 @@ async function createServer() {
             ``,
             `Topic: ${topic}`,
             `Subject Focus: ${subject === "auto" ? "Auto-detect the best discipline (STEM, Language Learning, Coding, History/Geography, or Economics)" : subject}`,
+            `Teaching Template: ${teachingTemplateDirective}`,
             `Narration Language: ${narrationLanguage} (write every scene's spoken narration naturally in ${narrationLanguage} so Edge-TTS pronounces it natively)`,
             `Target Structure: ${sceneCountTarget}`,
             `Aspect Ratio: ${aspectRatio}`,
@@ -836,40 +870,171 @@ async function createServer() {
     }
   });
 
-  // Built-in Reverse Proxy for bundled Docker Compose renderer (RENDERER_URL=http://renderer:8000)
-  const ALLOWED_RENDERER_ENDPOINTS = new Set(["health", "render", "render-scene", "stitch"]);
-  app.all("/api/renderer/:endpoint", async (req: Request, res: Response) => {
+  // Expand / deepen any single scene with more worked examples, intermediate steps, and longer pacing
+  app.post("/api/expand-scene", async (req: Request, res: Response) => {
+    try {
+      const topic = typeof req.body?.topic === "string" ? req.body.topic.trim() : "";
+      const title = typeof req.body?.title === "string" ? req.body.title.trim() : "";
+      const narration = typeof req.body?.narration === "string" ? req.body.narration.trim() : "";
+      const manimCode = typeof req.body?.manim_code === "string" ? req.body.manim_code.trim() : "";
+      const sceneType = req.body?.scene_type === "3d" ? "3d" : "2d";
+      const visualEngine =
+        typeof req.body?.visual_engine === "string" ? req.body.visual_engine.trim() : "manim_2d";
+      const aspectRatio =
+        req.body?.aspect_ratio === "9:16"
+          ? "9:16"
+          : req.body?.aspect_ratio === "1:1"
+            ? "1:1"
+            : "16:9";
+      const narrationLanguage =
+        typeof req.body?.narration_language === "string" && req.body.narration_language.trim()
+          ? req.body.narration_language.trim().slice(0, 60)
+          : "English";
+
+      if (!narration && !manimCode) {
+        res.status(400).json({ error: "Generate or write a scene first before expanding it." });
+        return;
+      }
+
+      const ai = getGeminiClient();
+
+      const interaction = await runWithRetry(() =>
+        ai.interactions.create({
+          model: MODEL_ID,
+          system_instruction: EXPAND_SCENE_SYSTEM_INSTRUCTION,
+          input: [
+            `Expand and deepen this educational Manim scene so a teacher explains it with more step-by-step clarity and an extra concrete worked example or visual breakdown.`,
+            ``,
+            `Lesson Topic: ${topic || title || "Educational Explainer"}`,
+            `Scene Title: ${title || "Explainer Scene"}`,
+            `Scene Type: ${sceneType === "3d" ? "3D (class GeneratedScene(ThreeDScene))" : "2D (class GeneratedScene(Scene))"}`,
+            `Visual Engine: ${visualEngine}`,
+            `Aspect Ratio: ${aspectRatio}`,
+            `Narration Language: ${narrationLanguage} (write the expanded narration naturally in ${narrationLanguage})`,
+            ``,
+            `--- CURRENT NARRATION ---`,
+            narration.slice(0, 4000) || "(none)",
+            ``,
+            `--- CURRENT MANIM CODE ---`,
+            manimCode.slice(0, 14000) || "(none)",
+            ``,
+            `Return strictly valid JSON with "narration", "manim_code", "visual_plan", and "expansion_summary".`,
+          ].join("\n"),
+          store: false,
+          response_format: {
+            type: "text",
+            mime_type: "application/json",
+            schema: {
+              type: "object",
+              properties: {
+                narration: {
+                  type: "string",
+                  description:
+                    "Expanded, natural teacher voiceover script without markdown or stage directions.",
+                },
+                manim_code: {
+                  type: "string",
+                  description:
+                    "Complete expanded Manim CE Python script defining GeneratedScene.",
+                },
+                visual_plan: {
+                  type: "string",
+                  description:
+                    "Updated one-sentence summary of what the tutor draws and animates on the board.",
+                },
+                expansion_summary: {
+                  type: "string",
+                  description:
+                    "Concise 1-sentence summary of what worked example or extra steps were added.",
+                },
+              },
+              required: ["narration", "manim_code", "visual_plan", "expansion_summary"],
+            },
+          },
+        })
+      );
+
+      const parsed = parseJsonPayload<{
+        narration?: unknown;
+        manim_code?: unknown;
+        visual_plan?: unknown;
+        expansion_summary?: unknown;
+      }>(interaction.output_text);
+
+      if (
+        typeof parsed.narration !== "string" ||
+        !parsed.narration.trim() ||
+        typeof parsed.manim_code !== "string" ||
+        !parsed.manim_code.trim()
+      ) {
+        res.status(502).json({
+          error: "Gemini returned an incomplete expanded scene. Please try again.",
+        });
+        return;
+      }
+
+      res.json({
+        narration: parsed.narration.trim(),
+        manim_code: parsed.manim_code.trim(),
+        visual_plan:
+          typeof parsed.visual_plan === "string" && parsed.visual_plan.trim()
+            ? parsed.visual_plan.trim()
+            : undefined,
+        expansion_summary:
+          typeof parsed.expansion_summary === "string" && parsed.expansion_summary.trim()
+            ? parsed.expansion_summary.trim()
+            : "Expanded this scene with deeper step-by-step explanation and an extra worked example.",
+      });
+    } catch (err) {
+      const { status, message } = formatGeminiError(err);
+      res.status(status).json({ error: message });
+    }
+  });
+
+  // Built-in Reverse Proxy for bundled/configured renderer (RENDERER_URL=http://renderer:8000 or https://render.yourdomain.com)
+  const ALLOWED_GET_PATTERNS = [
+    /^\/health$/,
+    /^\/jobs\/[a-zA-Z0-9]{8,64}$/,
+    /^\/clips\/[a-zA-Z0-9_]{8,64}$/,
+  ];
+  const ALLOWED_POST_PATTERNS = [
+    /^\/render$/,
+    /^\/render-scene$/,
+    /^\/stitch$/,
+    /^\/jobs\/render-scene$/,
+    /^\/jobs\/stitch$/,
+  ];
+
+  app.use("/api/renderer", async (req: Request, res: Response) => {
     const rendererBase = (process.env.RENDERER_URL || "").trim().replace(/\/+$/, "");
     if (!rendererBase) {
       res.status(503).json({
         error:
-          "Built-in Docker renderer is not active (RENDERER_URL not set). Deploy with docker-compose.yml or enter your external renderer URL.",
+          "Built-in Docker renderer is not active (RENDERER_URL not set). Set RENDERER_URL in Dokploy or enter your external renderer URL.",
       });
       return;
     }
 
-    const endpoint = String(req.params.endpoint || "");
-    if (!ALLOWED_RENDERER_ENDPOINTS.has(endpoint)) {
-      res.status(404).json({ error: "Unknown renderer endpoint." });
-      return;
-    }
-
+    const subPath = req.path || "/";
     const isGet = req.method === "GET";
-    if (endpoint === "health" && !isGet) {
-      res.status(405).json({ error: "Method not allowed." });
-      return;
-    }
-    if (endpoint !== "health" && req.method !== "POST") {
-      res.status(405).json({ error: "Method not allowed." });
+    const isPost = req.method === "POST";
+
+    const isAllowed =
+      (isGet && ALLOWED_GET_PATTERNS.some((re) => re.test(subPath))) ||
+      (isPost && ALLOWED_POST_PATTERNS.some((re) => re.test(subPath)));
+
+    if (!isAllowed) {
+      res.status(404).json({ error: "Unknown or disallowed renderer endpoint." });
       return;
     }
 
     try {
-      const upstream = await fetch(`${rendererBase}/${endpoint}`, {
+      const isQuickCall = subPath === "/health" || subPath.startsWith("/jobs/");
+      const upstream = await fetch(`${rendererBase}${subPath}`, {
         method: req.method,
         headers: isGet ? undefined : { "Content-Type": "application/json" },
         body: isGet ? undefined : JSON.stringify(req.body ?? {}),
-        signal: AbortSignal.timeout(isGet ? 8000 : 10 * 60 * 1000),
+        signal: AbortSignal.timeout(isQuickCall ? 15_000 : 10 * 60 * 1000),
       });
 
       const contentType = upstream.headers.get("content-type") || "application/octet-stream";
@@ -883,9 +1048,9 @@ async function createServer() {
       const buf = Buffer.from(await upstream.arrayBuffer());
       res.send(buf);
     } catch (err) {
-      const msg = err instanceof Error ? err.message : "Failed to reach bundled renderer container.";
+      const msg = err instanceof Error ? err.message : "Failed to reach renderer server.";
       res.status(502).json({
-        error: `Bundled renderer unreachable (${msg}). Wait a moment if the container is still starting.`,
+        error: `Renderer unreachable (${msg}). Wait a moment if the container is still starting.`,
       });
     }
   });

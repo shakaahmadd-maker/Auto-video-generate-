@@ -1,5 +1,5 @@
-import { ArrowRight, Check, Plus } from "lucide-react";
-import type { WorkspaceTab } from "../types";
+import { ArrowRight, Check, Moon, Plus, Sun } from "lucide-react";
+import type { StudioTheme, WorkspaceTab } from "../types";
 
 interface StudioHeaderProps {
   currentStep: 1 | 2 | 3;
@@ -8,6 +8,8 @@ interface StudioHeaderProps {
   onSelectStep: (step: 1 | 2 | 3) => void;
   onNewProject: () => void;
   activeTab: WorkspaceTab;
+  theme: StudioTheme;
+  onToggleTheme: () => void;
 }
 
 export function StudioHeader({
@@ -16,6 +18,8 @@ export function StudioHeader({
   hasRenderedVideo,
   onSelectStep,
   onNewProject,
+  theme,
+  onToggleTheme,
 }: StudioHeaderProps) {
   const steps: Array<{ num: 1 | 2 | 3; label: string; completed: boolean }> = [
     { num: 1, label: "Write", completed: hasGeneratedContent },
@@ -100,8 +104,28 @@ export function StudioHeader({
           })}
         </nav>
 
-        {/* Zone 3: Single primary contextual action */}
-        <div className="flex items-center shrink-0">
+        {/* Zone 3: Day/Night theme switch & New Project action */}
+        <div className="flex items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={onToggleTheme}
+            aria-label={theme === "dark" ? "Switch to Day Mode" : "Switch to Night Mode"}
+            title={theme === "dark" ? "Switch to Day Mode" : "Switch to Night Mode"}
+            className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-2 text-xs font-medium text-slate-200 bg-slate-800/80 hover:bg-slate-800 border border-slate-700/80 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#FF6B00]"
+          >
+            {theme === "dark" ? (
+              <>
+                <Sun className="w-3.5 h-3.5 text-amber-400" aria-hidden="true" />
+                <span className="hidden sm:inline">Day</span>
+              </>
+            ) : (
+              <>
+                <Moon className="w-3.5 h-3.5 text-slate-600" aria-hidden="true" />
+                <span className="hidden sm:inline">Night</span>
+              </>
+            )}
+          </button>
+
           <button
             type="button"
             onClick={onNewProject}

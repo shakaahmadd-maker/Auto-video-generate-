@@ -379,82 +379,128 @@ export function RenderPreviewTab({
       )}
 
       {/* Render Error Box + Auto-Fix Code with Gemini */}
-      {renderError && !isRendering && (
-        <section
-          role="alert"
-          className="rounded-xl border border-red-900/75 bg-red-950/25 p-5 sm:p-6 space-y-4"
-        >
-          <div className="flex items-start gap-3">
-            <AlertTriangle className="w-5 h-5 text-red-400 shrink-0 mt-0.5" aria-hidden="true" />
-            <div className="space-y-1">
-              <h3 className="text-base font-semibold text-red-200">
-                {failedSceneTitle ? `Render Failed on "${failedSceneTitle}"` : "Render Failed"}
-              </h3>
-              <p className="text-xs text-red-200/75">
-                The FastAPI backend returned an error. If this is a Manim Python error, click{" "}
-                <span className="text-red-100 font-medium">Auto-Fix Code with Gemini</span> below;
-                if your local server isn&apos;t updated yet for Phase 1 multi-scene rendering, open{" "}
+      {renderError && !isRendering && (() => {
+        const isConnectionError =
+          /cannot reach|blocked by browser|network or proxy timeout|failed to fetch|backend api url|renderer unreachable|does not have \/render-scene/i.test(
+            renderError
+          );
+
+        return (
+          <section
+            role="alert"
+            className="rounded-xl border border-red-900/75 bg-red-950/25 p-5 sm:p-6 space-y-4"
+          >
+            <div className="flex items-start gap-3">
+              <AlertTriangle className="w-5 h-5 text-red-400 shrink-0 mt-0.5" aria-hidden="true" />
+              <div className="space-y-1">
+                <h3 className="text-base font-semibold text-red-200">
+                  {isConnectionError
+                    ? "Cannot Reach Render Backend"
+                    : failedSceneTitle
+                      ? `Render Failed on "${failedSceneTitle}"`
+                      : "Render Failed"}
+                </h3>
+                <p className="text-xs text-red-200/75">
+                  {isConnectionError ? (
+                    <>
+                      This is a backend connection or proxy timeout issue (not a Manim code bug).
+                      Check your <span className="text-red-100 font-medium">Backend API URL</span> in
+                      the left panel (currently{" "}
+                      <span className="font-mono text-red-100">{backendUrl || "empty"}</span>) or open{" "}
+                      <button
+                        type="button"
+                        onClick={onOpenBackendSetup}
+                        className="underline text-white hover:text-[#FF6B00] cursor-pointer"
+                      >
+                        Backend Setup
+                      </button>
+                      .
+                    </>
+                  ) : (
+                    <>
+                      The FastAPI backend returned an error. If this is a Manim Python error, click{" "}
+                      <span className="text-red-100 font-medium">Auto-Fix Code with Gemini</span> below;
+                      if your server isn&apos;t updated yet, open{" "}
+                      <button
+                        type="button"
+                        onClick={onOpenBackendSetup}
+                        className="underline text-white hover:text-[#FF6B00] cursor-pointer"
+                      >
+                        Backend Setup
+                      </button>
+                      .
+                    </>
+                  )}
+                </p>
+              </div>
+            </div>
+
+            <pre className="w-full max-h-64 overflow-auto rounded-lg bg-[#090D14] border border-red-900/50 p-4 text-xs font-mono text-red-200/90 whitespace-pre-wrap break-words leading-relaxed">
+              {renderError}
+            </pre>
+
+            {fixError && (
+              <p className="text-xs text-amber-300 leading-relaxed">Auto-fix error: {fixError}</p>
+            )}
+
+            <div className="flex flex-wrap items-center gap-3 pt-1">
+              {!isConnectionError && (
+                <button
+                  type="button"
+                  onClick={onAutoFix}
+                  disabled={isFixingCode}
+                  className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg text-sm font-semibold text-white bg-[#FF6B00] hover:bg-[#EA580C] disabled:opacity-50 disabled:cursor-not-allowed transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#FF6B00]"
+                >
+                  {isFixingCode ? (
+                    <>
+                      <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
+                      <span>Repairing Code with Gemini...</span>
+                    </>
+                  ) : (
+                    <>
+                      <Wrench className="w-4 h-4" aria-hidden="true" />
+                      <span>Auto-Fix Code with Gemini</span>
+                    </>
+                  )}
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={onRender}
+                disabled={isFixingCode}
+                className={
+                  isConnectionError
+                    ? "inline-flex items-center gap-2 px-4 py-2.5 rounded-lg text-sm font-semibold text-white bg-[#FF6B00] hover:bg-[#EA580C] disabled:opacity-50 transition-colors cursor-pointer"
+                    : "inline-flex items-center gap-1.5 px-4 py-2.5 rounded-lg text-sm font-medium text-slate-200 bg-slate-800/80 hover:bg-slate-800 border border-slate-700/80 disabled:opacity-50 transition-colors cursor-pointer"
+                }
+              >
+                <RefreshCw className="w-4 h-4" aria-hidden="true" />
+                <span>Retry Render</span>
+              </button>
+
+              {isConnectionError ? (
                 <button
                   type="button"
                   onClick={onOpenBackendSetup}
-                  className="underline text-white hover:text-[#FF6B00] cursor-pointer"
+                  className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-lg text-sm font-medium text-slate-200 bg-slate-800/80 hover:bg-slate-800 border border-slate-700/80 transition-colors cursor-pointer"
                 >
-                  Backend Setup
+                  <span>Open Backend Setup</span>
                 </button>
-                .
-              </p>
-            </div>
-          </div>
-
-          <pre className="w-full max-h-64 overflow-auto rounded-lg bg-[#090D14] border border-red-900/50 p-4 text-xs font-mono text-red-200/90 whitespace-pre-wrap break-words leading-relaxed">
-            {renderError}
-          </pre>
-
-          {fixError && (
-            <p className="text-xs text-amber-300 leading-relaxed">Auto-fix error: {fixError}</p>
-          )}
-
-          <div className="flex flex-wrap items-center gap-3 pt-1">
-            <button
-              type="button"
-              onClick={onAutoFix}
-              disabled={isFixingCode}
-              className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg text-sm font-semibold text-white bg-[#FF6B00] hover:bg-[#EA580C] disabled:opacity-50 disabled:cursor-not-allowed transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#FF6B00]"
-            >
-              {isFixingCode ? (
-                <>
-                  <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
-                  <span>Repairing Code with Gemini...</span>
-                </>
               ) : (
-                <>
-                  <Wrench className="w-4 h-4" aria-hidden="true" />
-                  <span>Auto-Fix Code with Gemini</span>
-                </>
+                <button
+                  type="button"
+                  onClick={onGoToEditor}
+                  disabled={isFixingCode}
+                  className="px-3 py-2.5 text-sm font-medium text-slate-400 hover:text-slate-200 transition-colors cursor-pointer"
+                >
+                  Edit Code Manually
+                </button>
               )}
-            </button>
-
-            <button
-              type="button"
-              onClick={onRender}
-              disabled={isFixingCode}
-              className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-lg text-sm font-medium text-slate-200 bg-slate-800/80 hover:bg-slate-800 border border-slate-700/80 disabled:opacity-50 transition-colors cursor-pointer"
-            >
-              <RefreshCw className="w-4 h-4" aria-hidden="true" />
-              <span>Retry Render</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={onGoToEditor}
-              disabled={isFixingCode}
-              className="px-3 py-2.5 text-sm font-medium text-slate-400 hover:text-slate-200 transition-colors cursor-pointer"
-            >
-              Edit Code Manually
-            </button>
-          </div>
-        </section>
-      )}
+            </div>
+          </section>
+        );
+      })()}
 
       {/* Video Preview Player */}
       {renderResult && !isRendering && (

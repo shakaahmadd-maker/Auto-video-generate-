@@ -18,12 +18,12 @@ from pathlib import Path
 from typing import List, Literal, Optional
 
 import edge_tts
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel
 
-app = FastAPI(title="ManimStudio Universal Free Render Engine", version="3.0.0")
+app = FastAPI(title="ManimStudio Universal Free Render Engine", version="3.1.0")
 
 cors_raw = os.getenv("CORS_ORIGINS", "*").strip()
 allow_origins = ["*"] if cors_raw == "*" else [o.strip() for o in cors_raw.split(",") if o.strip()]
@@ -36,12 +36,24 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+
+@app.exception_handler(Exception)
+async def _unhandled_exception_handler(_request: Request, exc: Exception):
+    """Ensure even unexpected Python exceptions return JSON with CORS headers instead of triggering opaque 'Failed to fetch'."""
+    return JSONResponse(
+        status_code=500,
+        content={"detail": f"Unexpected renderer error: {type(exc).__name__}: {str(exc)[:1500]}"},
+        headers={"Access-Control-Allow-Origin": "*"},
+    )
+
+
 CLIPS_DIR = Path(tempfile.gettempdir()) / "manimstudio_clips"
 CLIPS_DIR.mkdir(parents=True, exist_ok=True)
 
 MAX_CONCURRENT_RENDERS = max(1, int(os.getenv("MAX_CONCURRENT_RENDERS", "2")))
 CLIP_TTL_SECONDS = max(300, int(os.getenv("CLIP_TTL_SECONDS", "7200")))
 RENDER_SEMAPHORE = asyncio.Semaphore(MAX_CONCURRENT_RENDERS)
+JOBS: dict[str, dict] = {}
 
 
 class RenderRequest(BaseModel):
@@ -64,7 +76,7 @@ def _has_pkg(name: str) -> bool:
 
 
 def _cleanup_old_clips() -> None:
-    """Prevents VPS disk growth by pruning rendered clips older than CLIP_TTL_SECONDS."""
+    """Prevents VPS disk growth by pruning rendered clips and old job metadata."""
     now = time.time()
     for mp4 in CLIPS_DIR.glob("*.mp4"):
         try:
@@ -72,6 +84,11 @@ def _cleanup_old_clips() -> None:
                 mp4.unlink(missing_ok=True)
         except OSError:
             pass
+    expired_jobs = [
+        jid for jid, info in list(JOBS.items()) if now - float(info.get("created_at", now)) > CLIP_TTL_SECONDS
+    ]
+    for jid in expired_jobs:
+        JOBS.pop(jid, None)
 
 
 def _run_cmd(cmd: List[str], cwd: Optional[str] = None, timeout: int = 360) -> subprocess.CompletedProcess:
@@ -273,14 +290,25 @@ async def _render_single_clip(req: RenderRequest, output_mp4: Path) -> float:
             return _probe_duration(output_mp4)
 
 
+@app.get("/")
+def root():
+    return {
+        "service": "ManimStudio Universal Free Render Engine",
+        "status": "ok",
+        "version": "3.1.0",
+        "health": "/health",
+    }
+
+
 @app.get("/health")
 def health():
     return {
         "status": "ok",
-        "version": "3.0.0",
+        "version": "3.1.0",
         "capabilities": [
             "single_scene",
             "multi_scene",
+            "async_jobs",
             "3d_scene",
             "edge_tts_subtitles",
             "phase2_science_packs",
@@ -305,51 +333,22 @@ def health():
     }
 
 
-@app.post("/render")
-async def render_single(req: RenderRequest):
-    """Renders one audio-synced scene and returns the MP4 directly."""
-    clip_id = uuid.uuid4().hex
-    out_path = CLIPS_DIR / f"{clip_id}.mp4"
-    await _render_single_clip(req, out_path)
-    return FileResponse(path=out_path, media_type="video/mp4", filename="manimstudio-video.mp4")
-
-
-@app.post("/render-scene")
-async def render_scene(req: RenderRequest):
-    """Multi-Scene endpoint: renders 1 audio-synced scene clip and returns clip_id."""
-    clip_id = uuid.uuid4().hex
-    out_path = CLIPS_DIR / f"{clip_id}.mp4"
-    duration_sec = await _render_single_clip(req, out_path)
-    return JSONResponse(
-        {
-            "clip_id": clip_id,
-            "duration_sec": round(duration_sec, 2),
-        }
-    )
-
-
-@app.post("/stitch")
-async def stitch_scenes(req: StitchRequest):
-    """Concatenates all rendered scene clips into one seamless lesson MP4."""
-    if not req.clip_ids:
+async def _stitch_clips_to_file(clip_ids: List[str], out_path: Path) -> Path:
+    if not clip_ids:
         raise HTTPException(status_code=400, detail="No clip_ids provided to stitch.")
 
     clip_paths: List[Path] = []
-    for cid in req.clip_ids:
-        safe_id = "".join(ch for ch in cid if ch.isalnum())
+    for cid in clip_ids:
+        safe_id = "".join(ch for ch in cid if ch.isalnum() or ch == "_")
         p = CLIPS_DIR / f"{safe_id}.mp4"
         if not p.exists():
             raise HTTPException(status_code=404, detail=f"Clip '{safe_id}' not found on server.")
         clip_paths.append(p)
 
     if len(clip_paths) == 1:
-        return FileResponse(
-            path=clip_paths[0],
-            media_type="video/mp4",
-            filename="manimstudio-lesson.mp4",
-        )
+        shutil.copyfile(clip_paths[0], out_path)
+        return out_path
 
-    out_path = CLIPS_DIR / f"lesson_{uuid.uuid4().hex}.mp4"
     with tempfile.TemporaryDirectory(prefix="manimstudio_stitch_") as tmp:
         list_file = Path(tmp) / "concat.txt"
         lines = [
@@ -387,7 +386,138 @@ async def stitch_scenes(req: StitchRequest):
                 status_code=500,
                 detail=f"FFmpeg stitch failed:\n{(res.stderr or res.stdout)[-2500:]}",
             )
+    return out_path
 
+
+@app.post("/jobs/render-scene")
+async def start_render_scene_job(req: RenderRequest):
+    """Non-blocking background render job (immune to 60s-100s Cloudflare/Traefik proxy timeouts)."""
+    _preflight_validate_manim_code(req.manim_code, req.scene_name)
+    _cleanup_old_clips()
+
+    job_id = uuid.uuid4().hex
+    clip_id = uuid.uuid4().hex
+    out_path = CLIPS_DIR / f"{clip_id}.mp4"
+    JOBS[job_id] = {
+        "job_id": job_id,
+        "status": "queued",
+        "clip_id": None,
+        "duration_sec": None,
+        "error": None,
+        "created_at": time.time(),
+    }
+
+    async def _worker():
+        try:
+            JOBS[job_id]["status"] = "running"
+            duration_sec = await _render_single_clip(req, out_path)
+            JOBS[job_id]["status"] = "done"
+            JOBS[job_id]["clip_id"] = clip_id
+            JOBS[job_id]["duration_sec"] = round(duration_sec, 2)
+        except HTTPException as exc:
+            JOBS[job_id]["status"] = "error"
+            JOBS[job_id]["error"] = str(exc.detail)
+        except Exception as exc:
+            JOBS[job_id]["status"] = "error"
+            JOBS[job_id]["error"] = f"{type(exc).__name__}: {str(exc)}"
+
+    asyncio.create_task(_worker())
+    return JSONResponse({"job_id": job_id, "status": "queued"})
+
+
+@app.post("/jobs/stitch")
+async def start_stitch_job(req: StitchRequest):
+    """Non-blocking background FFmpeg stitch job."""
+    if not req.clip_ids:
+        raise HTTPException(status_code=400, detail="No clip_ids provided to stitch.")
+
+    job_id = uuid.uuid4().hex
+    out_clip_id = f"lesson_{uuid.uuid4().hex}"
+    out_path = CLIPS_DIR / f"{out_clip_id}.mp4"
+    JOBS[job_id] = {
+        "job_id": job_id,
+        "status": "queued",
+        "clip_id": None,
+        "duration_sec": None,
+        "error": None,
+        "created_at": time.time(),
+    }
+
+    async def _worker():
+        try:
+            JOBS[job_id]["status"] = "running"
+            await _stitch_clips_to_file(req.clip_ids, out_path)
+            JOBS[job_id]["status"] = "done"
+            JOBS[job_id]["clip_id"] = out_clip_id
+        except HTTPException as exc:
+            JOBS[job_id]["status"] = "error"
+            JOBS[job_id]["error"] = str(exc.detail)
+        except Exception as exc:
+            JOBS[job_id]["status"] = "error"
+            JOBS[job_id]["error"] = f"{type(exc).__name__}: {str(exc)}"
+
+    asyncio.create_task(_worker())
+    return JSONResponse({"job_id": job_id, "status": "queued"})
+
+
+@app.get("/jobs/{job_id}")
+def get_job_status(job_id: str):
+    safe_id = "".join(ch for ch in job_id if ch.isalnum())
+    info = JOBS.get(safe_id)
+    if not info:
+        raise HTTPException(status_code=404, detail="Render job not found or expired.")
+    return JSONResponse(
+        {
+            "job_id": info["job_id"],
+            "status": info["status"],
+            "clip_id": info["clip_id"],
+            "duration_sec": info["duration_sec"],
+            "error": info["error"],
+        }
+    )
+
+
+@app.get("/clips/{clip_id}")
+def download_clip(clip_id: str):
+    safe_id = "".join(ch for ch in clip_id if ch.isalnum() or ch == "_")
+    clip_path = CLIPS_DIR / f"{safe_id}.mp4"
+    if not clip_path.exists():
+        raise HTTPException(status_code=404, detail=f"Clip '{safe_id}' not found on server.")
+    return FileResponse(
+        path=clip_path,
+        media_type="video/mp4",
+        filename="manimstudio-lesson.mp4",
+    )
+
+
+@app.post("/render")
+async def render_single(req: RenderRequest):
+    """Renders one audio-synced scene and returns the MP4 directly."""
+    clip_id = uuid.uuid4().hex
+    out_path = CLIPS_DIR / f"{clip_id}.mp4"
+    await _render_single_clip(req, out_path)
+    return FileResponse(path=out_path, media_type="video/mp4", filename="manimstudio-video.mp4")
+
+
+@app.post("/render-scene")
+async def render_scene(req: RenderRequest):
+    """Multi-Scene endpoint: renders 1 audio-synced scene clip and returns clip_id."""
+    clip_id = uuid.uuid4().hex
+    out_path = CLIPS_DIR / f"{clip_id}.mp4"
+    duration_sec = await _render_single_clip(req, out_path)
+    return JSONResponse(
+        {
+            "clip_id": clip_id,
+            "duration_sec": round(duration_sec, 2),
+        }
+    )
+
+
+@app.post("/stitch")
+async def stitch_scenes(req: StitchRequest):
+    """Concatenates all rendered scene clips into one seamless lesson MP4."""
+    out_path = CLIPS_DIR / f"lesson_{uuid.uuid4().hex}.mp4"
+    await _stitch_clips_to_file(req.clip_ids, out_path)
     return FileResponse(
         path=out_path,
         media_type="video/mp4",

@@ -52,6 +52,158 @@
   background-color: #334155;
 }
 
+/* ============================================================================
+   DAY MODE (Light Theme) — toggled via html.theme-day
+   Preserves ManimStudio's crisp studio hierarchy and #FF6B00 accent
+   ============================================================================ */
+html.theme-day {
+  color-scheme: light;
+  background-color: #f8fafc;
+  color: #0f172a;
+}
+
+html.theme-day * {
+  scrollbar-color: #cbd5e1 transparent;
+}
+
+html.theme-day *::-webkit-scrollbar-thumb {
+  background-color: #cbd5e1;
+}
+
+html.theme-day *::-webkit-scrollbar-thumb:hover {
+  background-color: #94a3b8;
+}
+
+/* Primary app & panel surfaces (skip dark media canvases marked with data-preserve-dark) */
+html.theme-day :where(.bg-\[\#0B0F17\], .bg-\[\#0B0F17\]\/95, .bg-\[\#0B0F17\]\/90):not([data-preserve-dark="true"]):not([data-preserve-dark="true"] *) {
+  background-color: #f8fafc;
+}
+
+html.theme-day header.bg-\[\#0B0F17\]\/95 {
+  background-color: rgba(255, 255, 255, 0.94);
+}
+
+html.theme-day :where(.bg-\[\#0E1420\], .bg-\[\#0E1420\]\/70, .bg-\[\#0E1420\]\/50):not([data-preserve-dark="true"]):not([data-preserve-dark="true"] *) {
+  background-color: #ffffff;
+}
+
+html.theme-day :where(.bg-\[\#111827\]):not([data-preserve-dark="true"]):not([data-preserve-dark="true"] *) {
+  background-color: #ffffff;
+}
+
+html.theme-day :where(.bg-\[\#090D14\]):not([data-preserve-dark="true"]):not([data-preserve-dark="true"] *) {
+  background-color: #f1f5f9;
+}
+
+html.theme-day :where(.bg-slate-900, .bg-slate-900\/80, .bg-slate-900\/60):not([data-preserve-dark="true"]):not([data-preserve-dark="true"] *) {
+  background-color: #f1f5f9;
+}
+
+html.theme-day :where(.bg-slate-800, .bg-slate-800\/80, .bg-slate-800\/70, .bg-slate-800\/60, .bg-slate-800\/50):not([data-preserve-dark="true"]):not([data-preserve-dark="true"] *) {
+  background-color: #e2e8f0;
+}
+
+html.theme-day :where(.hover\:bg-slate-800:hover, .hover\:bg-slate-800\/80:hover):not([data-preserve-dark="true"]):not([data-preserve-dark="true"] *) {
+  background-color: #cbd5e1;
+}
+
+/* Segmented active tabs inside recessed containers should pop white on light slate */
+html.theme-day [role="radiogroup"] button[aria-checked="true"],
+html.theme-day [role="tablist"] button[aria-selected="true"].bg-slate-800 {
+  background-color: #ffffff;
+  color: #0f172a;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08);
+}
+
+/* Borders & Dividers */
+html.theme-day :where(.border-slate-800, .border-slate-800\/90, .border-slate-800\/80, .border-slate-700, .border-slate-700\/90, .border-slate-700\/80, .border-slate-700\/70):not([data-preserve-dark="true"]):not([data-preserve-dark="true"] *) {
+  border-color: #e2e8f0;
+}
+
+html.theme-day :where(.divide-slate-800\/80 > :not([hidden]) ~ :not([hidden])) {
+  border-color: #e2e8f0;
+}
+
+/* Text Hierarchy */
+html.theme-day :where(.text-white):not(.bg-\[\#FF6B00\]):not(.bg-red-600):not(.bg-emerald-600):not([data-preserve-dark="true"]):not([data-preserve-dark="true"] *) {
+  color: #0f172a;
+}
+
+html.theme-day :where(.text-slate-100, .text-slate-200):not(.bg-\[\#FF6B00\]):not([data-preserve-dark="true"]):not([data-preserve-dark="true"] *) {
+  color: #1e293b;
+}
+
+html.theme-day :where(.text-slate-300):not([data-preserve-dark="true"]):not([data-preserve-dark="true"] *) {
+  color: #334155;
+}
+
+html.theme-day :where(.text-slate-400):not([data-preserve-dark="true"]):not([data-preserve-dark="true"] *) {
+  color: #475569;
+}
+
+html.theme-day :where(.text-slate-500, .text-slate-600):not([data-preserve-dark="true"]):not([data-preserve-dark="true"] *) {
+  color: #64748b;
+}
+
+html.theme-day :where(.hover\:text-white:hover, .hover\:text-slate-200:hover):not(.bg-\[\#FF6B00\]):not([data-preserve-dark="true"]):not([data-preserve-dark="true"] *) {
+  color: #0f172a;
+}
+
+html.theme-day :where(.placeholder\:text-slate-500::placeholder, .placeholder\:text-slate-600::placeholder) {
+  color: #94a3b8;
+}
+
+/* Keep solid accent CTA buttons crisp white text */
+html.theme-day .bg-\[\#FF6B00\],
+html.theme-day .bg-\[\#FF6B00\] * {
+  color: #ffffff;
+}
+
+/* Form controls, options & code blocks */
+html.theme-day option,
+html.theme-day optgroup {
+  background-color: #ffffff;
+  color: #0f172a;
+}
+
+html.theme-day textarea#manim-code-editor {
+  background-color: #f8fafc;
+  color: #0f172a;
+  border-color: #cbd5e1;
+}
+
+/* Semantic Status Banners (Emerald success, Red error, Amber warning) */
+html.theme-day .bg-emerald-950\/25 {
+  background-color: #ecfdf5;
+}
+
+html.theme-day .border-emerald-900\/70 {
+  border-color: #a7f3d0;
+}
+
+html.theme-day :where(.text-emerald-300, .text-emerald-200, .text-emerald-200\/80, .text-emerald-200\/85, .text-emerald-400):not([data-preserve-dark="true"]):not([data-preserve-dark="true"] *) {
+  color: #047857;
+}
+
+html.theme-day .bg-red-950\/30,
+html.theme-day .bg-red-950\/25 {
+  background-color: #fef2f2;
+}
+
+html.theme-day .border-red-900\/70,
+html.theme-day .border-red-900\/75,
+html.theme-day .border-red-900\/50 {
+  border-color: #fecaca;
+}
+
+html.theme-day :where(.text-red-200, .text-red-200\/90, .text-red-200\/75, .text-red-100, .text-red-300, .text-red-400):not([data-preserve-dark="true"]):not([data-preserve-dark="true"] *) {
+  color: #b91c1c;
+}
+
+html.theme-day :where(.text-amber-300, .text-amber-400):not([data-preserve-dark="true"]):not([data-preserve-dark="true"] *) {
+  color: #b45309;
+}
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {
     animation-duration: 0.01ms !important;

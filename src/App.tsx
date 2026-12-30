@@ -21,6 +21,8 @@ import {
   type Science3DSpec,
   type ScienceSubject,
   type StudioMode,
+  type StudioTheme,
+  type TeachingTemplate,
   type VideoLength,
   type VisualEngine,
   type VoiceId,
@@ -30,8 +32,18 @@ import {
 const BACKEND_URL_STORAGE_KEY = "manimstudio_backend_url";
 const HISTORY_STORAGE_KEY = "manimstudio_history_v1";
 const BATCH_QUEUE_STORAGE_KEY = "manimstudio_batch_queue_v1";
+const THEME_STORAGE_KEY = "manimstudio_theme_v1";
 const DEFAULT_BACKEND_URL = "http://localhost:8000";
 const MAX_AUTO_HEAL_ATTEMPTS = 3;
+
+function loadInitialTheme(): StudioTheme {
+  try {
+    const saved = localStorage.getItem(THEME_STORAGE_KEY);
+    return saved === "light" ? "light" : "dark";
+  } catch {
+    return "dark";
+  }
+}
 
 const BLANK_MANIM_TEMPLATE = `from manim import *
 
@@ -94,6 +106,7 @@ function loadInitialHistory(): HistoryItem[] {
             ? item.topic
             : "Untitled Lesson",
       subject: (item?.subject as ScienceSubject) || "auto",
+      teachingTemplate: (item?.teachingTemplate as TeachingTemplate) || "standard",
       length: item?.length === "long" ? "long" : item?.length === "medium" ? "medium" : "short",
       voice: (item?.voice as VoiceId) || "en-US-AndrewNeural",
       quality: item?.quality === "m" ? "m" : "l",
@@ -155,10 +168,12 @@ async function extractBackendError(response: Response): Promise<string> {
 }
 
 export default function App() {
-  // Left Panel State
+  // Theme & Left Panel State
+  const [theme, setTheme] = useState<StudioTheme>(loadInitialTheme);
   const [mode, setMode] = useState<StudioMode>("lesson");
   const [topic, setTopic] = useState("");
   const [subject, setSubject] = useState<ScienceSubject>("auto");
+  const [teachingTemplate, setTeachingTemplate] = useState<TeachingTemplate>("standard");
   const [videoLength, setVideoLength] = useState<VideoLength>("short");
   const [aspectRatio, setAspectRatio] = useState<AspectRatio>("16:9");
   const [voice, setVoice] = useState<VoiceId>("en-US-AndrewNeural");
@@ -196,6 +211,8 @@ export default function App() {
   const [generationError, setGenerationError] = useState<string | null>(null);
   const [isGeneratingVisual, setIsGeneratingVisual] = useState<"3d" | "svg" | null>(null);
   const [visualError, setVisualError] = useState<string | null>(null);
+  const [isExpandingScene, setIsExpandingScene] = useState(false);
+  const [expandError, setExpandError] = useState<string | null>(null);
 
   // Render & Multi-Scene Pipeline State
   const [isRendering, setIsRendering] = useState(false);
@@ -215,6 +232,16 @@ export default function App() {
   const renderAbortRef = useRef<AbortController | null>(null);
   const batchAbortRef = useRef<AbortController | null>(null);
   const blobUrlRef = useRef<string | null>(null);
+
+  // Sync Day / Night theme class on <html> and persist preference
+  useEffect(() => {
+    document.documentElement.classList.toggle("theme-day", theme === "light");
+    try {
+      localStorage.setItem(THEME_STORAGE_KEY, theme);
+    } catch {
+      // Ignore
+    }
+  }, [theme]);
 
   // Persist backend URL
   useEffect(() => {
@@ -429,6 +456,7 @@ export default function App() {
           body: JSON.stringify({
             topic: trimmedTopic,
             subject,
+            teaching_template: teachingTemplate,
             length: videoLength,
             aspect_ratio: aspectRatio,
             enable_3d: enable3D,
@@ -501,6 +529,7 @@ export default function App() {
           topic: trimmedTopic,
           lessonTitle: nextTitle,
           subject,
+          teachingTemplate,
           length: videoLength,
           voice,
           quality,
@@ -640,6 +669,100 @@ export default function App() {
     }
   };
 
+  const handleExpandScene = async () => {
+    if (isExpandingScene || isGenerating || isRendering) return;
+
+    const isLesson = mode === "lesson";
+    const targetIdx = isLesson ? activeSceneIndex : null;
+    const activeScene = targetIdx !== null ? scenes[targetIdx] : null;
+    const currentNarration = activeScene ? activeScene.narration : narration;
+    const currentCode = activeScene ? activeScene.manimCode : manimCode;
+
+    if (!currentNarration.trim() && !currentCode.trim()) return;
+
+    setIsExpandingScene(true);
+    setExpandError(null);
+    setFixSummary(null);
+
+    const narrationLanguage =
+      VOICE_OPTIONS.find((v) => v.id === voice)?.language ?? "English";
+
+    try {
+      const response = await fetch("/api/expand-scene", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          topic: lessonTitle || topic,
+          title: activeScene ? activeScene.title : lessonTitle || topic,
+          narration: currentNarration,
+          manim_code: currentCode,
+          scene_type: activeScene ? activeScene.sceneType : "2d",
+          visual_engine: activeScene ? activeScene.visualEngine : "manim_2d",
+          aspect_ratio: aspectRatio,
+          narration_language: narrationLanguage,
+        }),
+      });
+
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        throw new Error(
+          typeof data?.error === "string"
+            ? data.error
+            : `Scene expansion failed with HTTP ${response.status}.`
+        );
+      }
+
+      const nextNarration = String(data.narration ?? "").trim();
+      const nextCode = String(data.manim_code ?? "").trim();
+      const nextVisualPlan =
+        typeof data.visual_plan === "string" && data.visual_plan.trim()
+          ? data.visual_plan.trim()
+          : undefined;
+      const summary =
+        typeof data.expansion_summary === "string" && data.expansion_summary.trim()
+          ? data.expansion_summary.trim()
+          : "Expanded this scene with deeper steps and an extra worked example.";
+
+      if (!nextNarration || !nextCode) {
+        throw new Error("Gemini returned an empty expanded scene. Please try again.");
+      }
+
+      if (targetIdx !== null && activeScene) {
+        setScenes((prev) => {
+          const next = prev.map((s, idx) =>
+            idx === targetIdx
+              ? {
+                  ...s,
+                  narration: nextNarration,
+                  manimCode: nextCode,
+                  visualPlan: nextVisualPlan ?? s.visualPlan,
+                }
+              : s
+          );
+          if (activeProjectId) {
+            syncHistoryItem(activeProjectId, { scenes: next });
+          }
+          return next;
+        });
+      } else {
+        setNarration(nextNarration);
+        setManimCode(nextCode);
+        if (activeProjectId) {
+          syncHistoryItem(activeProjectId, {
+            narration: nextNarration,
+            manimCode: nextCode,
+          });
+        }
+      }
+
+      setFixSummary(summary);
+    } catch (err) {
+      setExpandError(err instanceof Error ? err.message : "Could not expand this scene.");
+    } finally {
+      setIsExpandingScene(false);
+    }
+  };
+
   const requestCodeFix = async (
     brokenCode: string,
     errorText: string,
@@ -674,6 +797,240 @@ export default function App() {
     };
   };
 
+  const formatRenderNetworkError = (base: string, endpoint: string, err: unknown): string => {
+    const rawMsg = err instanceof Error ? err.message : String(err);
+    const isNetworkFetchError =
+      err instanceof TypeError ||
+      /failed to fetch|networkerror|load failed|fetch failed/i.test(rawMsg);
+
+    if (!isNetworkFetchError) {
+      return rawMsg || `Render error at ${base}${endpoint}.`;
+    }
+
+    const isHttpsPage =
+      typeof window !== "undefined" && window.location.protocol === "https:";
+
+    if (isHttpsPage && /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?/i.test(base)) {
+      return (
+        `Cannot reach "${base}" from a live HTTPS website.\n\n` +
+        `Fix:\n` +
+        `1. Scroll to "Backend API URL" at the bottom of the left panel.\n` +
+        `2. Paste your live Dokploy renderer URL (for example: https://render.myclass.website).\n` +
+        `3. Click "Test Connection" to confirm it is green, then click "Retry Render".`
+      );
+    }
+
+    if (isHttpsPage && /^http:\/\//i.test(base)) {
+      return (
+        `Blocked by browser security: an HTTPS site cannot call an insecure HTTP URL ("${base}").\n\n` +
+        `Fix: Change your Backend API URL to use https:// instead of http://.`
+      );
+    }
+
+    return (
+      `Network or proxy timeout error reaching ${base}${endpoint} (${rawMsg || "Failed to fetch"}).\n\n` +
+      `How to fix:\n` +
+      `1. Click "Test Connection" in the left panel to verify your renderer is online.\n` +
+      `2. If your renderer took over 60–100s (Cloudflare/Traefik timeout), redeploy the /renderer app in Dokploy so v3.1.0 async background jobs are active.\n` +
+      `3. Tip: Set RENDERER_URL=${base.startsWith("http") ? base : "https://render.yourdomain.com"} in your Web App environment variables on Dokploy to route seamlessly via /api/renderer.`
+    );
+  };
+
+  const pollRenderJob = async (
+    base: string,
+    jobId: string,
+    signal: AbortSignal
+  ): Promise<{ ok: true; clipId: string; durationSec?: number } | { ok: false; error: string }> => {
+    let consecutivePollErrors = 0;
+
+    while (!signal.aborted) {
+      await new Promise<void>((resolve, reject) => {
+        const timer = window.setTimeout(resolve, 2200);
+        const onAbort = () => {
+          window.clearTimeout(timer);
+          reject(new DOMException("Aborted", "AbortError"));
+        };
+        if (signal.aborted) {
+          onAbort();
+        } else {
+          signal.addEventListener("abort", onAbort, { once: true });
+        }
+      });
+
+      if (signal.aborted) {
+        throw new DOMException("Aborted", "AbortError");
+      }
+
+      let pollResp: Response;
+      try {
+        pollResp = await fetch(`${base}/jobs/${encodeURIComponent(jobId)}`, {
+          method: "GET",
+          signal,
+        });
+        consecutivePollErrors = 0;
+      } catch (err) {
+        if (err instanceof DOMException && err.name === "AbortError") throw err;
+        consecutivePollErrors += 1;
+        if (consecutivePollErrors >= 4) {
+          throw err;
+        }
+        continue;
+      }
+
+      if (!pollResp.ok) {
+        const detail = await extractBackendError(pollResp);
+        return { ok: false, error: detail };
+      }
+
+      const statusData = await pollResp.json().catch(() => ({}));
+      if (statusData?.status === "done" && statusData?.clip_id) {
+        return {
+          ok: true,
+          clipId: String(statusData.clip_id),
+          durationSec:
+            typeof statusData.duration_sec === "number" ? statusData.duration_sec : undefined,
+        };
+      }
+      if (statusData?.status === "error") {
+        return {
+          ok: false,
+          error:
+            typeof statusData.error === "string" && statusData.error.trim()
+              ? statusData.error
+              : "Renderer reported an unknown error while rendering this scene.",
+        };
+      }
+    }
+
+    throw new DOMException("Aborted", "AbortError");
+  };
+
+  const renderSceneClipOnBackend = async (
+    base: string,
+    payload: Record<string, unknown>,
+    signal: AbortSignal
+  ): Promise<
+    | { ok: true; clipId: string; durationSec?: number; supportsClipsRoute: boolean }
+    | { ok: false; error: string; isNotFound?: boolean }
+  > => {
+    // 1. Try timeout-proof async background job endpoint first (renderer v3.1.0+)
+    const jobResp = await fetch(`${base}/jobs/render-scene`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      signal,
+      body: JSON.stringify(payload),
+    });
+
+    if (jobResp.ok) {
+      const jobData = await jobResp.json().catch(() => ({}));
+      if (typeof jobData?.job_id === "string" && jobData.job_id) {
+        const polled = await pollRenderJob(base, jobData.job_id, signal);
+        if (polled.ok) {
+          return {
+            ok: true,
+            clipId: polled.clipId,
+            durationSec: polled.durationSec,
+            supportsClipsRoute: true,
+          };
+        }
+        return { ok: false, error: polled.error };
+      }
+    } else if (jobResp.status !== 404) {
+      const errText = await extractBackendError(jobResp);
+      return { ok: false, error: errText };
+    }
+
+    // 2. Fallback for renderer v3.0.0 without /jobs/render-scene
+    const syncResp = await fetch(`${base}/render-scene`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      signal,
+      body: JSON.stringify(payload),
+    });
+
+    if (syncResp.ok) {
+      const clipData = await syncResp.json().catch(() => ({}));
+      if (!clipData?.clip_id) {
+        return {
+          ok: false,
+          error: "Backend /render-scene succeeded but did not return clip_id.",
+        };
+      }
+      return {
+        ok: true,
+        clipId: String(clipData.clip_id),
+        durationSec: typeof clipData.duration_sec === "number" ? clipData.duration_sec : undefined,
+        supportsClipsRoute: false,
+      };
+    }
+
+    if (syncResp.status === 404) {
+      return {
+        ok: false,
+        isNotFound: true,
+        error: `Your backend at ${base} does not have /render-scene yet (HTTP 404).\n\nOpen the "Backend Setup" tab to deploy the Dokploy Docker server, or switch to Single Scene mode.`,
+      };
+    }
+
+    return { ok: false, error: await extractBackendError(syncResp) };
+  };
+
+  const stitchClipsOnBackend = async (
+    base: string,
+    clipIds: string[],
+    signal: AbortSignal
+  ): Promise<Blob> => {
+    // 1. Try timeout-proof async stitch job first (renderer v3.1.0+)
+    const jobResp = await fetch(`${base}/jobs/stitch`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      signal,
+      body: JSON.stringify({ clip_ids: clipIds }),
+    });
+
+    if (jobResp.ok) {
+      const jobData = await jobResp.json().catch(() => ({}));
+      if (typeof jobData?.job_id === "string" && jobData.job_id) {
+        const polled = await pollRenderJob(base, jobData.job_id, signal);
+        if (!polled.ok) {
+          throw new Error(`FFmpeg Stitch Error:\n${polled.error}`);
+        }
+        const dlResp = await fetch(`${base}/clips/${encodeURIComponent(polled.clipId)}`, {
+          method: "GET",
+          signal,
+        });
+        if (!dlResp.ok) {
+          throw new Error(`Failed to download stitched video: ${await extractBackendError(dlResp)}`);
+        }
+        const blob = await dlResp.blob();
+        if (blob.size === 0) {
+          throw new Error("Backend returned an empty stitched video.");
+        }
+        return blob;
+      }
+    } else if (jobResp.status !== 404) {
+      throw new Error(`FFmpeg Stitch Error:\n${await extractBackendError(jobResp)}`);
+    }
+
+    // 2. Fallback for renderer v3.0.0 synchronous /stitch
+    const stitchResp = await fetch(`${base}/stitch`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      signal,
+      body: JSON.stringify({ clip_ids: clipIds }),
+    });
+
+    if (!stitchResp.ok) {
+      throw new Error(`FFmpeg Stitch Error:\n${await extractBackendError(stitchResp)}`);
+    }
+
+    const blob = await stitchResp.blob();
+    if (blob.size === 0) {
+      throw new Error("Backend returned an empty stitched video.");
+    }
+    return blob;
+  };
+
   const renderSingleClip = async (
     clipNarration: string,
     clipCode: string,
@@ -701,38 +1058,73 @@ export default function App() {
     setFixSummary(null);
 
     const startedAt = performance.now();
+    const payload = {
+      narration: clipNarration,
+      manim_code: clipCode,
+      voice,
+      quality,
+      scene_name: "GeneratedScene",
+      aspect_ratio: aspectRatio,
+      subtitles,
+      svg_diagram: svgDiagram ?? null,
+    };
 
     try {
-      const response = await fetch(`${base}/render`, {
+      // Try async background job first so Cloudflare/Traefik never time out single clips either
+      const jobResp = await fetch(`${base}/jobs/render-scene`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         signal: controller.signal,
-        body: JSON.stringify({
-          narration: clipNarration,
-          manim_code: clipCode,
-          voice,
-          quality,
-          scene_name: "GeneratedScene",
-          aspect_ratio: aspectRatio,
-          subtitles,
-          svg_diagram: svgDiagram ?? null,
-        }),
+        body: JSON.stringify(payload),
       });
 
-      if (!response.ok) {
-        const errorText = await extractBackendError(response);
-        setRenderError(errorText);
+      let blob: Blob;
+
+      if (jobResp.ok) {
+        const jobData = await jobResp.json().catch(() => ({}));
+        if (typeof jobData?.job_id !== "string" || !jobData.job_id) {
+          setRenderError("Backend started job but did not return job_id.");
+          return;
+        }
+        const polled = await pollRenderJob(base, jobData.job_id, controller.signal);
+        if (!polled.ok) {
+          setRenderError(polled.error);
+          return;
+        }
+        const clipResp = await fetch(`${base}/clips/${encodeURIComponent(polled.clipId)}`, {
+          method: "GET",
+          signal: controller.signal,
+        });
+        if (!clipResp.ok) {
+          setRenderError(await extractBackendError(clipResp));
+          return;
+        }
+        blob = await clipResp.blob();
+      } else if (jobResp.status === 404) {
+        // Fallback to synchronous /render for older backend
+        const response = await fetch(`${base}/render`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          signal: controller.signal,
+          body: JSON.stringify(payload),
+        });
+
+        if (!response.ok) {
+          setRenderError(await extractBackendError(response));
+          return;
+        }
+
+        const contentType = response.headers.get("content-type") || "";
+        if (contentType.includes("application/json")) {
+          setRenderError(await extractBackendError(response));
+          return;
+        }
+        blob = await response.blob();
+      } else {
+        setRenderError(await extractBackendError(jobResp));
         return;
       }
 
-      const contentType = response.headers.get("content-type") || "";
-      if (contentType.includes("application/json")) {
-        const jsonErr = await extractBackendError(response);
-        setRenderError(jsonErr);
-        return;
-      }
-
-      const blob = await response.blob();
       if (blob.size === 0) {
         setRenderError("Backend returned an empty video response.");
         return;
@@ -753,9 +1145,7 @@ export default function App() {
       if (err instanceof DOMException && err.name === "AbortError") {
         return;
       }
-      setRenderError(
-        `Network error reaching ${base}/render.\n\nEnsure your Dokploy VPS or local FastAPI server is running with HTTPS/CORS enabled.`
-      );
+      setRenderError(formatRenderNetworkError(base, "/render", err));
     } finally {
       setIsRendering(false);
     }
@@ -821,11 +1211,9 @@ export default function App() {
             healAttempt: attempt,
           });
 
-          const resp = await fetch(`${base}/render-scene`, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            signal: controller.signal,
-            body: JSON.stringify({
+          const outcome = await renderSceneClipOnBackend(
+            base,
+            {
               narration: workingScenes[i].narration,
               manim_code: currentCode,
               voice,
@@ -834,32 +1222,24 @@ export default function App() {
               aspect_ratio: aspectRatio,
               subtitles,
               svg_diagram: workingScenes[i].svgDiagram ?? null,
-            }),
-          });
+            },
+            controller.signal
+          );
 
-          if (resp.ok) {
-            const clipData = await resp.json();
-            if (!clipData?.clip_id) {
-              throw new Error(
-                `Backend /render-scene succeeded but did not return clip_id for Scene ${i + 1}.`
-              );
-            }
-            renderedClipId = String(clipData.clip_id);
+          if (outcome.ok) {
+            renderedClipId = outcome.clipId;
             updateProgress(i, {
               stage: "done",
-              durationSec:
-                typeof clipData.duration_sec === "number" ? clipData.duration_sec : undefined,
+              durationSec: outcome.durationSec,
             });
             break;
           }
 
-          if (resp.status === 404) {
-            throw new Error(
-              `Your backend at ${base} does not have /render-scene yet (HTTP 404).\n\nOpen the "Backend Setup" tab to deploy the Phase 2 Dokploy Docker server, or switch to Single Scene mode.`
-            );
+          if (outcome.isNotFound) {
+            throw new Error(outcome.error);
           }
 
-          lastErr = await extractBackendError(resp);
+          lastErr = outcome.error;
 
           if (attempt < maxAttempts) {
             updateProgress(i, {
@@ -905,24 +1285,7 @@ export default function App() {
       if (controller.signal.aborted) return;
       setIsStitching(true);
 
-      const stitchResp = await fetch(`${base}/stitch`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        signal: controller.signal,
-        body: JSON.stringify({ clip_ids: clipIds }),
-      });
-
-      if (!stitchResp.ok) {
-        const stitchErr = await extractBackendError(stitchResp);
-        setRenderError(`FFmpeg Stitch Error:\n${stitchErr}`);
-        return;
-      }
-
-      const blob = await stitchResp.blob();
-      if (blob.size === 0) {
-        setRenderError("Backend returned an empty stitched video.");
-        return;
-      }
+      const blob = await stitchClipsOnBackend(base, clipIds, controller.signal);
 
       const url = URL.createObjectURL(blob);
       replaceBlobUrl({
@@ -939,11 +1302,7 @@ export default function App() {
       if (err instanceof DOMException && err.name === "AbortError") {
         return;
       }
-      setRenderError(
-        err instanceof Error
-          ? err.message
-          : `Network error reaching ${base}/render-scene. Ensure your Dokploy VPS server is running with HTTPS & CORS enabled.`
-      );
+      setRenderError(formatRenderNetworkError(base, "/render-scene", err));
     } finally {
       setIsRendering(false);
       setIsStitching(false);
@@ -983,6 +1342,7 @@ export default function App() {
           body: JSON.stringify({
             topic: items[i].topic,
             subject: items[i].subject,
+            teaching_template: teachingTemplate,
             length: videoLength,
             aspect_ratio: aspectRatio,
             enable_3d: enable3D,
@@ -1046,7 +1406,7 @@ export default function App() {
           )
         );
 
-        // 2. Render each scene clip on the FastAPI backend
+        // 2. Render each scene clip on the FastAPI backend (timeout-proof async job polling)
         const clipIds: string[] = [];
         const workingScenes = generatedScenes.map((s) => ({ ...s }));
 
@@ -1059,11 +1419,9 @@ export default function App() {
 
           for (let attempt = 0; attempt <= maxAttempts; attempt++) {
             if (controller.signal.aborted) break;
-            const rResp = await fetch(`${base}/render-scene`, {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              signal: controller.signal,
-              body: JSON.stringify({
+            const outcome = await renderSceneClipOnBackend(
+              base,
+              {
                 narration: workingScenes[sIdx].narration,
                 manim_code: currentCode,
                 voice,
@@ -1072,18 +1430,18 @@ export default function App() {
                 aspect_ratio: aspectRatio,
                 subtitles,
                 svg_diagram: workingScenes[sIdx].svgDiagram ?? null,
-              }),
-            });
+              },
+              controller.signal
+            );
 
-            if (rResp.ok) {
-              const cData = await rResp.json();
-              if (cData?.clip_id) {
-                sceneClipId = String(cData.clip_id);
-                break;
-              }
+            if (outcome.ok) {
+              sceneClipId = outcome.clipId;
+              break;
             }
 
-            sceneErr = await extractBackendError(rResp);
+            sceneErr = outcome.error;
+            if (outcome.isNotFound) break;
+
             if (attempt < maxAttempts) {
               try {
                 const rep = await requestCodeFix(
@@ -1108,18 +1466,7 @@ export default function App() {
         if (controller.signal.aborted) break;
 
         // 3. Stitch scenes into final lesson MP4
-        const stitchResp = await fetch(`${base}/stitch`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          signal: controller.signal,
-          body: JSON.stringify({ clip_ids: clipIds }),
-        });
-
-        if (!stitchResp.ok) {
-          throw new Error(`FFmpeg stitch failed: ${await extractBackendError(stitchResp)}`);
-        }
-
-        const blob = await stitchResp.blob();
+        const blob = await stitchClipsOnBackend(base, clipIds, controller.signal);
         const blobUrl = URL.createObjectURL(blob);
 
         setBatchItems((prev) =>
@@ -1136,6 +1483,7 @@ export default function App() {
           topic: items[i].topic,
           lessonTitle: lessonTitleStr,
           subject: items[i].subject,
+          teachingTemplate,
           length: videoLength,
           voice,
           quality,
@@ -1309,6 +1657,7 @@ export default function App() {
     setTopic(item.topic);
     setLessonTitle(item.lessonTitle);
     setSubject(item.subject);
+    setTeachingTemplate(item.teachingTemplate || "standard");
     setVideoLength(item.length);
     setVoice(item.voice);
     setQuality(item.quality);
@@ -1325,6 +1674,7 @@ export default function App() {
     setFailedSceneIndex(null);
     setFixError(null);
     setFixSummary(null);
+    setExpandError(null);
     setGenerationError(null);
     setVisualError(null);
     replaceBlobUrl(null);
@@ -1361,6 +1711,7 @@ export default function App() {
     setFailedSceneIndex(null);
     setFixError(null);
     setFixSummary(null);
+    setExpandError(null);
     replaceBlobUrl(null);
     setActiveTab("editor");
     window.requestAnimationFrame(() => {
@@ -1425,6 +1776,8 @@ export default function App() {
         onSelectStep={handleSelectStep}
         onNewProject={handleNewProject}
         activeTab={activeTab}
+        theme={theme}
+        onToggleTheme={() => setTheme((prev) => (prev === "dark" ? "light" : "dark"))}
       />
 
       {/* Mobile View Switcher Bar (< lg screens) */}
@@ -1465,6 +1818,8 @@ export default function App() {
             topicInputRef={topicInputRef}
             subject={subject}
             onSubjectChange={setSubject}
+            teachingTemplate={teachingTemplate}
+            onTeachingTemplateChange={setTeachingTemplate}
             videoLength={videoLength}
             onVideoLengthChange={setVideoLength}
             aspectRatio={aspectRatio}
@@ -1618,6 +1973,7 @@ export default function App() {
                 onSelectScene={(idx) => {
                   setActiveSceneIndex(idx);
                   setVisualError(null);
+                  setExpandError(null);
                 }}
                 onUpdateScene={handleUpdateScene}
                 onAddScene={handleAddScene}
@@ -1631,6 +1987,9 @@ export default function App() {
                 isGeneratingVisual={isGeneratingVisual}
                 visualError={visualError}
                 onGenerateVisual={handleGenerateVisual}
+                isExpandingScene={isExpandingScene}
+                expandError={expandError}
+                onExpandScene={handleExpandScene}
                 voice={voice}
                 quality={quality}
                 aspectRatio={aspectRatio}

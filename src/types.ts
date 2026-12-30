@@ -1,5 +1,13 @@
 export type StudioMode = "lesson" | "single";
 
+export type StudioTheme = "dark" | "light";
+
+export type TeachingTemplate =
+  | "standard"
+  | "tutor_examples"
+  | "deep_problem_solver"
+  | "language_dialogue";
+
 export type VideoLength = "short" | "medium" | "long";
 
 export type RenderQuality = "l" | "m";
@@ -241,6 +249,33 @@ export const SUBJECT_OPTIONS: Array<{ id: ScienceSubject; label: string }> = [
   { id: "economics_business", label: "Economics & Finance" },
 ];
 
+export const TEACHING_TEMPLATE_OPTIONS: Array<{
+  id: TeachingTemplate;
+  label: string;
+  description: string;
+}> = [
+  {
+    id: "standard",
+    label: "Standard Explainer",
+    description: "Hook → Visual intuition → Step-by-step board breakdown → Recap",
+  },
+  {
+    id: "tutor_examples",
+    label: "Tutor + 2 Worked Examples",
+    description: "Concept rule + Easy Example #1 + Harder Example #2 + Recap",
+  },
+  {
+    id: "deep_problem_solver",
+    label: "Deep Problem Solver + Quiz",
+    description: "Full derivation, edge cases, common mistakes & student practice quiz",
+  },
+  {
+    id: "language_dialogue",
+    label: "Language Vocab + Dialogue",
+    description: "Flashcards, pronunciation, color-coded grammar & real dialogue",
+  },
+];
+
 export const SCENE_ROLE_LABELS: Record<SceneRole, string> = {
   hook: "Hook",
   intuition: "Intuition",
@@ -358,6 +393,7 @@ export interface HistoryItem {
   topic: string;
   lessonTitle: string;
   subject: ScienceSubject;
+  teachingTemplate?: TeachingTemplate;
   length: VideoLength;
   voice: VoiceId;
   quality: RenderQuality;

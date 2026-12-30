@@ -10,12 +10,14 @@ import {
 import {
   EXAMPLE_TOPICS,
   SUBJECT_OPTIONS,
+  TEACHING_TEMPLATE_OPTIONS,
   VOICE_OPTIONS,
   type AspectRatio,
   type ConnectionStatus,
   type RenderQuality,
   type ScienceSubject,
   type StudioMode,
+  type TeachingTemplate,
   type VideoLength,
   type VoiceId,
 } from "../types";
@@ -28,6 +30,8 @@ interface LeftPanelProps {
   topicInputRef: RefObject<HTMLTextAreaElement | null>;
   subject: ScienceSubject;
   onSubjectChange: (value: ScienceSubject) => void;
+  teachingTemplate: TeachingTemplate;
+  onTeachingTemplateChange: (value: TeachingTemplate) => void;
   videoLength: VideoLength;
   onVideoLengthChange: (value: VideoLength) => void;
   aspectRatio: AspectRatio;
@@ -62,6 +66,8 @@ export function LeftPanel({
   topicInputRef,
   subject,
   onSubjectChange,
+  teachingTemplate,
+  onTeachingTemplateChange,
   videoLength,
   onVideoLengthChange,
   aspectRatio,
@@ -193,38 +199,74 @@ export function LeftPanel({
           </div>
         </section>
 
-        {/* Subject Focus (Full Lesson mode) */}
+        {/* Subject Focus & Teaching Template (Full Lesson mode) */}
         {mode === "lesson" && (
-          <section className="space-y-2">
-            <label
-              htmlFor="subject-select"
-              className="block text-sm font-semibold text-slate-100 tracking-wide"
-            >
-              Subject / Learning Track
-            </label>
-            <div className="relative">
-              <select
-                id="subject-select"
-                value={subject}
-                onChange={(e) => onSubjectChange(e.target.value as ScienceSubject)}
-                className="w-full appearance-none rounded-lg bg-[#090D14] border border-slate-800 px-3.5 py-2.5 pr-10 text-sm text-slate-100 focus:outline-none focus:border-[#FF6B00] focus:ring-1 focus:ring-[#FF6B00] transition-colors cursor-pointer"
+          <>
+            <section className="space-y-2">
+              <label
+                htmlFor="subject-select"
+                className="block text-sm font-semibold text-slate-100 tracking-wide"
               >
-                {SUBJECT_OPTIONS.map((option) => (
-                  <option
-                    key={option.id}
-                    value={option.id}
-                    className="bg-[#0E1420] text-slate-100"
-                  >
-                    {option.label}
-                  </option>
-                ))}
-              </select>
-              <ChevronDown
-                className="w-4 h-4 text-slate-400 pointer-events-none absolute right-3 top-1/2 -translate-y-1/2"
-                aria-hidden="true"
-              />
-            </div>
-          </section>
+                Subject / Learning Track
+              </label>
+              <div className="relative">
+                <select
+                  id="subject-select"
+                  value={subject}
+                  onChange={(e) => onSubjectChange(e.target.value as ScienceSubject)}
+                  className="w-full appearance-none rounded-lg bg-[#090D14] border border-slate-800 px-3.5 py-2.5 pr-10 text-sm text-slate-100 focus:outline-none focus:border-[#FF6B00] focus:ring-1 focus:ring-[#FF6B00] transition-colors cursor-pointer"
+                >
+                  {SUBJECT_OPTIONS.map((option) => (
+                    <option
+                      key={option.id}
+                      value={option.id}
+                      className="bg-[#0E1420] text-slate-100"
+                    >
+                      {option.label}
+                    </option>
+                  ))}
+                </select>
+                <ChevronDown
+                  className="w-4 h-4 text-slate-400 pointer-events-none absolute right-3 top-1/2 -translate-y-1/2"
+                  aria-hidden="true"
+                />
+              </div>
+            </section>
+
+            <section className="space-y-2">
+              <label
+                htmlFor="teaching-template-select"
+                className="block text-sm font-semibold text-slate-100 tracking-wide"
+              >
+                Teaching Template
+              </label>
+              <div className="relative">
+                <select
+                  id="teaching-template-select"
+                  value={teachingTemplate}
+                  onChange={(e) => onTeachingTemplateChange(e.target.value as TeachingTemplate)}
+                  className="w-full appearance-none rounded-lg bg-[#090D14] border border-slate-800 px-3.5 py-2.5 pr-10 text-sm text-slate-100 focus:outline-none focus:border-[#FF6B00] focus:ring-1 focus:ring-[#FF6B00] transition-colors cursor-pointer"
+                >
+                  {TEACHING_TEMPLATE_OPTIONS.map((option) => (
+                    <option
+                      key={option.id}
+                      value={option.id}
+                      className="bg-[#0E1420] text-slate-100"
+                    >
+                      {option.label}
+                    </option>
+                  ))}
+                </select>
+                <ChevronDown
+                  className="w-4 h-4 text-slate-400 pointer-events-none absolute right-3 top-1/2 -translate-y-1/2"
+                  aria-hidden="true"
+                />
+              </div>
+              <p className="text-[11px] text-slate-500">
+                {TEACHING_TEMPLATE_OPTIONS.find((t) => t.id === teachingTemplate)?.description}
+              </p>
+            </section>
+          </>
         )}
 
         {/* Video Length Selector */}
