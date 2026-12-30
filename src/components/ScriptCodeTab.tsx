@@ -21,12 +21,14 @@ import {
 } from "lucide-react";
 import { Science3DViewer } from "./Science3DViewer";
 import { SvgDiagramPreview } from "./SvgDiagramPreview";
+import { MotionHtmlPreview } from "./MotionHtmlPreview";
 import {
   SCENE_ROLE_LABELS,
   VISUAL_ENGINE_LABELS,
   VOICE_OPTIONS,
   type AspectRatio,
   type LessonScene,
+  type RenderEngine,
   type RenderQuality,
   type SceneType,
   type StudioMode,
@@ -46,12 +48,14 @@ interface ScriptCodeTabProps {
     updates: Partial<
       Pick<
         LessonScene,
-        "title" | "sceneType" | "visualEngine" | "narration" | "manimCode" | "svgDiagram"
+        "title" | "engine" | "sceneType" | "visualEngine" | "narration" | "manimCode" | "svgDiagram"
       >
     >
   ) => void;
   onAddScene: () => void;
   onDeleteScene: (index: number) => void;
+  singleEngine: RenderEngine;
+  onSingleEngineChange: (engine: RenderEngine) => void;
   narration: string;
   manimCode: string;
   onNarrationChange: (value: string) => void;
@@ -104,6 +108,8 @@ export function ScriptCodeTab({
   onUpdateScene,
   onAddScene,
   onDeleteScene,
+  singleEngine,
+  onSingleEngineChange,
   narration,
   manimCode,
   onNarrationChange,
@@ -164,6 +170,13 @@ export function ScriptCodeTab({
   const isLessonMode = mode === "lesson";
   const activeScene = isLessonMode ? scenes[activeSceneIndex] ?? scenes[0] : undefined;
 
+  const currentEngine: RenderEngine = isLessonMode
+    ? activeScene?.engine === "motion_html"
+      ? "motion_html"
+      : "manim"
+    : singleEngine;
+  const isMotionHtml = currentEngine === "motion_html";
+
   const currentNarration = isLessonMode ? activeScene?.narration ?? "" : narration;
   const currentCode = isLessonMode ? activeScene?.manimCode ?? "" : manimCode;
 
@@ -175,7 +188,9 @@ export function ScriptCodeTab({
     ? scenes.reduce((sum, s) => sum + estimateWords(s.narration), 0)
     : estimateWords(narration);
   const totalLessonSeconds = Math.max(1, Math.round(totalLessonWords / 2.5));
-  const threeDCount = scenes.filter((s) => s.sceneType === "3d").length;
+  const threeDCount = scenes.filter((s) => s.engine !== "motion_html" && s.sceneType === "3d").length;
+  const motionHtmlCount = scenes.filter((s) => s.engine === "motion_html").length;
+  const manimCount = scenes.length - motionHtmlCount;
   const svgCount = scenes.filter((s) => Boolean(s.svgDiagram)).length;
 
   const sceneWordCount = estimateWords(currentNarration);
@@ -183,7 +198,25 @@ export function ScriptCodeTab({
   const codeLineCount = currentCode ? currentCode.split("\n").length : 0;
 
   const selectedVoice = VOICE_OPTIONS.find((v) => v.id === voice);
+  const isRtlVoice = Boolean(selectedVoice?.isRtl) || /[\u0600-\u06FF]/.test(currentNarration);
   const qualityLabel = quality === "l" ? "480p Fast Draft" : "720p Medium";
+
+  const codeLooksLikeHtml = /<!doctype\s+html|<html|<body|<style|<div/i.test(currentCode.trim());
+  const codeLooksLikePython = /\bfrom\s+manim\s+import\b|\bclass\s+GeneratedScene\b|\bdef\s+construct\b/.test(
+    currentCode
+  );
+  const hasEngineCodeMismatch =
+    currentCode.trim().length > 0 &&
+    ((isMotionHtml && !codeLooksLikeHtml && codeLooksLikePython) ||
+      (!isMotionHtml && codeLooksLikeHtml && !codeLooksLikePython));
+
+  const handleEngineSwitch = (nextEngine: RenderEngine) => {
+    if (isLessonMode) {
+      onUpdateScene(activeSceneIndex, { engine: nextEngine });
+    } else {
+      onSingleEngineChange(nextEngine);
+    }
+  };
 
   const has3DSpec = Boolean(activeScene?.scene3DSpec);
   const hasSvg = Boolean(activeScene?.svgDiagram);
@@ -366,6 +399,25 @@ export function ScriptCodeTab({
             />
             <div className="flex items-center gap-2 text-xs text-slate-400 tabular-nums shrink-0">
               <span>{scenes.length} scenes</span>
+              {manimCount > 0 && motionHtmlCount > 0 ? (
+                <>
+                  <span aria-hidden="true" className="text-slate-600">
+                    ·
+                  </span>
+                  <span className="text-amber-400">{manimCount} Manim</span>
+                  <span aria-hidden="true" className="text-slate-600">
+                    ·
+                  </span>
+                  <span className="text-cyan-400">{motionHtmlCount} HTML</span>
+                </>
+              ) : motionHtmlCount > 0 ? (
+                <>
+                  <span aria-hidden="true" className="text-slate-600">
+                    ·
+                  </span>
+                  <span className="text-cyan-400">Motion HTML</span>
+                </>
+              ) : null}
               {threeDCount > 0 && (
                 <>
                   <span aria-hidden="true" className="text-slate-600">
@@ -397,6 +449,7 @@ export function ScriptCodeTab({
           >
             {scenes.map((scene, idx) => {
               const isSelected = idx === activeSceneIndex;
+              const isSceneHtml = scene.engine === "motion_html";
               return (
                 <button
                   key={scene.id}
@@ -406,46 +459,22 @@ export function ScriptCodeTab({
                   onClick={() => onSelectScene(idx)}
                   className={`inline-flex items-center gap-2 px-3 py-2 rounded-lg text-xs font-medium border transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#FF6B00] ${
                     isSelected
-                      ? "bg-slate-800 text-white border-[#FF6B00]/80"
+                      ? isSceneHtml
+                        ? "bg-slate-800 text-white border-cyan-500/80"
+                        : "bg-slate-800 text-white border-[#FF6B00]/80"
                       : "bg-[#090D14] text-slate-400 border-slate-800 hover:text-slate-200 hover:border-slate-700"
                   }`}
                 >
                   <span className="tabular-nums text-slate-500">{idx + 1}.</span>
                   <span className="max-w-[140px] truncate">{scene.title}</span>
                   <span
-                    className={`font-mono text-[11px] ${
-                      scene.visualEngine === "manim_3d"
-                        ? "text-[#FF6B00]"
-                        : scene.visualEngine === "bio_diagram"
-                          ? "text-emerald-400"
-                          : scene.visualEngine === "chemistry_mol"
-                            ? "text-sky-400"
-                            : scene.visualEngine === "physics_sim"
-                              ? "text-amber-400"
-                              : scene.visualEngine === "lang_card"
-                                ? "text-fuchsia-400"
-                                : scene.visualEngine === "code_walkthrough"
-                                  ? "text-cyan-400"
-                                  : scene.visualEngine === "timeline_map"
-                                    ? "text-indigo-400"
-                                    : "text-slate-500"
+                    className={`px-1.5 py-0.5 rounded font-mono text-[10px] font-semibold tracking-wide ${
+                      isSceneHtml
+                        ? "bg-cyan-950/90 text-cyan-300 border border-cyan-800/70"
+                        : "bg-amber-950/70 text-amber-300 border border-amber-800/60"
                     }`}
                   >
-                    {scene.visualEngine === "manim_3d"
-                      ? "3D"
-                      : scene.visualEngine === "bio_diagram"
-                        ? "SVG"
-                        : scene.visualEngine === "chemistry_mol"
-                          ? "CHEM"
-                          : scene.visualEngine === "physics_sim"
-                            ? "PHYS"
-                            : scene.visualEngine === "lang_card"
-                              ? "LANG"
-                              : scene.visualEngine === "code_walkthrough"
-                                ? "CODE"
-                                : scene.visualEngine === "timeline_map"
-                                  ? "MAP"
-                                  : "2D"}
+                    {isSceneHtml ? "HTML" : "MANIM"}
                   </span>
                 </button>
               );
@@ -515,18 +544,54 @@ export function ScriptCodeTab({
               </div>
 
               <div className="flex flex-wrap items-center gap-2 shrink-0">
-                <select
-                  aria-label="Visual engine"
-                  value={activeScene.visualEngine}
-                  onChange={(e) => handleVisualEngineChange(e.target.value as VisualEngine)}
-                  className="rounded-lg bg-[#090D14] border border-slate-800 px-2.5 py-1.5 text-xs font-medium text-slate-200 focus:outline-none focus:border-[#FF6B00] cursor-pointer"
+                {/* Per-Scene Render Engine Toggle (Manim vs Motion HTML) */}
+                <div
+                  role="radiogroup"
+                  aria-label="Scene render engine"
+                  className="inline-flex items-center p-0.5 rounded-lg bg-[#090D14] border border-slate-800"
                 >
-                  {(Object.keys(VISUAL_ENGINE_LABELS) as VisualEngine[]).map((eng) => (
-                    <option key={eng} value={eng} className="bg-[#0E1420] text-slate-100">
-                      {VISUAL_ENGINE_LABELS[eng]}
-                    </option>
-                  ))}
-                </select>
+                  <button
+                    type="button"
+                    role="radio"
+                    aria-checked={!isMotionHtml}
+                    onClick={() => handleEngineSwitch("manim")}
+                    className={`px-2.5 py-1 rounded-md text-xs font-semibold transition-colors cursor-pointer ${
+                      !isMotionHtml
+                        ? "bg-[#FF6B00] text-white shadow-sm"
+                        : "text-slate-400 hover:text-slate-200"
+                    }`}
+                  >
+                    Manim
+                  </button>
+                  <button
+                    type="button"
+                    role="radio"
+                    aria-checked={isMotionHtml}
+                    onClick={() => handleEngineSwitch("motion_html")}
+                    className={`px-2.5 py-1 rounded-md text-xs font-semibold transition-colors cursor-pointer ${
+                      isMotionHtml
+                        ? "bg-cyan-600 text-white shadow-sm"
+                        : "text-slate-400 hover:text-slate-200"
+                    }`}
+                  >
+                    Motion HTML
+                  </button>
+                </div>
+
+                {!isMotionHtml && (
+                  <select
+                    aria-label="Visual engine"
+                    value={activeScene.visualEngine}
+                    onChange={(e) => handleVisualEngineChange(e.target.value as VisualEngine)}
+                    className="rounded-lg bg-[#090D14] border border-slate-800 px-2.5 py-1.5 text-xs font-medium text-slate-200 focus:outline-none focus:border-[#FF6B00] cursor-pointer"
+                  >
+                    {(Object.keys(VISUAL_ENGINE_LABELS) as VisualEngine[]).map((eng) => (
+                      <option key={eng} value={eng} className="bg-[#0E1420] text-slate-100">
+                        {VISUAL_ENGINE_LABELS[eng]}
+                      </option>
+                    ))}
+                  </select>
+                )}
 
                 <button
                   type="button"
@@ -834,21 +899,32 @@ export function ScriptCodeTab({
           />
         </section>
 
-        {/* Manim Python Code Editor */}
-        <section className="pt-6 border-t border-slate-800/80 space-y-2.5">
+        {/* Code Editor (+ Live Sandboxed Motion HTML Preview when engine === "motion_html") */}
+        <section className="pt-6 border-t border-slate-800/80 space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex items-baseline gap-3">
+            <div className="flex flex-wrap items-center gap-2.5">
               <label
                 htmlFor="manim-code-editor"
                 className="text-sm font-semibold text-white tracking-wide"
               >
-                Manim Python Code
+                {isMotionHtml ? "Motion Graphics HTML / CSS / JS" : "Manim Python Code"}
               </label>
+              <span
+                className={`px-2 py-0.5 rounded font-mono text-[11px] font-semibold ${
+                  isMotionHtml
+                    ? "bg-cyan-950/80 text-cyan-300 border border-cyan-800/70"
+                    : "bg-amber-950/70 text-amber-300 border border-amber-800/60"
+                }`}
+              >
+                {isMotionHtml ? "Motion HTML" : "Manim CE"}
+              </span>
               <div className="flex items-center gap-2 text-xs text-slate-400 font-mono tabular-nums">
                 <span>
-                  {isLessonMode && activeScene?.sceneType === "3d"
-                    ? "GeneratedScene(ThreeDScene)"
-                    : "GeneratedScene(Scene)"}
+                  {isMotionHtml
+                    ? "<!DOCTYPE html>"
+                    : isLessonMode && activeScene?.sceneType === "3d"
+                      ? "GeneratedScene(ThreeDScene)"
+                      : "GeneratedScene(Scene)"}
                 </span>
                 <span aria-hidden="true" className="text-slate-600">
                   ·
@@ -857,7 +933,42 @@ export function ScriptCodeTab({
               </div>
             </div>
 
-            <div className="flex items-center gap-2 shrink-0">
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              {!isLessonMode && (
+                <div
+                  role="radiogroup"
+                  aria-label="Single scene render engine"
+                  className="inline-flex items-center p-0.5 rounded-lg bg-[#090D14] border border-slate-800"
+                >
+                  <button
+                    type="button"
+                    role="radio"
+                    aria-checked={!isMotionHtml}
+                    onClick={() => handleEngineSwitch("manim")}
+                    className={`px-2.5 py-1 rounded-md text-xs font-semibold transition-colors cursor-pointer ${
+                      !isMotionHtml
+                        ? "bg-[#FF6B00] text-white shadow-sm"
+                        : "text-slate-400 hover:text-slate-200"
+                    }`}
+                  >
+                    Manim
+                  </button>
+                  <button
+                    type="button"
+                    role="radio"
+                    aria-checked={isMotionHtml}
+                    onClick={() => handleEngineSwitch("motion_html")}
+                    className={`px-2.5 py-1 rounded-md text-xs font-semibold transition-colors cursor-pointer ${
+                      isMotionHtml
+                        ? "bg-cyan-600 text-white shadow-sm"
+                        : "text-slate-400 hover:text-slate-200"
+                    }`}
+                  >
+                    Motion HTML
+                  </button>
+                </div>
+              )}
+
               {!isLessonMode && (
                 <button
                   type="button"
@@ -895,16 +1006,71 @@ export function ScriptCodeTab({
             </div>
           </div>
 
-          <textarea
-            id="manim-code-editor"
-            rows={16}
-            value={currentCode}
-            onChange={(e) => handleCodeInput(e.target.value)}
-            onKeyDown={handleCodeKeyDown}
-            spellCheck={false}
-            placeholder="from manim import *&#10;&#10;class GeneratedScene(Scene):&#10;    def construct(self):&#10;        ..."
-            className="w-full rounded-lg bg-[#090D14] border border-slate-800 px-4 py-3.5 text-[13px] leading-6 font-mono text-slate-200 placeholder:text-slate-600 focus:outline-none focus:border-[#FF6B00] focus:ring-1 focus:ring-[#FF6B00] transition-colors resize-y min-h-[300px] whitespace-pre overflow-x-auto"
-          />
+          {hasEngineCodeMismatch && (
+            <div className="rounded-lg border border-amber-900/70 bg-amber-950/25 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-3">
+              <p className="text-xs text-amber-200">
+                This scene is set to{" "}
+                <span className="font-semibold">
+                  {isMotionHtml ? "Motion HTML" : "Manim Python"}
+                </span>
+                , but the editor still contains{" "}
+                {isMotionHtml ? "Python/Manim" : "HTML/CSS"} code.
+              </p>
+              <button
+                type="button"
+                disabled={isEditingWithPrompt || isGenerating || isRendering}
+                onClick={() =>
+                  onEditSceneWithPrompt(
+                    isMotionHtml
+                      ? "Convert this entire scene from Manim Python into a crisp, self-contained animated HTML5/CSS/JS motion graphic timed to the narration."
+                      : "Convert this entire scene from Motion HTML into clean, runnable Manim Community Edition Python code (class GeneratedScene(Scene)) synced to the narration."
+                  )
+                }
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold text-white bg-[#FF6B00] hover:bg-[#EA580C] disabled:opacity-50 transition-colors cursor-pointer shrink-0"
+              >
+                {isEditingWithPrompt ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+                ) : (
+                  <Wand2 className="w-3.5 h-3.5" aria-hidden="true" />
+                )}
+                <span>
+                  Convert to {isMotionHtml ? "Motion HTML" : "Manim"} with AI
+                </span>
+              </button>
+            </div>
+          )}
+
+          <div
+            className={
+              isMotionHtml
+                ? "grid grid-cols-1 xl:grid-cols-2 gap-4 items-stretch"
+                : "block"
+            }
+          >
+            <textarea
+              id="manim-code-editor"
+              rows={16}
+              value={currentCode}
+              onChange={(e) => handleCodeInput(e.target.value)}
+              onKeyDown={handleCodeKeyDown}
+              spellCheck={false}
+              placeholder={
+                isMotionHtml
+                  ? "<!DOCTYPE html>\n<html lang=\"en\">\n<head><style>...</style></head>\n<body>...</body>\n</html>"
+                  : "from manim import *\n\nclass GeneratedScene(Scene):\n    def construct(self):\n        ..."
+              }
+              className="w-full rounded-lg bg-[#090D14] border border-slate-800 px-4 py-3.5 text-[13px] leading-6 font-mono text-slate-200 placeholder:text-slate-600 focus:outline-none focus:border-[#FF6B00] focus:ring-1 focus:ring-[#FF6B00] transition-colors resize-y min-h-[320px] whitespace-pre overflow-x-auto"
+            />
+
+            {isMotionHtml && (
+              <MotionHtmlPreview
+                htmlCode={currentCode}
+                aspectRatio={aspectRatio}
+                estimatedDurationSec={sceneEstSeconds}
+                isRtl={isRtlVoice}
+              />
+            )}
+          </div>
         </section>
       </div>
 

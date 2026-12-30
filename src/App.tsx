@@ -25,6 +25,7 @@ import {
   type AspectRatio,
   type BatchQueueItem,
   type ConnectionStatus,
+  type EngineMode,
   type ExtractedPaperQuestion,
   type GeminiVoiceId,
   type HistoryItem,
@@ -32,6 +33,7 @@ import {
   type PaperStyle,
   type ParsedPaperData,
   type PenStyle,
+  type RenderEngine,
   type RenderQuality,
   type RenderResult,
   type SavedVideoItem,
@@ -78,6 +80,54 @@ class GeneratedScene(Scene):
         self.play(FadeOut(title))
 `;
 
+const BLANK_MOTION_HTML_TEMPLATE = `<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body {
+      width: 100%; height: 100%; overflow: hidden;
+      background: radial-gradient(circle at 20% 20%, #1e293b 0%, #0b0f17 70%);
+      color: #f8fafc;
+      font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      display: flex; align-items: center; justify-content: center;
+    }
+    .card {
+      max-width: 82%; padding: 6vh 6vw; border-radius: 24px;
+      background: rgba(15, 23, 42, 0.85);
+      border: 1px solid rgba(56, 189, 248, 0.35);
+      box-shadow: 0 24px 60px rgba(0, 0, 0, 0.45);
+      text-align: center;
+      animation: popIn 0.8s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+    }
+    .eyebrow {
+      font-size: 2.2vh; letter-spacing: 0.22em; text-transform: uppercase;
+      color: #38bdf8; margin-bottom: 2vh; font-weight: 700;
+    }
+    h1 {
+      font-size: 6.5vh; line-height: 1.15; font-weight: 800; margin-bottom: 2.2vh;
+    }
+    p {
+      font-size: 2.8vh; color: #cbd5e1; line-height: 1.5;
+    }
+    @keyframes popIn {
+      from { opacity: 0; transform: translateY(28px) scale(0.96); }
+      to { opacity: 1; transform: translateY(0) scale(1); }
+    }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <div class="eyebrow">Motion Graphics Scene</div>
+    <h1>Key Concept Card</h1>
+    <p>Edit this HTML/CSS/JS scene or use AI Prompt Edit to customize your flashcard, timeline, or title.</p>
+  </div>
+</body>
+</html>
+`;
+
 function createId(prefix = "id"): string {
   if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
     return crypto.randomUUID();
@@ -98,10 +148,12 @@ function normalizeScene(raw: Partial<LessonScene>, idx: number): LessonScene {
   const sceneType: SceneType = raw?.sceneType === "3d" ? "3d" : "2d";
   const visualEngine: VisualEngine =
     raw?.visualEngine ?? (sceneType === "3d" ? "manim_3d" : "manim_2d");
+  const engine: RenderEngine = raw?.engine === "motion_html" ? "motion_html" : "manim";
   return {
     id: typeof raw?.id === "string" ? raw.id : createId("scene"),
     title: typeof raw?.title === "string" && raw.title ? raw.title : `Scene ${idx + 1}`,
     role: (raw?.role as SceneRole) || "derivation",
+    engine,
     sceneType,
     visualEngine,
     visualPlan: typeof raw?.visualPlan === "string" ? raw.visualPlan : "",
@@ -137,6 +189,11 @@ function loadInitialHistory(): HistoryItem[] {
       enable3D: item?.enable3D !== false,
       enableSciencePacks: item?.enableSciencePacks !== false,
       subtitles: Boolean(item?.subtitles),
+      engineMode:
+        item?.engineMode === "manim_only" || item?.engineMode === "motion_only"
+          ? item.engineMode
+          : "auto",
+      singleEngine: item?.singleEngine === "motion_html" ? "motion_html" : "manim",
       narration: typeof item?.narration === "string" ? item.narration : "",
       manimCode: typeof item?.manimCode === "string" ? item.manimCode : "",
       scenes: Array.isArray(item?.scenes)
@@ -169,6 +226,16 @@ function loadInitialBatchQueue(): BatchQueueItem[] {
       quality: item?.quality as RenderQuality | undefined,
       aspectRatio: item?.aspectRatio as AspectRatio | undefined,
       subtitles: typeof item?.subtitles === "boolean" ? item.subtitles : undefined,
+      engineMode:
+        item?.engineMode === "auto" ||
+        item?.engineMode === "manim_only" ||
+        item?.engineMode === "motion_only"
+          ? item.engineMode
+          : undefined,
+      singleEngine:
+        item?.singleEngine === "manim" || item?.singleEngine === "motion_html"
+          ? item.singleEngine
+          : undefined,
       status: "pending",
       sceneCount: Number(item?.sceneCount) || (Array.isArray(item?.scenes) && item.scenes.length > 0 ? item.scenes.length : 3),
       scenes: Array.isArray(item?.scenes)
@@ -264,7 +331,7 @@ function resolveCompatibleVoice(narrationText: string, selectedVoice: VoiceId): 
 }
 
 function isNonCodeRenderError(errMsg: string): boolean {
-  return /noaudioreceived|edge-tts|voiceover \(|voice may not be able to speak|cannot reach|blocked by browser|network or proxy timeout|failed to fetch|does not have \/render-scene|ffmpeg stitch error/i.test(
+  return /noaudioreceived|edge-tts|voiceover \(|voice may not be able to speak|cannot reach|blocked by browser|network or proxy timeout|failed to fetch|does not have \/render-scene|ffmpeg stitch error|playwright is not installed/i.test(
     errMsg
   );
 }
@@ -276,6 +343,12 @@ function resolveNarrationLanguage(voiceId: VoiceId): string {
     : lang;
 }
 
+function isRtlVoiceSelected(voiceId: VoiceId, text?: string): boolean {
+  const voiceOption = VOICE_OPTIONS.find((v) => v.id === voiceId);
+  if (voiceOption?.isRtl) return true;
+  return Boolean(text && /[\u0600-\u06FF\u0750-\u077F\uFB50-\uFDFF\uFE70-\uFEFF]/.test(text));
+}
+
 function extractBcp47FromVoice(voiceId: VoiceId): string {
   const match = voiceId.match(/^([a-z]{2}-[A-Z]{2})-/);
   return match ? match[1] : "en-US";
@@ -285,6 +358,8 @@ export default function App() {
   // Theme & Left Panel State
   const [theme, setTheme] = useState<StudioTheme>(loadInitialTheme);
   const [mode, setMode] = useState<StudioMode>("lesson");
+  const [engineMode, setEngineMode] = useState<EngineMode>("auto");
+  const [singleEngine, setSingleEngine] = useState<RenderEngine>("manim");
   const [topic, setTopic] = useState("");
   const [subject, setSubject] = useState<ScienceSubject>("auto");
   const [teachingTemplate, setTeachingTemplate] = useState<TeachingTemplate>("standard");
@@ -564,8 +639,14 @@ export default function App() {
           const caps: string[] = Array.isArray(info?.capabilities) ? info.capabilities : [];
           supportsMulti = caps.includes("multi_scene");
           supportsPhase2 = caps.includes("phase2_science_packs");
+          const supportsHybrid = caps.includes("hybrid_motion_html");
 
-          if (supportsPhase2) {
+          if (supportsHybrid) {
+            const hasPlaywright = info?.tools?.playwright !== false;
+            capsMessage = hasPlaywright
+              ? "Connected — v4.0 Hybrid Engine ready (Manim + Motion HTML)"
+              : "Connected — v4.0 Hybrid API (redeploy Dockerfile with Playwright for Motion HTML)";
+          } else if (supportsPhase2) {
             const packs: string[] = [];
             if (info?.science_packs?.manim_physics) packs.push("Physics");
             if (info?.science_packs?.rdkit) packs.push("RDKit");
@@ -620,6 +701,7 @@ export default function App() {
     setActiveTab("editor");
 
     const narrationLanguage = resolveNarrationLanguage(voice);
+    const rtlFlag = isRtlVoiceSelected(voice, trimmedTopic);
 
     try {
       if (mode === "lesson") {
@@ -635,6 +717,8 @@ export default function App() {
             enable_3d: enable3D,
             enable_science_packs: enableSciencePacks,
             narration_language: narrationLanguage,
+            engine_mode: engineMode,
+            is_rtl: rtlFlag,
           }),
         });
 
@@ -652,6 +736,7 @@ export default function App() {
               (s: {
                 title?: string;
                 role?: SceneRole;
+                engine?: RenderEngine;
                 scene_type?: SceneType;
                 visual_engine?: VisualEngine;
                 visual_plan?: string;
@@ -660,10 +745,19 @@ export default function App() {
                 svg_diagram?: string;
               }) => {
                 const st: SceneType = s.scene_type === "3d" ? "3d" : "2d";
+                const eng: RenderEngine =
+                  engineMode === "manim_only"
+                    ? "manim"
+                    : engineMode === "motion_only"
+                      ? "motion_html"
+                      : s.engine === "motion_html"
+                        ? "motion_html"
+                        : "manim";
                 return {
                   id: createId("scene"),
                   title: String(s.title ?? "Scene"),
                   role: s.role ?? "derivation",
+                  engine: eng,
                   sceneType: st,
                   visualEngine: s.visual_engine ?? (st === "3d" ? "manim_3d" : "manim_2d"),
                   visualPlan: String(s.visual_plan ?? ""),
@@ -710,6 +804,7 @@ export default function App() {
           enable3D,
           enableSciencePacks,
           subtitles,
+          engineMode,
           narration: generatedScenes[0].narration,
           manimCode: generatedScenes[0].manimCode,
           scenes: generatedScenes,
@@ -727,6 +822,8 @@ export default function App() {
             length: videoLength,
             aspect_ratio: aspectRatio,
             narration_language: narrationLanguage,
+            engine_mode: engineMode,
+            is_rtl: rtlFlag,
           }),
         });
 
@@ -741,8 +838,17 @@ export default function App() {
 
         const nextNarration = String(data.narration ?? "");
         const nextCode = String(data.manim_code ?? "");
+        const nextEngine: RenderEngine =
+          engineMode === "manim_only"
+            ? "manim"
+            : engineMode === "motion_only"
+              ? "motion_html"
+              : data.engine === "motion_html"
+                ? "motion_html"
+                : "manim";
 
         setLessonTitle(trimmedTopic.slice(0, 80));
+        setSingleEngine(nextEngine);
         setNarration(nextNarration);
         setManimCode(nextCode);
         replaceBlobUrl(null);
@@ -762,6 +868,8 @@ export default function App() {
           enable3D: false,
           enableSciencePacks: false,
           subtitles,
+          engineMode,
+          singleEngine: nextEngine,
           narration: nextNarration,
           manimCode: nextCode,
           scenes: [],
@@ -858,6 +966,9 @@ export default function App() {
     setFixSummary(null);
 
     const narrationLanguage = resolveNarrationLanguage(voice);
+    const activeEngine: RenderEngine = activeScene
+      ? activeScene.engine ?? "manim"
+      : singleEngine;
 
     try {
       const response = await fetch("/api/expand-scene", {
@@ -868,10 +979,12 @@ export default function App() {
           title: activeScene ? activeScene.title : lessonTitle || topic,
           narration: currentNarration,
           manim_code: currentCode,
+          engine: activeEngine,
           scene_type: activeScene ? activeScene.sceneType : "2d",
           visual_engine: activeScene ? activeScene.visualEngine : "manim_2d",
           aspect_ratio: aspectRatio,
           narration_language: narrationLanguage,
+          is_rtl: isRtlVoiceSelected(voice, currentNarration),
         }),
       });
 
@@ -950,6 +1063,9 @@ export default function App() {
 
     const targetIdx = mode === "lesson" && activeScene ? activeSceneIndex : null;
     const narrationLanguage = resolveNarrationLanguage(voice);
+    const activeEngine: RenderEngine = activeScene
+      ? activeScene.engine ?? "manim"
+      : singleEngine;
 
     setIsEditingWithPrompt(true);
     setPromptEditError(null);
@@ -965,10 +1081,12 @@ export default function App() {
           title: activeScene ? activeScene.title : lessonTitle || topic,
           narration: currentNarration,
           manim_code: currentCode,
+          engine: activeEngine,
           scene_type: activeScene ? activeScene.sceneType : "2d",
           visual_engine: activeScene ? activeScene.visualEngine : "manim_2d",
           aspect_ratio: aspectRatio,
           narration_language: narrationLanguage,
+          is_rtl: isRtlVoiceSelected(voice, currentNarration),
         }),
       });
 
@@ -1104,7 +1222,8 @@ export default function App() {
     brokenCode: string,
     errorText: string,
     sceneNarration: string,
-    sceneType: SceneType
+    sceneType: SceneType,
+    engine: RenderEngine = "manim"
   ): Promise<{ manim_code: string; fix_summary: string }> => {
     const response = await fetch("/api/fix-code", {
       method: "POST",
@@ -1114,6 +1233,9 @@ export default function App() {
         error_message: errorText,
         narration: sceneNarration,
         scene_type: sceneType,
+        engine,
+        aspect_ratio: aspectRatio,
+        is_rtl: isRtlVoiceSelected(voice, sceneNarration),
       }),
     });
     const data = await response.json().catch(() => ({}));
@@ -1130,7 +1252,12 @@ export default function App() {
     }
     return {
       manim_code: fixedCode,
-      fix_summary: String(data.fix_summary ?? "Repaired Manim code based on backend error."),
+      fix_summary: String(
+        data.fix_summary ??
+          (engine === "motion_html"
+            ? "Repaired Motion HTML/CSS/JS code based on backend error."
+            : "Repaired Manim code based on backend error.")
+      ),
     };
   };
 
@@ -1532,7 +1659,8 @@ export default function App() {
     clipNarration: string,
     clipCode: string,
     sceneIdxForError: number | null,
-    svgDiagram?: string
+    svgDiagram?: string,
+    clipEngine: RenderEngine = "manim"
   ) => {
     const base = normalizeUrl(backendUrl);
     if (!base) {
@@ -1571,6 +1699,8 @@ export default function App() {
       const payload = {
         narration: cleanedNarration || clipNarration,
         manim_code: clipCode,
+        engine: clipEngine,
+        html_code: clipEngine === "motion_html" ? clipCode : null,
         voice: effectiveVoice,
         voice_rate: voiceRate,
         voice_pitch: voicePitch,
@@ -1722,6 +1852,7 @@ export default function App() {
     const initialProgress: SceneRenderProgress[] = workingScenes.map((s) => ({
       sceneId: s.id,
       title: s.title,
+      engine: s.engine ?? "manim",
       sceneType: s.sceneType,
       visualEngine: s.visualEngine,
       stage: "queued",
@@ -1779,11 +1910,15 @@ export default function App() {
             }
           }
 
+          const sceneEngine: RenderEngine = workingScenes[i].engine ?? "manim";
+
           const outcome = await renderSceneClipOnBackend(
             base,
             {
               narration: cleanedNarration || workingScenes[i].narration,
               manim_code: currentCode,
+              engine: sceneEngine,
+              html_code: sceneEngine === "motion_html" ? currentCode : null,
               voice: effectiveVoice,
               voice_rate: voiceRate,
               voice_pitch: voicePitch,
@@ -1828,7 +1963,8 @@ export default function App() {
                 currentCode,
                 lastErr,
                 workingScenes[i].narration,
-                workingScenes[i].sceneType
+                workingScenes[i].sceneType,
+                sceneEngine
               );
               currentCode = repaired.manim_code;
               workingScenes[i] = { ...workingScenes[i], manimCode: currentCode };
@@ -1942,7 +2078,9 @@ export default function App() {
       const itemLength: VideoLength = proj.length ?? videoLength;
       const itemTemplate: TeachingTemplate = proj.teachingTemplate ?? teachingTemplate;
       const itemSubject: ScienceSubject = proj.subject ?? subject;
+      const itemEngineMode: EngineMode = proj.engineMode ?? engineMode;
       const narrationLanguage = resolveNarrationLanguage(itemVoice);
+      const itemIsRtl = isRtlVoiceSelected(itemVoice, proj.topic);
 
       setBatchCurrentIndex(i);
 
@@ -1969,11 +2107,14 @@ export default function App() {
             )
           );
         } else if (hasPrebuiltSingle) {
+          const singleEng: RenderEngine =
+            proj.singleEngine === "motion_html" ? "motion_html" : "manim";
           workingScenes = [
             {
               id: createId("scene"),
               title: lessonTitleStr || "Single Scene",
               role: "derivation",
+              engine: singleEng,
               sceneType: proj.manimCode!.includes("ThreeDScene") ? "3d" : "2d",
               visualEngine: proj.manimCode!.includes("ThreeDScene") ? "manim_3d" : "manim_2d",
               visualPlan: "Single scene project.",
@@ -2004,6 +2145,8 @@ export default function App() {
                 length: itemLength,
                 aspect_ratio: itemAspect,
                 narration_language: narrationLanguage,
+                engine_mode: itemEngineMode,
+                is_rtl: itemIsRtl,
               }),
             });
             const genData = await genResp.json().catch(() => ({}));
@@ -2016,6 +2159,14 @@ export default function App() {
             }
             const nextNar = String(genData.narration ?? "").trim();
             const nextCode = String(genData.manim_code ?? "").trim();
+            const nextEng: RenderEngine =
+              itemEngineMode === "manim_only"
+                ? "manim"
+                : itemEngineMode === "motion_only"
+                  ? "motion_html"
+                  : genData.engine === "motion_html"
+                    ? "motion_html"
+                    : "manim";
             if (!nextNar || !nextCode) {
               throw new Error("No narration or code generated for topic.");
             }
@@ -2024,6 +2175,7 @@ export default function App() {
                 id: createId("scene"),
                 title: proj.topic.slice(0, 60),
                 role: "derivation",
+                engine: nextEng,
                 sceneType: nextCode.includes("ThreeDScene") ? "3d" : "2d",
                 visualEngine: nextCode.includes("ThreeDScene") ? "manim_3d" : "manim_2d",
                 visualPlan: "Single scene explainer.",
@@ -2046,6 +2198,8 @@ export default function App() {
                 enable_3d: enable3D,
                 enable_science_packs: enableSciencePacks,
                 narration_language: narrationLanguage,
+                engine_mode: itemEngineMode,
+                is_rtl: itemIsRtl,
               }),
             });
 
@@ -2063,6 +2217,7 @@ export default function App() {
                   (s: {
                     title?: string;
                     role?: SceneRole;
+                    engine?: RenderEngine;
                     scene_type?: SceneType;
                     visual_engine?: VisualEngine;
                     visual_plan?: string;
@@ -2071,10 +2226,19 @@ export default function App() {
                     svg_diagram?: string;
                   }) => {
                     const st: SceneType = s.scene_type === "3d" ? "3d" : "2d";
+                    const eng: RenderEngine =
+                      itemEngineMode === "manim_only"
+                        ? "manim"
+                        : itemEngineMode === "motion_only"
+                          ? "motion_html"
+                          : s.engine === "motion_html"
+                            ? "motion_html"
+                            : "manim";
                     return {
                       id: createId("scene"),
                       title: String(s.title ?? "Scene"),
                       role: s.role ?? "derivation",
+                      engine: eng,
                       sceneType: st,
                       visualEngine: s.visual_engine ?? (st === "3d" ? "manim_3d" : "manim_2d"),
                       visualPlan: String(s.visual_plan ?? ""),
@@ -2152,11 +2316,15 @@ export default function App() {
               }
             }
 
+            const sceneEngine: RenderEngine = workingScenes[sIdx].engine ?? "manim";
+
             const outcome = await renderSceneClipOnBackend(
               base,
               {
                 narration: cleanedSceneNar || workingScenes[sIdx].narration,
                 manim_code: currentCode,
+                engine: sceneEngine,
+                html_code: sceneEngine === "motion_html" ? currentCode : null,
                 voice: effectiveSceneVoice,
                 voice_rate: itemVoiceRate,
                 voice_pitch: itemVoicePitch,
@@ -2186,7 +2354,8 @@ export default function App() {
                   currentCode,
                   sceneErr,
                   workingScenes[sIdx].narration,
-                  workingScenes[sIdx].sceneType
+                  workingScenes[sIdx].sceneType,
+                  sceneEngine
                 );
                 currentCode = rep.manim_code;
               } catch {
@@ -2299,6 +2468,7 @@ export default function App() {
       quality,
       aspectRatio,
       subtitles,
+      engineMode,
       status: "pending",
       sceneCount: videoLength === "long" ? 7 : videoLength === "medium" ? 5 : 3,
       createdAt: new Date().toISOString(),
@@ -2324,6 +2494,7 @@ export default function App() {
       quality,
       aspectRatio,
       subtitles,
+      engineMode,
       status: "pending",
       sceneCount: mode === "single" ? 1 : videoLength === "long" ? 7 : videoLength === "medium" ? 5 : 3,
       createdAt: new Date().toISOString(),
@@ -2357,6 +2528,8 @@ export default function App() {
       quality,
       aspectRatio,
       subtitles,
+      engineMode,
+      singleEngine,
       status: "pending",
       sceneCount: hasScenes ? scenes.length : 1,
       scenes: hasScenes ? scenes.map((s) => ({ ...s })) : undefined,
@@ -2383,6 +2556,8 @@ export default function App() {
       quality: item.quality,
       aspectRatio: item.aspectRatio,
       subtitles: item.subtitles,
+      engineMode: item.engineMode,
+      singleEngine: item.singleEngine,
       status: "pending",
       sceneCount: item.mode === "lesson" ? item.scenes.length : 1,
       scenes: item.mode === "lesson" ? item.scenes.map((s) => ({ ...s })) : undefined,
@@ -2409,6 +2584,8 @@ export default function App() {
       quality: item.quality,
       aspectRatio: item.aspectRatio,
       subtitles: item.subtitles,
+      engineMode: item.engineMode,
+      singleEngine: item.singleEngine,
       status: "pending",
       sceneCount: item.mode === "lesson" ? item.scenes.length : 1,
       scenes: item.mode === "lesson" ? item.scenes.map((s) => ({ ...s })) : undefined,
@@ -2449,6 +2626,8 @@ export default function App() {
     if (item.quality) setQuality(item.quality);
     if (item.aspectRatio) setAspectRatio(item.aspectRatio);
     if (typeof item.subtitles === "boolean") setSubtitles(item.subtitles);
+    if (item.engineMode) setEngineMode(item.engineMode);
+    if (item.singleEngine) setSingleEngine(item.singleEngine);
     if (Array.isArray(item.scenes) && item.scenes.length > 0) {
       setScenes(item.scenes.map((s) => ({ ...s })));
       setActiveSceneIndex(0);
@@ -2466,14 +2645,20 @@ export default function App() {
     if (mode === "lesson") {
       void renderFullLesson();
     } else {
-      void renderSingleClip(narration, manimCode, null);
+      void renderSingleClip(narration, manimCode, null, undefined, singleEngine);
     }
   };
 
   const handlePreviewActiveScene = () => {
     const active = scenes[activeSceneIndex];
     if (!active) return;
-    void renderSingleClip(active.narration, active.manimCode, activeSceneIndex, active.svgDiagram);
+    void renderSingleClip(
+      active.narration,
+      active.manimCode,
+      activeSceneIndex,
+      active.svgDiagram,
+      active.engine ?? "manim"
+    );
   };
 
   const handleCancelRender = () => {
@@ -2490,6 +2675,9 @@ export default function App() {
     const brokenCode = targetScene ? targetScene.manimCode : manimCode;
     const targetNarration = targetScene ? targetScene.narration : narration;
     const targetType: SceneType = targetScene ? targetScene.sceneType : "2d";
+    const targetEngine: RenderEngine = targetScene
+      ? targetScene.engine ?? "manim"
+      : singleEngine;
 
     if (!brokenCode.trim()) return;
 
@@ -2497,7 +2685,13 @@ export default function App() {
     setFixError(null);
 
     try {
-      const repaired = await requestCodeFix(brokenCode, renderError, targetNarration, targetType);
+      const repaired = await requestCodeFix(
+        brokenCode,
+        renderError,
+        targetNarration,
+        targetType,
+        targetEngine
+      );
 
       if (targetIdx !== null && targetScene) {
         const nextScenes = scenes.map((s, idx) =>
@@ -2517,7 +2711,7 @@ export default function App() {
       setFixSummary(repaired.fix_summary);
       setRenderError(null);
     } catch (err) {
-      setFixError(err instanceof Error ? err.message : "Failed to auto-fix Manim code.");
+      setFixError(err instanceof Error ? err.message : "Failed to auto-fix scene code.");
     } finally {
       setIsFixingCode(false);
     }
@@ -2528,7 +2722,7 @@ export default function App() {
     updates: Partial<
       Pick<
         LessonScene,
-        "title" | "sceneType" | "visualEngine" | "narration" | "manimCode" | "svgDiagram"
+        "title" | "engine" | "sceneType" | "visualEngine" | "narration" | "manimCode" | "svgDiagram"
       >
     >
   ) => {
@@ -2542,15 +2736,19 @@ export default function App() {
   };
 
   const handleAddScene = () => {
+    const useMotionHtml = engineMode === "motion_only";
     const newScene: LessonScene = {
       id: createId("scene"),
       title: `Scene ${scenes.length + 1}`,
       role: "derivation",
+      engine: useMotionHtml ? "motion_html" : "manim",
       sceneType: "2d",
       visualEngine: "manim_2d",
-      visualPlan: "Custom board explanation scene.",
+      visualPlan: useMotionHtml
+        ? "Custom Motion HTML animated card."
+        : "Custom board explanation scene.",
       narration: "Let's look closely at the next step of this concept.",
-      manimCode: BLANK_MANIM_TEMPLATE,
+      manimCode: useMotionHtml ? BLANK_MOTION_HTML_TEMPLATE : BLANK_MANIM_TEMPLATE,
     };
     const next = [...scenes, newScene];
     setScenes(next);
@@ -2605,6 +2803,8 @@ export default function App() {
     setEnable3D(item.enable3D);
     setEnableSciencePacks(item.enableSciencePacks);
     setSubtitles(item.subtitles);
+    setEngineMode(item.engineMode ?? "auto");
+    setSingleEngine(item.singleEngine ?? "manim");
     setNarration(item.narration);
     setManimCode(item.manimCode);
     setScenes(item.scenes);
@@ -3067,23 +3267,28 @@ export default function App() {
   };
 
   const handleStartBlank = () => {
+    const useMotionHtml = engineMode === "motion_only";
     if (mode === "lesson") {
       const blankScene: LessonScene = {
         id: createId("scene"),
         title: "Introduction",
         role: "hook",
+        engine: useMotionHtml ? "motion_html" : "manim",
         sceneType: "2d",
         visualEngine: "manim_2d",
-        visualPlan: "Opening title and concept introduction on the board.",
-        narration: "Welcome to this visual science explainer.",
-        manimCode: BLANK_MANIM_TEMPLATE,
+        visualPlan: useMotionHtml
+          ? "Opening Motion HTML title card."
+          : "Opening title and concept introduction on the board.",
+        narration: "Welcome to this visual explainer.",
+        manimCode: useMotionHtml ? BLANK_MOTION_HTML_TEMPLATE : BLANK_MANIM_TEMPLATE,
       };
-      setLessonTitle("Untitled Science Lesson");
+      setLessonTitle("Untitled Lesson");
       setScenes([blankScene]);
       setActiveSceneIndex(0);
     } else {
+      setSingleEngine(useMotionHtml ? "motion_html" : "manim");
       setNarration("Welcome to this visual explainer.");
-      setManimCode(BLANK_MANIM_TEMPLATE);
+      setManimCode(useMotionHtml ? BLANK_MOTION_HTML_TEMPLATE : BLANK_MANIM_TEMPLATE);
     }
     setActiveTab("editor");
   };
@@ -3160,6 +3365,8 @@ export default function App() {
           <LeftPanel
             mode={mode}
             onModeChange={setMode}
+            engineMode={engineMode}
+            onEngineModeChange={setEngineMode}
             topic={topic}
             onTopicChange={setTopic}
             topicInputRef={topicInputRef}
@@ -3402,6 +3609,13 @@ export default function App() {
                 onUpdateScene={handleUpdateScene}
                 onAddScene={handleAddScene}
                 onDeleteScene={handleDeleteScene}
+                singleEngine={singleEngine}
+                onSingleEngineChange={(nextEng) => {
+                  setSingleEngine(nextEng);
+                  if (activeProjectId) {
+                    syncHistoryItem(activeProjectId, { singleEngine: nextEng });
+                  }
+                }}
                 narration={narration}
                 manimCode={manimCode}
                 onNarrationChange={handleNarrationChange}

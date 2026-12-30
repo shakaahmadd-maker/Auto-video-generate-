@@ -113,9 +113,25 @@ function parseJsonPayload<T>(rawText: string | undefined): T {
   return JSON.parse(candidate) as T;
 }
 
-const GENERATE_SYSTEM_INSTRUCTION = `You are an expert educational video scriptwriter and Manim Community Edition (Manim CE v0.18+) Python animator for ALL subjects (sciences, mathematics, language learning, coding, history, geography, and business).
+const MOTION_HTML_RULES = `RULES FOR "motion_html" ENGINE (HTML5 / CSS3 / JS Motion Graphics):
+1. Output ONE complete, self-contained HTML5 document starting with \`<!DOCTYPE html>\` and ending with \`</html>\` inside the \`manim_code\` field.
+2. ZERO external dependencies: NEVER load external CDNs, Google Fonts, external scripts, or remote image URLs (works 100% offline in both sandboxed browser preview and headless Chromium). Use clean local/system fonts: \`'Noto Sans', 'Amiri', 'Segoe UI', system-ui, -apple-system, sans-serif\` and inline \`<svg>\` icons if helpful.
+3. Full-viewport responsive canvas: set \`html, body { width: 100vw; height: 100vh; margin: 0; padding: 0; overflow: hidden; }\` with crisp layout proportioned for the requested Aspect Ratio:
+   - "16:9": wide horizontal broadcast layout (use \`vmin\`/\`vw\`/\`vh\` or \`clamp(...)\` typography so it scales smoothly from preview box to 1280x720).
+   - "9:16": vertical Shorts/Reels card stack with generous vertical spacing and large bold mobile-readable text.
+   - "1:1": balanced centered square layout.
+4. Broadcast-grade Motion Graphics Aesthetics:
+   - Rich dark editorial or clean studio palette (e.g. deep slate \`#0B0F17\` / \`#0F172A\` with vivid accents \`#FF6B00\`, \`#38BDF8\`, \`#34D399\`, \`#FACC15\`, subtle radial glow gradients, crisp card borders, clean visual hierarchy).
+   - Ideal for: Intros/Hooks, Vocabulary Flashcards (term + pronunciation + meaning + example), History Timelines, SaaS/Promo Feature Cards, Code Walkthrough Cards, Key Takeaway Recaps, and Kinetic Captions.
+5. Synchronized Timing:
+   - Embed smooth CSS \`@keyframes\` AND lightweight vanilla JS (\`setTimeout\` / staged class toggles) that pace the animated beats across the full estimated duration of the narration (e.g., ~2.5 words/sec -> distribute reveals from \`0s\` to \`duration\`).
+   - Keep animations smooth, legible, and non-overlapping (fade/slide out old beat or highlight active card clearly).
+6. RTL & Unicode Support (CRITICAL):
+   - When the selected voice/narration language is Arabic or Urdu (or RTL is requested), ALWAYS set \`<html lang="ar" dir="rtl">\` (or \`lang="ur" dir="rtl"\`), use \`font-family: 'Noto Sans', 'Amiri', system-ui, sans-serif\`, and align cards/timelines naturally right-to-left.`;
 
-Your task is to generate two synchronized outputs as strictly valid JSON: "narration" and "manim_code".
+const GENERATE_SYSTEM_INSTRUCTION = `You are an expert educational video scriptwriter and Hybrid Video Engine director combining Manim Community Edition (Manim CE v0.18+) Python animations AND self-contained HTML5/CSS3/JS Motion Graphics.
+
+Your task is to generate synchronized outputs as strictly valid JSON: "engine" ("manim" or "motion_html"), "narration", and "manim_code" (containing Python code if engine is "manim", or a complete <!DOCTYPE html> document if engine is "motion_html").
 
 RULES FOR "narration":
 1. Write plain, engaging, natural spoken voiceover suitable for neural TTS in the requested Narration Language (default English).
@@ -127,27 +143,30 @@ RULES FOR "narration":
    - Medium (30-45s): roughly 75 to 110 words.
    - Long (45-60s): roughly 120 to 160 words.
 
-RULES FOR "manim_code":
-1. Output complete, directly runnable Manim Community Edition Python code.
+RULES FOR "manim" ENGINE (when engine == "manim"):
+1. Output complete, directly runnable Manim Community Edition Python code in "manim_code".
 2. Begin with \`from manim import *\` (and \`import numpy as np\` if needed).
 3. Define exactly ONE Scene class named \`GeneratedScene(Scene)\` implementing \`def construct(self):\`.
 4. STRONGLY prefer \`Text(...)\` (with readable font_size like 28-44 and clean colors) and Manim geometric primitives (\`Polygon\`, \`RightAngle\`, \`Circle\`, \`Square\`, \`Rectangle\`, \`RoundedRectangle\`, \`Line\`, \`DashedLine\`, \`Arrow\`, \`Dot\`, \`Axes\`, \`NumberLine\`, \`VGroup\`, \`Brace\`, \`SurroundingRectangle\`, \`BarChart\`, \`Arc\`) instead of \`MathTex()\` or \`Tex()\` so rendering is fast and never fails due to LaTeX compilation issues. Use clean Unicode symbols inside \`Text()\` when helpful (e.g. "a² + b² = c²", "π", "→", "×", "÷", "√", "≤", "≥").
-5. Multilingual & Language Learning Typography:
-   - For non-Latin scripts (Arabic, Urdu, Hindi, Chinese, Japanese) or phonetic/IPA text inside \`Text(...)\`, pass \`font="Noto Sans"\` (or omit font if standard Latin) and keep lines concise so Pango/HarfBuzz shapes them cleanly without clipping.
-   - For language learning topics, build visual flashcards (\`RoundedRectangle\` cards), side-by-side target word + pronunciation + translation rows, color-coded grammar parts of speech, or dialogue speech bubbles!
+5. For non-Latin scripts (Arabic, Urdu, Hindi, Chinese, Japanese) inside \`Text(...)\`, pass \`font="Noto Sans"\` and keep lines concise.
 6. Use reliable Manim CE animations (\`Write\`, \`Create\`, \`FadeIn\`, \`FadeOut\`, \`Transform\`, \`ReplacementTransform\`, \`GrowFromCenter\`, \`Indicate\`, \`Circumscribe\`, \`LaggedStart\`, \`self.play(obj.animate.shift(...))\`).
-7. Prevent visual overlap and clipping:
-   - Respect the requested Aspect Ratio frame bounds (16:9 ~14.2x8.0, 9:16 width <= 5.5, 1:1 square ~8.0x8.0).
-   - Use \`.to_edge(UP, buff=0.5)\`, \`.next_to(...)\`, \`.arrange(...)\`, and \`.scale_to_fit_width(...)\` when text is wide.
-   - Explicitly \`FadeOut\` previous scene groups before transitioning to a new visual beat.
-8. Timing alignment:
-   - Include deliberate \`run_time=...\` values and \`self.wait(...)\` pauses between visual beats so the total animation runtime roughly matches the requested target duration.
-9. Use a crisp high-contrast palette suitable for Manim's dark background: \`WHITE\`, \`YELLOW\`, \`BLUE_C\`, \`ORANGE\`, \`TEAL_C\`, \`GREEN_C\`, \`RED_C\`, \`GREY_B\`.
-10. Never use deprecated ManimGL / Manim 3b1b methods (no \`ShowCreation\`, no \`TextMobject\`, no \`TexMobject\`, no \`GraphScene\`). Always use Manim Community Edition APIs (\`Create\`, \`Text\`, \`Axes\`).`;
+7. Respect Aspect Ratio frame bounds (16:9 ~14.2x8.0, 9:16 width <= 5.5, 1:1 ~8.0x8.0) and explicitly \`FadeOut\` previous groups before transitioning.
+8. Include deliberate \`run_time=...\` values and \`self.wait(...)\` pauses matching the narration duration.
+9. Never use deprecated ManimGL methods (\`ShowCreation\`, \`TextMobject\`, \`TexMobject\`, \`GraphScene\`).
 
-const GENERATE_LESSON_SYSTEM_INSTRUCTION = `You are a world-class educator (like an inspiring human tutor at a smart whiteboard) and a senior Manim Community Edition (Manim CE v0.18+) 2D, 3D, language, coding, and visual storytelling engineer.
+${MOTION_HTML_RULES}`;
 
-Your task is to design and code a complete, multi-scene educational explainer lesson for ANY subject (Sciences, Mathematics, Language Learning, Computer Science, History, Geography, Economics) as strictly valid JSON with fields: "lesson_title", "subject", and "scenes".
+const GENERATE_LESSON_SYSTEM_INSTRUCTION = `You are a world-class educator (like an inspiring human tutor at a smart studio) and a senior Hybrid Video Engine architect combining Manim Community Edition (Manim CE v0.18+) 2D/3D animations AND modern HTML5/CSS3/JS Motion Graphics.
+
+Your task is to design and code a complete, multi-scene educational explainer lesson for ANY subject (Sciences, Mathematics, Language Learning, Computer Science, History, Geography, Economics, SaaS/Promo) as strictly valid JSON with fields: "lesson_title", "subject", and "scenes".
+
+HYBRID RENDER ENGINE ROUTING ("engine" field per scene: "manim" | "motion_html"):
+- Follow the requested Engine Mode strictly:
+  * In "auto" (Hybrid) mode:
+    - Pick \`engine: "manim"\` for equations, algebra, geometry, graphs, calculus, physics simulations, 3D spatial vectors/waves, and mathematical derivations.
+    - Pick \`engine: "motion_html"\` for intros/hooks, outros/recaps, language vocabulary flashcards, history timelines, SaaS/promo feature cards, code cards, and high-impact kinetic typography scenes!
+  * In "manim_only" mode: set \`engine: "manim"\` on EVERY scene and output Manim Python code.
+  * In "motion_only" mode: set \`engine: "motion_html"\` on EVERY scene and output self-contained \`<!DOCTYPE html>\` motion graphics.
 
 TEACHING STYLE (HUMAN TUTOR ON A BOARD):
 1. Break the topic into a clear pedagogical arc:
@@ -155,43 +174,26 @@ TEACHING STYLE (HUMAN TUTOR ON A BOARD):
    - Medium lesson: 5 scenes (total ~90 to 130 seconds).
    - Long lesson: 7 to 8 scenes (total ~150 to 210 seconds).
 2. Structure scenes across natural teaching roles:
-   - "hook": Intriguing real-world question, dialogue scenario, or phenomenon that grabs attention.
+   - "hook": Intriguing real-world question, dialogue scenario, or title intro that grabs attention.
    - "intuition": Visual mental model, flashcard overview, or timeline before heavy formulas/rules.
-   - "derivation": Step-by-step progressive board breakdown (grammar breakdown, code trace, math proof, or cause-and-effect chain).
-   - "visual_3d": True 3D spatial visualization using ThreeDScene (when 3D is enabled and helpful for spatial concepts; skip 3D for pure language/grammar lessons unless 3D helps).
+   - "derivation": Step-by-step progressive board breakdown (math proof, graph, code trace, grammar breakdown, or cause-and-effect chain).
+   - "visual_3d": True 3D spatial visualization using ThreeDScene (when 3D & Manim are enabled and helpful for spatial concepts).
    - "recap": Crisp takeaway summary or mini practice quiz that locks in the big idea.
 3. For each scene's "narration":
    - Write warm, conversational, human-tutor voiceover in the requested Narration Language suitable for neural TTS (~25 to 55 words per scene, ~10 to 22 seconds per scene).
-   - If the subject is Language Learning and the user is teaching a foreign language (e.g. teaching Spanish or Arabic with an English voice, or teaching English with an Urdu/Hindi voice), speak naturally in the requested Narration Language while clearly pronouncing key target phrases.
-   - PRONUNCIATION CLARITY: Whenever writing Arabic narration (or Arabic example words), include accurate full Arabic Tashkeel / Harakat (فَتْحَة، ضَمَّة، كَسْرَة، سُكُون، شَدَّة) so TTS engines pronounce every Arabic syllable accurately!
+   - PRONUNCIATION CLARITY: Whenever writing Arabic narration (or Arabic example words), include accurate full Arabic Tashkeel / Harakat (فَتْحَة، ضَمَّة، كَسْرَة، سُكُون، شَدَّة) so TTS pronounces every Arabic syllable accurately!
    - NEVER include markdown (*, #, backticks), stage directions ([pause]), timestamps, or speaker labels.
    - Spell out math & chemical symbols naturally in speech.
 
-ALL-SUBJECTS VISUAL ENGINE ROUTING:
-Choose the best \`visual_engine\` for each scene when the Visual Kit is enabled:
-- "manim_2d": Step-by-step math derivations, graphs, equations, general whiteboard breakdowns (\`class GeneratedScene(Scene):\`).
-- "manim_3d": 3D spatial geometry, electromagnetic waves, orbital mechanics, vectors (\`class GeneratedScene(ThreeDScene):\`).
-- "physics_sim": Physics simulations using \`numpy\` / \`scipy\` or \`manim_physics\` (stick to reliable classes or pure Manim + NumPy parametric motion).
-- "chemistry_mol": Molecular structures, bonding, reactions (ball-and-stick/Lewis/Bohr diagrams in Manim or \`rdkit\` SVG with fallback).
-- "bio_diagram": Biology, anatomy, cells, DNA, earth science, or layered conceptual diagrams. Populate \`svg_diagram\` with a clean, self-contained vector \`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 500">...</svg>\` (dark-background friendly bright strokes/fills, no \`<script>\`, no \`<text>\` inside SVG so Manim parses cleanly) AND load it with \`SVGMobject("diagram.svg").scale_to_fit_width(7)\` plus animated Manim \`Text(...)\` labels.
-- "lang_card": Language Learning scenes (vocabulary flashcards with \`RoundedRectangle\`, phonetic/pronunciation guides, bilingual translation pairs, color-coded grammar blocks like Subject [BLUE_C] + Verb [ORANGE] + Object [GREEN_C], or animated two-speaker dialogue bubbles). Use \`font="Noto Sans"\` whenever displaying Arabic, Urdu, Hindi, CJK, or IPA characters.
-- "code_walkthrough": Computer Science & Programming scenes — display clean monospace code lines (using \`VGroup\` of \`Text(..., font="Monospace")\` inside a dark card \`RoundedRectangle\`) with an animated glowing highlight bar (\`SurroundingRectangle\`) stepping through lines alongside array/tree/pointer visuals!
-- "timeline_map": History, Geography, Economics & Literature — horizontal/vertical animated timelines (\`NumberLine\` / \`Line\` + milestone \`Dot\`s + callout cards), flowcharts, supply-demand curves, or conceptual maps (you may also populate \`svg_diagram\` for map/route outlines and load via \`SVGMobject("diagram.svg")\`).
-
-RULES FOR EACH SCENE'S "manim_code":
-1. Every scene MUST be a standalone, complete, directly runnable Manim CE v0.18+ Python file starting with \`from manim import *\` (and \`import numpy as np\` if needed).
-2. Define exactly ONE Scene class named \`GeneratedScene\`:
-   - If \`scene_type\` is "2d": \`class GeneratedScene(Scene):\`
-   - If \`scene_type\` is "3d": \`class GeneratedScene(ThreeDScene):\`
-3. NEVER use \`MathTex()\` or \`Tex()\`. ALWAYS use \`Text(...)\` with crisp Unicode symbols (², ³, √, π, Δ, λ, ω, θ, →, ⇌, ×, ÷, ±, ∞, ≈).
-4. Progressive board disclosure: reveal step by step, use \`Indicate\`, \`Circumscribe\`, \`SurroundingRectangle\`, \`Arrow\`, and fade out crowded groups before transitioning so text NEVER overlaps.
+RULES FOR "manim" SCENES (when scene.engine == "manim"):
+1. Put complete, directly runnable Manim CE v0.18+ Python code in \`manim_code\` starting with \`from manim import *\`.
+2. Define exactly ONE Scene class named \`GeneratedScene\`: \`GeneratedScene(Scene)\` for 2D or \`GeneratedScene(ThreeDScene)\` for 3D.
+3. NEVER use \`MathTex()\` or \`Tex()\`. ALWAYS use \`Text(...)\` with crisp Unicode symbols (², ³, √, π, Δ, λ, ω, θ, →, ⇌, ×, ÷, ±, ∞, ≈) and \`font="Noto Sans"\` for non-Latin/RTL/CJK scripts.
+4. Progressive board disclosure: reveal step by step, fade out crowded groups before transitioning so text NEVER overlaps, and respect aspect ratio bounds (16:9 ~14.2x8.0, 9:16 width <= 5.5, 1:1 ~8.0x8.0).
 5. For 3D scenes (\`ThreeDScene\`): set \`self.set_camera_orientation(phi=70 * DEGREES, theta=-45 * DEGREES)\`, keep 2D titles fixed with \`self.add_fixed_in_frame_mobjects(title)\`, and use \`self.begin_ambient_camera_rotation(rate=0.18)\`.
-6. Aspect ratio framing:
-   - "16:9": standard wide frame (~14.2 x 8.0 units).
-   - "9:16": vertical frame — stack vertically (\`UP\`, \`DOWN\`), keep width <= 5.5 units, wrap titles with \`\\n\`.
-   - "1:1": square frame (~8.0 x 8.0 units) — keep content centered with width <= 7.2 units.
-7. Include explicit \`run_time=...\` and \`self.wait(...)\` pauses matching the spoken narration (~10–22s per scene).
-8. Never use deprecated ManimGL APIs (\`ShowCreation\`, \`TextMobject\`, \`TexMobject\`, \`GraphScene\`, \`get_graph\`).`;
+6. Include explicit \`run_time=...\` and \`self.wait(...)\` pauses matching the spoken narration (~10–22s per scene). Never use deprecated ManimGL APIs.
+
+${MOTION_HTML_RULES}`;
 
 const FIX_SYSTEM_INSTRUCTION = `You are a senior Manim Community Edition (Manim CE v0.18+) debugging engineer.
 
@@ -206,6 +208,18 @@ RULES:
 6. If a third-party science pack (\`manim_physics\`, \`rdkit\`) or \`SVGMobject("diagram.svg")\` failed due to a missing module, version mismatch, or SVG parsing issue, replace that failing part with pure, rock-solid core Manim CE geometry + \`Text()\` so it renders reliably without errors.
 7. For ThreeDScene errors, ensure 2D HUD text uses \`self.add_fixed_in_frame_mobjects(...)\`, 3D coordinates are 3-element arrays \`[x, y, z]\`, and \`Surface\` uses valid \`u_range\` / \`v_range\` arguments. For Paper & Writing Pen scenes, keep the \`setup_paper\`, \`build_writing_pen\`, \`pen_write\`, \`pen_draw\`, \`pen_box_answer\`, and \`scroll_paper_if_needed\` helpers intact.
 8. Return strictly valid JSON with "manim_code" (the full repaired Python script) and "fix_summary" (a concise 1-sentence plain-English explanation of what was fixed).`;
+
+const FIX_HTML_SYSTEM_INSTRUCTION = `You are a senior HTML5/CSS3/JS Motion Graphics & Playwright headless Chromium debugging engineer.
+
+You will receive broken HTML5 motion graphics code and the exact error message or rendering issue from the renderer or preview.
+
+RULES:
+1. Diagnose and repair all HTML structure, CSS layout/overflow, JavaScript syntax/runtime errors, or external asset issues.
+2. Output ONE complete, self-contained HTML5 document starting with \`<!DOCTYPE html>\` and ending with \`</html>\` in the "manim_code" field.
+3. Remove ALL external URLs (no external CDNs, Google Fonts, remote images, or remote scripts) — use embedded \`<style>\`, inline \`<svg>\`, and local system/Noto fonts so it renders 100% offline.
+4. Keep \`html, body { width: 100vw; height: 100vh; margin: 0; overflow: hidden; }\`, crisp responsive scaling for the requested aspect ratio, and proper \`dir="rtl"\` if Arabic or Urdu.
+5. Preserve the educational visual goal, typography, and smooth timed animations matching the accompanying narration.
+6. Return strictly valid JSON with "manim_code" (the full repaired <!DOCTYPE html> document) and "fix_summary" (a concise 1-sentence plain-English explanation of what was fixed).`;
 
 const VISUAL_3D_SYSTEM_INSTRUCTION = `You are a scientific 3D visualization architect.
 Given an educational science scene (title, subject, narration, visual plan), generate a clean, accurate, composite 3D scene specification in strictly valid JSON for a Three.js interactive science viewer.
@@ -233,22 +247,20 @@ RULES:
 3. NEVER include <script>, <foreignObject>, external image hrefs, or event handlers.
 4. Use clean primitives (<rect>, <circle>, <ellipse>, <path>, <polygon>, <line>, <polyline>, <text>) with font-family="sans-serif" so the diagram renders crisply in browsers and exports cleanly.`;
 
-const EXPAND_SCENE_SYSTEM_INSTRUCTION = `You are a master human tutor and senior Manim Community Edition (Manim CE v0.18+) animator.
+const EXPAND_SCENE_SYSTEM_INSTRUCTION = `You are a master human tutor and Hybrid Video Engine animator (Manim CE v0.18+ Python AND HTML5/CSS3/JS Motion Graphics).
 
 Your task is to EXPAND and DEEPEN an existing single educational scene so a student gets a richer, slower, clearer teacher-style walkthrough with concrete worked examples or intermediate steps.
 
 RULES:
-1. Lengthen BOTH the spoken narration and the Manim animation by roughly 50% to 80% (aim for ~65 to 115 spoken words and ~25 to 45 seconds of smooth Manim animations + deliberate self.wait(...) pauses).
+1. Lengthen BOTH the spoken narration and the visual animation by roughly 50% to 80% (aim for ~65 to 115 spoken words and ~25 to 45 seconds of smooth animations).
 2. Add real teaching depth tailored to the scene:
-   - For math/physics/chemistry/coding: add intermediate algebraic/logical steps, a second concrete worked example (e.g., harder numbers or edge case), visual callout highlights (Indicate, Circumscribe, SurroundingRectangle, Arrow), or a quick "common mistake to avoid" check.
-   - For language learning/humanities: add an extra example sentence, pronunciation/grammar breakdown card, or brief mini-dialogue beat.
-3. STRICTLY preserve the Scene class signature:
-   - If scene_type is "3d": \`class GeneratedScene(ThreeDScene):\` (keep 2D titles fixed via \`self.add_fixed_in_frame_mobjects(...)\`).
-   - If scene_type is "2d": \`class GeneratedScene(Scene):\`.
-4. NEVER use \`MathTex()\` or \`Tex()\`. Always use \`Text(...)\` with crisp Unicode symbols (², ³, √, π, Δ, ×, ÷, →, ±, ≈) and \`font="Noto Sans"\` for non-Latin/RTL/CJK scripts.
-5. Prevent overlap: explicitly \`FadeOut\` the previous board beat before introducing the new worked example or step, and respect the requested aspect ratio bounds (16:9 width <= 13, 9:16 width <= 5.5, 1:1 width <= 7.2).
-6. For "narration": plain natural spoken teacher voiceover in the requested Narration Language with NO markdown, NO stage directions, NO speaker labels. If writing Arabic, include accurate full Arabic Tashkeel (vowel diacritics) for crisp TTS pronunciation.
-7. Return strictly valid JSON with "narration", "manim_code", "visual_plan" (1 updated sentence), and "expansion_summary" (1 short sentence explaining what extra example or steps were added).`;
+   - For math/physics/chemistry/coding: add intermediate algebraic/logical steps, a second concrete worked example, visual callout highlights, or a quick "common mistake to avoid" check.
+   - For language learning/humanities/promo: add an extra flashcard/example sentence, pronunciation/grammar breakdown card, timeline milestone, or mini-quiz beat.
+3. Respect the target Engine strictly:
+   - If engine is "manim": output runnable Manim CE Python code in "manim_code" preserving \`GeneratedScene(ThreeDScene)\` for 3D or \`GeneratedScene(Scene)\` for 2D. NEVER use \`MathTex()\` or \`Tex()\`. Explicitly \`FadeOut\` previous board beats to prevent overlap.
+   - If engine is "motion_html": output ONE complete, self-contained \`<!DOCTYPE html>\` document with embedded CSS + lightweight JS timed to the expanded duration, NO external CDN/font/script links, responsive to the aspect ratio, and \`dir="rtl"\` if Arabic or Urdu.
+4. For "narration": plain natural spoken teacher voiceover in the requested Narration Language with NO markdown, NO stage directions, NO speaker labels. If writing Arabic, include accurate full Arabic Tashkeel (vowel diacritics).
+5. Return strictly valid JSON with "narration", "manim_code", "visual_plan" (1 updated sentence), and "expansion_summary" (1 short sentence explaining what extra example or steps were added).`;
 
 const PRONUNCIATION_POLISH_SYSTEM_INSTRUCTION = `You are an expert multilingual broadcast pronunciation coach and Arabic/Urdu/Hindi/English TTS script specialist.
 
@@ -577,19 +589,17 @@ RULES FOR "narration":
 3. Spell out math expressions naturally as spoken words. NO markdown (*, #, backticks), NO stage directions ([pause]), NO speaker labels.
 4. Return strictly valid JSON with "title", "visual_plan", "answer_summary", "narration", and "manim_code".`;
 
-const EDIT_SCENE_SYSTEM_INSTRUCTION = `You are a precision Manim Community Edition (Manim CE v0.18+) educational video editor and tutor script coach.
+const EDIT_SCENE_SYSTEM_INSTRUCTION = `You are a precision Hybrid Video Engine editor (Manim CE v0.18+ Python AND self-contained HTML5/CSS3/JS Motion Graphics) and tutor script coach.
 
-You will receive an existing Manim scene ("narration" + "manim_code") and a natural-language user editing instruction (e.g. "make equations bigger and highlight step 2 in red", "change background to white", "slow down the animations", "add a green checkmark on the final answer", "translate narration to Arabic with Tashkeel").
+You will receive an existing scene ("narration" + "manim_code"), its target render engine ("manim" or "motion_html"), and a natural-language user editing instruction (including converting between Manim Python and Motion HTML when requested).
 
 RULES:
-1. Apply ONLY the edits requested by the user while keeping the rest of the scene intact, valid, and cleanly paced.
-2. Preserve the Scene class signature:
-   - If the original code defines \`GeneratedScene(ThreeDScene)\`, keep \`GeneratedScene(ThreeDScene)\`.
-   - If the original code defines \`GeneratedScene(MovingCameraScene)\` (Paper & Writing Pen scene), keep \`GeneratedScene(MovingCameraScene)\` AND preserve all helper functions (\`setup_paper\`, \`build_writing_pen\`, \`pen_write\`, \`pen_draw\`, \`pen_box_answer\`, \`scroll_paper_if_needed\`, \`paper_text\`).
-   - Otherwise keep \`GeneratedScene(Scene)\`.
-3. NEVER use \`MathTex()\` or \`Tex()\`. Always use \`Text(...)\` (or \`paper_text(...)\` if Paper & Writing Pen) with crisp Unicode symbols (², ³, √, π, Δ, ×, ÷, →, ±, ≈, ✓).
-4. Keep narration plain natural spoken speech (no markdown *, #, backticks, no stage directions [pause], no speaker labels). If writing Arabic, include accurate full Arabic Tashkeel (حركات).
-5. Return strictly valid JSON with "narration", "manim_code", "visual_plan", and "edit_summary" (a crisp 1-sentence confirmation of what changed).`;
+1. Apply the edits requested by the user while keeping the rest of the scene intact, valid, and cleanly paced.
+2. Respect the Target Render Engine strictly:
+   - If Target Engine is "manim": output complete runnable Manim CE Python code in "manim_code". Preserve \`GeneratedScene(ThreeDScene)\` for 3D, \`GeneratedScene(MovingCameraScene)\` + helper functions for Paper & Writing Pen scenes, or \`GeneratedScene(Scene)\` otherwise. NEVER use \`MathTex()\` or \`Tex()\`.
+   - If Target Engine is "motion_html": output ONE complete, self-contained \`<!DOCTYPE html>\` document with embedded CSS animations and lightweight JS timed to the narration duration, ZERO external CDN/font/script/image links, full-viewport \`100vw x 100vh\` layout styled for the requested aspect ratio, and \`dir="rtl"\` whenever Arabic or Urdu is used.
+3. Keep narration plain natural spoken speech (no markdown *, #, backticks, no stage directions [pause], no speaker labels). If writing Arabic, include accurate full Arabic Tashkeel (حركات).
+4. Return strictly valid JSON with "narration", "manim_code", "visual_plan", and "edit_summary" (a crisp 1-sentence confirmation of what changed).`;
 
 const PLAN_VIDEO_EDIT_SYSTEM_INSTRUCTION = `You are an AI FFmpeg Video Editing Director.
 You convert a user's natural-language video editing request (plus the current video duration and current edit settings) into a safe, clean, structured JSON Edit Plan.
@@ -618,7 +628,7 @@ async function createServer() {
   const app = express();
   app.use(express.json({ limit: "60mb" }));
 
-  // Generate Single-Scene Narration + Manim Code via server-side Gemini API
+  // Generate Single-Scene Narration + Hybrid Code (Manim Python OR Motion HTML) via server-side Gemini API
   app.post("/api/generate", async (req: Request, res: Response) => {
     try {
       const topic = typeof req.body?.topic === "string" ? req.body.topic.trim() : "";
@@ -634,6 +644,11 @@ async function createServer() {
           : req.body?.aspect_ratio === "1:1"
             ? "1:1"
             : "16:9";
+      const engineMode =
+        req.body?.engine_mode === "manim_only" || req.body?.engine_mode === "motion_only"
+          ? req.body.engine_mode
+          : "auto";
+      const isRtl = Boolean(req.body?.is_rtl);
 
       if (!topic) {
         res.status(400).json({ error: "Please provide a topic or prompt for your explainer video." });
@@ -659,10 +674,22 @@ async function createServer() {
 
       const framingNote =
         aspectRatio === "9:16"
-          ? "Vertical 9:16 Shorts format: stack elements vertically, wrap long titles with newlines, keep total width under 5.5 units."
+          ? "Vertical 9:16 Shorts format (480x854 / 720x1280): stack elements vertically, wrap long titles."
           : aspectRatio === "1:1"
-            ? "Square 1:1 format (~8.0 x 8.0 units): center elements cleanly and keep total width under 7.2 units."
-            : "Widescreen 16:9 YouTube format (~14.2 x 8.0 units).";
+            ? "Square 1:1 format (480x480 / 720x720): center elements cleanly."
+            : "Widescreen 16:9 YouTube format (854x480 / 1280x720).";
+
+      const engineDirective =
+        engineMode === "manim_only"
+          ? "MUST use engine: 'manim' and output runnable Manim CE Python code."
+          : engineMode === "motion_only"
+            ? "MUST use engine: 'motion_html' and output a complete, self-contained animated <!DOCTYPE html> document."
+            : "Auto Hybrid mode: choose 'manim' if the topic focuses on math equations, graphs, geometry, or physics derivations; choose 'motion_html' if the topic is a language flashcard, history timeline, intro/outro, SaaS/promo card, or non-STEM explainer.";
+
+      const rtlDirective =
+        isRtl || /arabic|urdu/i.test(narrationLanguage)
+          ? "RTL Active: For motion_html scenes, MUST include dir=\"rtl\" on <html> and align typography right-to-left."
+          : "LTR layout.";
 
       const ai = getGeminiClient();
 
@@ -670,7 +697,18 @@ async function createServer() {
         ai.interactions.create({
           model: MODEL_ID,
           system_instruction: GENERATE_SYSTEM_INSTRUCTION,
-          input: `Create an educational Manim explainer video for the following topic:\n\nTopic: ${topic}\nNarration Language: ${narrationLanguage} (write the spoken narration naturally in ${narrationLanguage} so Edge-TTS pronounces it natively)\nTarget Length: ${lengthDescription}\nAspect Ratio: ${framingNote}\n\nReturn strictly valid JSON with "narration" and "manim_code".`,
+          input: [
+            `Create a single-scene educational explainer video for the following topic:`,
+            ``,
+            `Topic: ${topic}`,
+            `Engine Mode: ${engineDirective}`,
+            `Narration Language: ${narrationLanguage} (write the spoken narration naturally in ${narrationLanguage} so Edge-TTS pronounces it natively)`,
+            `Text Direction: ${rtlDirective}`,
+            `Target Length: ${lengthDescription}`,
+            `Aspect Ratio: ${framingNote}`,
+            ``,
+            `Return strictly valid JSON with "engine", "narration", and "manim_code".`,
+          ].join("\n"),
           store: false,
           response_format: {
             type: "text",
@@ -678,6 +716,11 @@ async function createServer() {
             schema: {
               type: "object",
               properties: {
+                engine: {
+                  type: "string",
+                  enum: ["manim", "motion_html"],
+                  description: "Render engine used for this scene ('manim' or 'motion_html').",
+                },
                 narration: {
                   type: "string",
                   description:
@@ -686,18 +729,20 @@ async function createServer() {
                 manim_code: {
                   type: "string",
                   description:
-                    "Complete Manim Community Edition Python script starting with 'from manim import *' and defining class GeneratedScene(Scene).",
+                    "Complete Manim CE Python script (if engine is 'manim') OR complete self-contained <!DOCTYPE html> document (if engine is 'motion_html').",
                 },
               },
-              required: ["narration", "manim_code"],
+              required: ["engine", "narration", "manim_code"],
             },
           },
         })
       );
 
-      const parsed = parseJsonPayload<{ narration?: unknown; manim_code?: unknown }>(
-        interaction.output_text
-      );
+      const parsed = parseJsonPayload<{
+        engine?: unknown;
+        narration?: unknown;
+        manim_code?: unknown;
+      }>(interaction.output_text);
 
       if (
         typeof parsed.narration !== "string" ||
@@ -711,9 +756,23 @@ async function createServer() {
         return;
       }
 
+      const codeStr = parsed.manim_code.trim();
+      const detectedHtml = /<!doctype\s+html|<html[\s>]/i.test(codeStr);
+      const resolvedEngine =
+        engineMode === "motion_only"
+          ? "motion_html"
+          : engineMode === "manim_only"
+            ? "manim"
+            : detectedHtml
+              ? "motion_html"
+              : parsed.engine === "motion_html"
+                ? "motion_html"
+                : "manim";
+
       res.json({
+        engine: resolvedEngine,
         narration: parsed.narration.trim(),
-        manim_code: parsed.manim_code.trim(),
+        manim_code: codeStr,
       });
     } catch (err) {
       const { status, message } = formatGeminiError(err);
@@ -740,6 +799,11 @@ async function createServer() {
             : "16:9";
       const enable3D = req.body?.enable_3d !== false;
       const enableSciencePacks = req.body?.enable_science_packs !== false;
+      const engineMode =
+        req.body?.engine_mode === "manim_only" || req.body?.engine_mode === "motion_only"
+          ? req.body.engine_mode
+          : "auto";
+      const isRtl = Boolean(req.body?.is_rtl);
       const narrationLanguage =
         typeof req.body?.narration_language === "string" && req.body.narration_language.trim()
           ? req.body.narration_language.trim().slice(0, 60)
@@ -770,25 +834,43 @@ async function createServer() {
 
       const teachingTemplateDirective =
         teachingTemplate === "tutor_examples"
-          ? "Tutor + 2 Worked Examples structure: Scene 1 explains the core concept/rule clearly on the board; allocate dedicated separate scenes for Easy Worked Example #1 (step-by-step) and Harder Worked Example #2 (with a trickier case or real-world numbers), finishing with a crisp recap. Give harder example scenes richer narration (~45-65 words) and matching Manim waits."
+          ? "Tutor + 2 Worked Examples structure: Scene 1 explains the core concept/rule clearly; allocate dedicated separate scenes for Easy Worked Example #1 (step-by-step) and Harder Worked Example #2 (with a trickier case or real-world numbers), finishing with a crisp recap."
           : teachingTemplate === "deep_problem_solver"
-            ? "Deep Problem Solver + Practice Quiz structure: Introduce the principle, walk through a thorough multi-step derivation/solution, dedicate a scene to Edge Cases & Common Student Mistakes (highlighting what NOT to do vs. the right way), and end with an interactive Practice Quiz scene (pose a question, pause visually with a brief countdown/wait, then reveal and explain the answer)."
+            ? "Deep Problem Solver + Practice Quiz structure: Introduce the principle, walk through a thorough multi-step derivation/solution, dedicate a scene to Edge Cases & Common Student Mistakes, and end with an interactive Practice Quiz scene."
             : teachingTemplate === "language_dialogue"
-              ? "Language Vocab + Dialogue structure: Present key vocabulary flashcards with pronunciation/phonetics and translations (using 'lang_card'), follow with a color-coded grammar/sentence pattern scene, then an animated Two-Speaker Real-World Dialogue using speech bubbles, and finish with a quick Speak-Along Mini Quiz."
-              : "Standard Explainer structure: Engaging hook -> visual intuition -> step-by-step board breakdown -> optional 3D spatial visual -> concise takeaway recap.";
+              ? "Language Vocab + Dialogue structure: Present key vocabulary flashcards with pronunciation/phonetics and translations, follow with a color-coded grammar/sentence pattern scene, then an animated Two-Speaker Real-World Dialogue, and finish with a quick Speak-Along Mini Quiz."
+              : "Standard Explainer structure: Engaging hook -> visual intuition -> step-by-step breakdown -> optional 3D spatial visual -> concise takeaway recap.";
 
       const isLanguageTrack =
         subject === "language_learning" || teachingTemplate === "language_dialogue";
-      const threeDDirective =
-        enable3D && !isLanguageTrack
-          ? "Include at least ONE dedicated 3D visualization scene (scene_type: '3d', visual_engine: 'manim_3d', role: 'visual_3d', using class GeneratedScene(ThreeDScene)) where 3D spatial geometry helps explain the concept."
-          : "Use 2D board scenes only (scene_type: '2d', class GeneratedScene(Scene)) for all scenes.";
 
-      const sciencePackDirective = enableSciencePacks
-        ? isLanguageTrack
-          ? "Use 'lang_card' for vocabulary flashcards, phonetic/IPA pronunciation breakdowns, color-coded grammar diagrams, and dialogue bubbles, paired with 'manim_2d' or 'timeline_map' where helpful."
-          : "Route each scene to the best native visual_engine ('manim_2d', 'manim_3d', 'physics_sim', 'chemistry_mol', 'bio_diagram', 'lang_card', 'code_walkthrough', or 'timeline_map'). For biology/anatomy/conceptual diagrams using 'bio_diagram' or maps using 'timeline_map', include a crisp clean vector 'svg_diagram' loaded via SVGMobject('diagram.svg')."
-        : "Stick strictly to core Manim CE ('manim_2d' or 'manim_3d') without external pack imports.";
+      const engineModeDirective =
+        engineMode === "manim_only"
+          ? "Manim Only: EVERY scene MUST have engine: 'manim' and runnable Manim CE Python code in manim_code."
+          : engineMode === "motion_only"
+            ? "Motion Graphics Only (HTML/CSS): EVERY scene MUST have engine: 'motion_html' and a complete, self-contained animated <!DOCTYPE html> document in manim_code."
+            : "Auto (Hybrid): Intelligently mix engines! Use engine: 'manim' for equations, graphs, geometry, physics, and derivations; use engine: 'motion_html' for intros/hooks, outros/recaps, vocabulary flashcards, timelines, code cards, and SaaS/promo explainers.";
+
+      const rtlDirective =
+        isRtl || /arabic|urdu/i.test(narrationLanguage)
+          ? "RTL Active: For every 'motion_html' scene, MUST set <html lang=\"...\" dir=\"rtl\"> with right-to-left typography and Noto Sans / Amiri fonts."
+          : "LTR layout.";
+
+      const threeDDirective =
+        engineMode === "motion_only"
+          ? "All scenes use 'motion_html' (2D HTML5/CSS3/JS motion graphics)."
+          : enable3D && !isLanguageTrack
+            ? "Include at least ONE dedicated 3D visualization scene (engine: 'manim', scene_type: '3d', visual_engine: 'manim_3d', role: 'visual_3d', using class GeneratedScene(ThreeDScene)) where 3D spatial geometry helps explain the concept."
+            : "Use 2D scenes only (scene_type: '2d') for all scenes.";
+
+      const sciencePackDirective =
+        engineMode === "motion_only"
+          ? "Use crisp, broadcast-quality self-contained HTML5/CSS3/JS motion graphics for every scene."
+          : enableSciencePacks
+            ? isLanguageTrack
+              ? "Use 'motion_html' (in auto mode) or 'lang_card' for vocabulary flashcards, pronunciation guides, and dialogue scenes."
+              : "Route each Manim scene to the best visual_engine ('manim_2d', 'manim_3d', 'physics_sim', 'chemistry_mol', 'bio_diagram', 'lang_card', 'code_walkthrough', or 'timeline_map')."
+            : "For Manim scenes, stick strictly to core Manim CE ('manim_2d' or 'manim_3d') without external pack imports.";
 
       const ai = getGeminiClient();
 
@@ -800,9 +882,11 @@ async function createServer() {
             `Design and code a complete multi-scene tutor explainer video lesson.`,
             ``,
             `Topic: ${topic}`,
-            `Subject Focus: ${subject === "auto" ? "Auto-detect the best discipline (STEM, Language Learning, Coding, History/Geography, or Economics)" : subject}`,
+            `Engine Mode: ${engineModeDirective}`,
+            `Subject Focus: ${subject === "auto" ? "Auto-detect the best discipline (STEM, Language Learning, Coding, History/Geography, Economics, or Promo)" : subject}`,
             `Teaching Template: ${teachingTemplateDirective}`,
             `Narration Language: ${narrationLanguage} (write every scene's spoken narration naturally in ${narrationLanguage} so Edge-TTS pronounces it natively)`,
+            `Text Direction: ${rtlDirective}`,
             `Target Structure: ${sceneCountTarget}`,
             `Aspect Ratio: ${aspectRatio}`,
             `3D Requirement: ${threeDDirective}`,
@@ -840,11 +924,17 @@ async function createServer() {
                         enum: ["hook", "intuition", "derivation", "visual_3d", "recap"],
                         description: "Pedagogical role of this scene.",
                       },
+                      engine: {
+                        type: "string",
+                        enum: ["manim", "motion_html"],
+                        description:
+                          "Render engine for this scene: 'manim' for Python/Manim CE, or 'motion_html' for self-contained HTML5/CSS3/JS motion graphics.",
+                      },
                       scene_type: {
                         type: "string",
                         enum: ["2d", "3d"],
                         description:
-                          "2d uses GeneratedScene(Scene); 3d uses GeneratedScene(ThreeDScene).",
+                          "2d uses GeneratedScene(Scene) or motion_html; 3d uses GeneratedScene(ThreeDScene).",
                       },
                       visual_engine: {
                         type: "string",
@@ -858,12 +948,12 @@ async function createServer() {
                           "code_walkthrough",
                           "timeline_map",
                         ],
-                        description: "Best visual engine for this scene.",
+                        description: "Best visual style/engine tag for this scene.",
                       },
                       visual_plan: {
                         type: "string",
                         description:
-                          "One-sentence summary of what the tutor draws/animates on the board.",
+                          "One-sentence summary of what animates on screen.",
                       },
                       narration: {
                         type: "string",
@@ -873,17 +963,18 @@ async function createServer() {
                       manim_code: {
                         type: "string",
                         description:
-                          "Complete standalone Manim CE Python code defining GeneratedScene.",
+                          "Complete Manim CE Python code defining GeneratedScene (when engine == 'manim') OR complete self-contained <!DOCTYPE html> document (when engine == 'motion_html').",
                       },
                       svg_diagram: {
                         type: "string",
                         description:
-                          "Optional clean inline SVG (<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 800 500'>...</svg>) when visual_engine is 'bio_diagram' or 'timeline_map', else empty string.",
+                          "Optional clean inline SVG when engine is 'manim' and visual_engine is 'bio_diagram' or 'timeline_map', else empty string.",
                       },
                     },
                     required: [
                       "title",
                       "role",
+                      "engine",
                       "scene_type",
                       "visual_engine",
                       "visual_plan",
@@ -905,6 +996,7 @@ async function createServer() {
         scenes?: Array<{
           title?: unknown;
           role?: unknown;
+          engine?: unknown;
           scene_type?: unknown;
           visual_engine?: unknown;
           visual_plan?: unknown;
@@ -943,17 +1035,32 @@ async function createServer() {
         )
         .map((s, idx) => {
           const code = String(s.manim_code).trim();
-          const detected3D = code.includes("ThreeDScene") || s.scene_type === "3d";
+          const detectedHtml = /<!doctype\s+html|<html[\s>]/i.test(code);
+          const resolvedEngine: "manim" | "motion_html" =
+            engineMode === "motion_only"
+              ? "motion_html"
+              : engineMode === "manim_only"
+                ? "manim"
+                : detectedHtml
+                  ? "motion_html"
+                  : s.engine === "motion_html" && !/\bfrom\s+manim\s+import\b/.test(code)
+                    ? "motion_html"
+                    : "manim";
+
+          const detected3D =
+            resolvedEngine === "manim" && (code.includes("ThreeDScene") || s.scene_type === "3d");
           const roleStr =
             typeof s.role === "string" && validRoles.has(s.role) ? s.role : "derivation";
-          const rawEngine =
+          const rawVisualEngine =
             typeof s.visual_engine === "string" && validEngines.has(s.visual_engine)
               ? s.visual_engine
               : detected3D
                 ? "manim_3d"
                 : "manim_2d";
           const svgRaw =
-            typeof s.svg_diagram === "string" && s.svg_diagram.trim().startsWith("<svg")
+            resolvedEngine === "manim" &&
+            typeof s.svg_diagram === "string" &&
+            s.svg_diagram.trim().startsWith("<svg")
               ? s.svg_diagram.trim()
               : undefined;
 
@@ -961,12 +1068,13 @@ async function createServer() {
             title:
               typeof s.title === "string" && s.title.trim() ? s.title.trim() : `Scene ${idx + 1}`,
             role: roleStr,
+            engine: resolvedEngine,
             scene_type: detected3D ? "3d" : "2d",
-            visual_engine: rawEngine,
+            visual_engine: rawVisualEngine,
             visual_plan:
               typeof s.visual_plan === "string" && s.visual_plan.trim()
                 ? s.visual_plan.trim()
-                : "Visual board explanation synced with narration.",
+                : "Visual explanation synced with narration.",
             narration: String(s.narration).trim(),
             manim_code: code,
             svg_diagram: svgRaw,
@@ -1173,7 +1281,7 @@ async function createServer() {
     }
   });
 
-  // Auto-Fix broken Manim code using backend error message (supports 2D & 3D scenes)
+  // Auto-Fix broken scene code (repairs Manim Python for "manim" scenes, HTML/CSS/JS for "motion_html" scenes)
   app.post("/api/fix-code", async (req: Request, res: Response) => {
     try {
       const manimCode = typeof req.body?.manim_code === "string" ? req.body.manim_code : "";
@@ -1181,25 +1289,45 @@ async function createServer() {
         typeof req.body?.error_message === "string" ? req.body.error_message : "";
       const narration = typeof req.body?.narration === "string" ? req.body.narration : "";
       const sceneType = req.body?.scene_type === "3d" ? "3d" : "2d";
+      const engine: "manim" | "motion_html" =
+        req.body?.engine === "motion_html" ? "motion_html" : "manim";
+      const aspectRatio =
+        req.body?.aspect_ratio === "9:16"
+          ? "9:16"
+          : req.body?.aspect_ratio === "1:1"
+            ? "1:1"
+            : "16:9";
+      const isRtl = Boolean(req.body?.is_rtl);
 
       if (!manimCode.trim() || !errorMessage.trim()) {
         res.status(400).json({
-          error: "Both broken Manim code and the render error message are required to auto-fix.",
+          error: "Both broken scene code and the render error message are required to auto-fix.",
         });
         return;
       }
 
       const ai = getGeminiClient();
 
-      const promptParts = [
-        `Repair the following Manim Community Edition (${sceneType === "3d" ? "3D ThreeDScene" : "2D Scene"}) Python code so it renders without errors.`,
-        "",
-        "--- RENDER ERROR MESSAGE ---",
-        errorMessage.slice(0, 6000),
-        "",
-        "--- BROKEN MANIM CODE ---",
-        manimCode.slice(0, 16000),
-      ];
+      const promptParts =
+        engine === "motion_html"
+          ? [
+              `Repair the following HTML5/CSS3/JS Motion Graphics scene (Aspect Ratio: ${aspectRatio}${isRtl ? ", RTL Arabic/Urdu dir=\"rtl\"" : ""}) so it renders cleanly in headless Chromium / Playwright without errors.`,
+              "",
+              "--- RENDER ERROR MESSAGE ---",
+              errorMessage.slice(0, 6000),
+              "",
+              "--- BROKEN HTML/CSS/JS CODE ---",
+              manimCode.slice(0, 24000),
+            ]
+          : [
+              `Repair the following Manim Community Edition (${sceneType === "3d" ? "3D ThreeDScene" : "2D Scene"}) Python code so it renders without errors.`,
+              "",
+              "--- RENDER ERROR MESSAGE ---",
+              errorMessage.slice(0, 6000),
+              "",
+              "--- BROKEN MANIM CODE ---",
+              manimCode.slice(0, 16000),
+            ];
 
       if (narration.trim()) {
         promptParts.push("", "--- ACCOMPANYING NARRATION (FOR CONTEXT) ---", narration.slice(0, 3000));
@@ -1208,7 +1336,8 @@ async function createServer() {
       const interaction = await runWithRetry(() =>
         ai.interactions.create({
           model: MODEL_ID,
-          system_instruction: FIX_SYSTEM_INSTRUCTION,
+          system_instruction:
+            engine === "motion_html" ? FIX_HTML_SYSTEM_INSTRUCTION : FIX_SYSTEM_INSTRUCTION,
           input: promptParts.join("\n"),
           store: false,
           response_format: {
@@ -1220,7 +1349,9 @@ async function createServer() {
                 manim_code: {
                   type: "string",
                   description:
-                    "Complete repaired Manim Community Edition Python script defining GeneratedScene.",
+                    engine === "motion_html"
+                      ? "Complete repaired self-contained <!DOCTYPE html> document."
+                      : "Complete repaired Manim Community Edition Python script defining GeneratedScene.",
                 },
                 fix_summary: {
                   type: "string",
@@ -1240,7 +1371,7 @@ async function createServer() {
 
       if (typeof parsed.manim_code !== "string" || !parsed.manim_code.trim()) {
         res.status(502).json({
-          error: "Gemini did not return valid repaired Python code. Please try again.",
+          error: `Gemini did not return valid repaired ${engine === "motion_html" ? "HTML/CSS/JS" : "Python"} code. Please try again.`,
         });
         return;
       }
@@ -1250,7 +1381,9 @@ async function createServer() {
         fix_summary:
           typeof parsed.fix_summary === "string" && parsed.fix_summary.trim()
             ? parsed.fix_summary.trim()
-            : "Repaired Manim scene syntax and animations based on the backend traceback.",
+            : engine === "motion_html"
+              ? "Repaired Motion HTML markup, CSS layout, and JS animation logic."
+              : "Repaired Manim scene syntax and animations based on the backend traceback.",
       });
     } catch (err) {
       const { status, message } = formatGeminiError(err);
@@ -1265,6 +1398,9 @@ async function createServer() {
       const title = typeof req.body?.title === "string" ? req.body.title.trim() : "";
       const narration = typeof req.body?.narration === "string" ? req.body.narration.trim() : "";
       const manimCode = typeof req.body?.manim_code === "string" ? req.body.manim_code.trim() : "";
+      const engine: "manim" | "motion_html" =
+        req.body?.engine === "motion_html" ? "motion_html" : "manim";
+      const isRtl = Boolean(req.body?.is_rtl);
       const sceneType = req.body?.scene_type === "3d" ? "3d" : "2d";
       const visualEngine =
         typeof req.body?.visual_engine === "string" ? req.body.visual_engine.trim() : "manim_2d";
@@ -1291,20 +1427,22 @@ async function createServer() {
           model: MODEL_ID,
           system_instruction: EXPAND_SCENE_SYSTEM_INSTRUCTION,
           input: [
-            `Expand and deepen this educational Manim scene so a teacher explains it with more step-by-step clarity and an extra concrete worked example or visual breakdown.`,
+            `Expand and deepen this educational ${engine === "motion_html" ? "Motion HTML/CSS/JS" : "Manim Python"} scene so a teacher explains it with more step-by-step clarity and an extra concrete worked example or visual breakdown.`,
             ``,
+            `Target Render Engine: ${engine}${engine === "motion_html" ? " (output complete self-contained <!DOCTYPE html> with zero external links)" : " (output runnable Manim CE Python)"}`,
             `Lesson Topic: ${topic || title || "Educational Explainer"}`,
             `Scene Title: ${title || "Explainer Scene"}`,
-            `Scene Type: ${sceneType === "3d" ? "3D (class GeneratedScene(ThreeDScene))" : "2D (class GeneratedScene(Scene))"}`,
+            `Scene Type: ${engine === "motion_html" ? "Motion HTML5 Graphic" : sceneType === "3d" ? "3D (class GeneratedScene(ThreeDScene))" : "2D (class GeneratedScene(Scene))"}`,
             `Visual Engine: ${visualEngine}`,
             `Aspect Ratio: ${aspectRatio}`,
+            `Text Direction: ${isRtl || /arabic|urdu/i.test(narrationLanguage) ? "RTL (dir=\"rtl\" for Arabic/Urdu)" : "LTR"}`,
             `Narration Language: ${narrationLanguage} (write the expanded narration naturally in ${narrationLanguage})`,
             ``,
             `--- CURRENT NARRATION ---`,
             narration.slice(0, 4000) || "(none)",
             ``,
-            `--- CURRENT MANIM CODE ---`,
-            manimCode.slice(0, 14000) || "(none)",
+            `--- CURRENT SCENE CODE ---`,
+            manimCode.slice(0, 20000) || "(none)",
             ``,
             `Return strictly valid JSON with "narration", "manim_code", "visual_plan", and "expansion_summary".`,
           ].join("\n"),
@@ -1975,7 +2113,7 @@ async function createServer() {
     }
   });
 
-  // #1 Prompt-Based Scene Editor: Edit active scene narration & Manim code from a natural-language prompt
+  // #1 Prompt-Based Scene Editor: Edit active scene narration & code (Manim Python OR Motion HTML)
   app.post("/api/edit-scene", async (req: Request, res: Response) => {
     try {
       const instruction =
@@ -1983,6 +2121,9 @@ async function createServer() {
       const narration = typeof req.body?.narration === "string" ? req.body.narration.trim() : "";
       const manimCode = typeof req.body?.manim_code === "string" ? req.body.manim_code.trim() : "";
       const title = typeof req.body?.title === "string" ? req.body.title.trim() : "Explainer Scene";
+      const engine: "manim" | "motion_html" =
+        req.body?.engine === "motion_html" ? "motion_html" : "manim";
+      const isRtl = Boolean(req.body?.is_rtl);
       const sceneType = req.body?.scene_type === "3d" ? "3d" : "2d";
       const aspectRatio =
         req.body?.aspect_ratio === "9:16"
@@ -2005,7 +2146,8 @@ async function createServer() {
       }
 
       const isPaperPenScene =
-        manimCode.includes("def setup_paper(") || manimCode.includes("MovingCameraScene");
+        engine === "manim" &&
+        (manimCode.includes("def setup_paper(") || manimCode.includes("MovingCameraScene"));
 
       const ai = getGeminiClient();
       const interaction = await runWithRetry(() =>
@@ -2013,18 +2155,20 @@ async function createServer() {
           model: MODEL_ID,
           system_instruction: EDIT_SCENE_SYSTEM_INSTRUCTION,
           input: [
-            `Apply the user's editing prompt to this Manim scene.`,
+            `Apply the user's editing prompt to this ${engine === "motion_html" ? "Motion HTML/CSS/JS" : "Manim Python"} scene.`,
             ``,
             `User Edit Request: ${instruction.slice(0, 1500)}`,
+            `Target Render Engine: ${engine}${engine === "motion_html" ? " (output complete self-contained <!DOCTYPE html> with zero external links)" : " (output runnable Manim CE Python)"}`,
             `Scene Title: ${title.slice(0, 120)}`,
-            `Scene Type: ${isPaperPenScene ? "MovingCameraScene (Paper & Writing Pen)" : sceneType === "3d" ? "ThreeDScene (3D)" : "Scene (2D)"}`,
+            `Scene Type: ${engine === "motion_html" ? "Motion HTML5 Graphic" : isPaperPenScene ? "MovingCameraScene (Paper & Writing Pen)" : sceneType === "3d" ? "ThreeDScene (3D)" : "Scene (2D)"}`,
             `Aspect Ratio: ${aspectRatio}`,
+            `Text Direction: ${isRtl || /arabic|urdu/i.test(narrationLanguage) ? "RTL (dir=\"rtl\" for Arabic/Urdu)" : "LTR"}`,
             `Narration Language: ${narrationLanguage}`,
             ``,
             `--- CURRENT NARRATION ---`,
             narration.slice(0, 6000) || "(none)",
             ``,
-            `--- CURRENT MANIM CODE ---`,
+            `--- CURRENT SCENE CODE ---`,
             manimCode.slice(0, 24000) || "(none)",
             ``,
             `Return strictly valid JSON with "narration", "manim_code", "visual_plan", and "edit_summary".`,
@@ -2042,7 +2186,10 @@ async function createServer() {
                 },
                 manim_code: {
                   type: "string",
-                  description: "Complete updated runnable Manim CE Python code.",
+                  description:
+                    engine === "motion_html"
+                      ? "Complete updated self-contained <!DOCTYPE html> document."
+                      : "Complete updated runnable Manim CE Python code.",
                 },
                 visual_plan: {
                   type: "string",

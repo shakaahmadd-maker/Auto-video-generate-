@@ -12,6 +12,7 @@ import {
   Sparkles,
 } from "lucide-react";
 import {
+  ENGINE_MODE_OPTIONS,
   EXAMPLE_TOPICS,
   GEMINI_VOICE_OPTIONS,
   SUBJECT_OPTIONS,
@@ -21,6 +22,7 @@ import {
   VOICE_RATE_OPTIONS,
   type AspectRatio,
   type ConnectionStatus,
+  type EngineMode,
   type GeminiVoiceId,
   type RenderQuality,
   type ScienceSubject,
@@ -36,6 +38,8 @@ import {
 interface LeftPanelProps {
   mode: StudioMode;
   onModeChange: (value: StudioMode) => void;
+  engineMode: EngineMode;
+  onEngineModeChange: (value: EngineMode) => void;
   topic: string;
   onTopicChange: (value: string) => void;
   topicInputRef: RefObject<HTMLTextAreaElement | null>;
@@ -84,6 +88,8 @@ interface LeftPanelProps {
 export function LeftPanel({
   mode,
   onModeChange,
+  engineMode,
+  onEngineModeChange,
   topic,
   onTopicChange,
   topicInputRef,
@@ -188,6 +194,63 @@ export function LeftPanel({
             >
               Single Scene
             </button>
+          </div>
+        </section>
+
+        {/* Hybrid Engine Mode Selector */}
+        <section className="space-y-2">
+          <div className="flex items-baseline justify-between gap-2">
+            <span className="text-sm font-semibold text-slate-100 tracking-wide">
+              Engine Mode
+            </span>
+            <span className="text-xs text-cyan-400 font-medium">
+              {engineMode === "auto"
+                ? "Manim + Motion HTML"
+                : engineMode === "manim_only"
+                  ? "Python / Manim"
+                  : "HTML / CSS / JS"}
+            </span>
+          </div>
+          <div
+            role="radiogroup"
+            aria-label="Render engine mode"
+            className="space-y-1.5"
+          >
+            {ENGINE_MODE_OPTIONS.map((opt) => {
+              const selected = engineMode === opt.id;
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  role="radio"
+                  aria-checked={selected}
+                  onClick={() => onEngineModeChange(opt.id)}
+                  className={`w-full text-left px-3 py-2 rounded-lg border transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#FF6B00] ${
+                    selected
+                      ? opt.id === "motion_only"
+                        ? "bg-cyan-950/35 border-cyan-500/70 text-white"
+                        : "bg-slate-800/90 border-[#FF6B00]/75 text-white"
+                      : "bg-[#090D14] border-slate-800/90 text-slate-300 hover:border-slate-700 hover:text-white"
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-semibold">{opt.label}</span>
+                    <span
+                      className={`w-2 h-2 rounded-full shrink-0 ${
+                        selected
+                          ? opt.id === "motion_only"
+                            ? "bg-cyan-400"
+                            : "bg-[#FF6B00]"
+                          : "bg-slate-700"
+                      }`}
+                    />
+                  </div>
+                  <p className="text-[11px] text-slate-400 mt-0.5 leading-snug">
+                    {opt.description}
+                  </p>
+                </button>
+              );
+            })}
           </div>
         </section>
 

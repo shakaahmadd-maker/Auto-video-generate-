@@ -16,6 +16,37 @@ export type AspectRatio = "16:9" | "9:16" | "1:1";
 
 export type SceneType = "2d" | "3d";
 
+export type RenderEngine = "manim" | "motion_html";
+
+export type EngineMode = "auto" | "manim_only" | "motion_only";
+
+export const ENGINE_MODE_OPTIONS: Array<{
+  id: EngineMode;
+  label: string;
+  shortLabel: string;
+  description: string;
+}> = [
+  {
+    id: "auto",
+    label: "Auto (Hybrid — Recommended)",
+    shortLabel: "Auto Hybrid",
+    description:
+      "Manim for equations, graphs & derivations; Motion HTML for intros, flashcards, timelines & recaps.",
+  },
+  {
+    id: "manim_only",
+    label: "Manim Only",
+    shortLabel: "Manim Only",
+    description: "Forces all scenes to use Python / Manim Community Edition.",
+  },
+  {
+    id: "motion_only",
+    label: "Motion Graphics Only (HTML/CSS)",
+    shortLabel: "Motion HTML",
+    description: "Forces all scenes to HTML/CSS/JS animations (faster for non-STEM & promos).",
+  },
+];
+
 export type VisualEngine =
   | "manim_2d"
   | "manim_3d"
@@ -202,6 +233,8 @@ export interface BatchQueueItem {
   id: string;
   projectId?: string;
   mode?: StudioMode;
+  engineMode?: EngineMode;
+  singleEngine?: RenderEngine;
   topic: string;
   subject: ScienceSubject;
   teachingTemplate?: TeachingTemplate;
@@ -521,6 +554,7 @@ export interface LessonScene {
   id: string;
   title: string;
   role: SceneRole;
+  engine?: RenderEngine;
   sceneType: SceneType;
   visualEngine: VisualEngine;
   visualPlan: string;
@@ -540,6 +574,7 @@ export type SceneRenderStage =
 export interface SceneRenderProgress {
   sceneId: string;
   title: string;
+  engine?: RenderEngine;
   sceneType: SceneType;
   visualEngine: VisualEngine;
   stage: SceneRenderStage;
@@ -553,6 +588,8 @@ export interface SceneRenderProgress {
 export interface HistoryItem {
   id: string;
   mode: StudioMode;
+  engineMode?: EngineMode;
+  singleEngine?: RenderEngine;
   topic: string;
   lessonTitle: string;
   subject: ScienceSubject;

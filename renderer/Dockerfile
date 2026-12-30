@@ -1,6 +1,6 @@
-# ManimStudio Universal Learning Engine — 100% Free Self-Hosted Renderer for Dokploy VPS
-# Includes: Python 3.11 + FFmpeg + Manim CE (2D/3D) + Edge-TTS (100+ languages)
-#           + Noto Global/RTL/CJK Fonts (Arabic, Urdu, Hindi, Chinese, Japanese, IPA)
+# ManimStudio Hybrid Video Engine — 100% Free Self-Hosted Renderer for Dokploy VPS
+# Includes: Python 3.11 + FFmpeg + Manim CE (2D/3D) + Playwright Headless Chromium (Motion HTML/CSS/JS)
+#           + Edge-TTS (100+ languages) + Noto Global/RTL/CJK & Kalam Fonts
 #           + Science & Coding Packs (manim-physics, RDKit, SciPy, Pygments, Pillow)
 
 FROM python:3.11-slim
@@ -9,7 +9,8 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     DEBIAN_FRONTEND=noninteractive \
     MAX_CONCURRENT_RENDERS=2 \
-    CLIP_TTL_SECONDS=7200
+    CLIP_TTL_SECONDS=7200 \
+    PLAYWRIGHT_BROWSERS_PATH=/ms-playwright
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ffmpeg \
@@ -37,7 +38,8 @@ WORKDIR /app
 
 COPY requirements.txt .
 RUN pip install --no-cache-dir --upgrade pip \
-    && pip install --no-cache-dir -r requirements.txt
+    && pip install --no-cache-dir -r requirements.txt \
+    && playwright install --with-deps chromium
 
 COPY main.py .
 

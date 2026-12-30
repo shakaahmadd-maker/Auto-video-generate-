@@ -9,3 +9,5 @@ manim-physics>=0.4.0
 rdkit>=2024.3.5
 pygments>=2.18.0
 pillow>=10.4.0
+playwright>=1.48.0
+

@@ -33,7 +33,7 @@ const FILE_META: Record<
 > = {
   dockerfile: {
     filename: "Dockerfile",
-    subtitle: "Python 3.11 + FFmpeg + Manim CE + manim-physics + RDKit + SciPy (no heavy TeXLive)",
+    subtitle: "Python 3.11 + FFmpeg + Manim CE + Playwright Chromium (Motion HTML) + Noto RTL/CJK Fonts",
     content: DOKPLOY_DOCKERFILE,
   },
   compose: {
@@ -43,12 +43,12 @@ const FILE_META: Record<
   },
   main: {
     filename: "main.py",
-    subtitle: "FastAPI v2.0 — /health, /render, /render-scene, /stitch + SVG & auto clip cleanup",
+    subtitle: "FastAPI v4.0 Hybrid Engine — Manim + Playwright Motion HTML + Edge-TTS + FFmpeg Stitch & Editor",
     content: FASTAPI_MAIN_PY,
   },
   requirements: {
     filename: "requirements.txt",
-    subtitle: "100% free open-source Phase 2 Python dependencies",
+    subtitle: "100% free open-source Hybrid Engine Python dependencies (Manim + Playwright + Edge-TTS)",
     content: FASTAPI_REQUIREMENTS_TXT,
   },
 };
@@ -58,8 +58,8 @@ export function BackendSetupTab({ backendUrl, onTestConnection }: BackendSetupTa
   const [activeFile, setActiveFile] = useState<FileTab>("dockerfile");
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
-  const localCommands = `pip install -r requirements.txt\nuvicorn main:app --host 0.0.0.0 --port 8000 --reload`;
-  const gitCommands = `git init && git add Dockerfile docker-compose.yml main.py requirements.txt\ngit commit -m "Deploy ManimStudio Phase 2 renderer"`;
+  const localCommands = `pip install -r requirements.txt\nplaywright install chromium\nuvicorn main:app --host 0.0.0.0 --port 8000 --reload`;
+  const gitCommands = `git init && git add Dockerfile docker-compose.yml main.py requirements.txt\ngit commit -m "Deploy ManimStudio v4.0 Hybrid renderer"`;
 
   const copyText = async (key: string, text: string) => {
     try {
@@ -87,14 +87,14 @@ export function BackendSetupTab({ backendUrl, onTestConnection }: BackendSetupTa
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div className="space-y-1.5 max-w-2xl">
             <h2 className="text-lg font-semibold text-white tracking-tight">
-              Self-Hosted Phase 2 Render Server (Dokploy VPS &amp; Local)
+              Self-Hosted Hybrid Render Server v4.0 (Dokploy VPS &amp; Local)
             </h2>
             <p className="text-sm text-slate-400 leading-relaxed">
-              Deploy this 100% free open-source engine on your Dokploy VPS to render 2D/3D Manim
-              scenes, <span className="font-mono text-slate-300">manim-physics</span> simulations,{" "}
-              <span className="font-mono text-slate-300">RDKit</span> chemistry visuals,{" "}
-              <span className="font-mono text-slate-300">SVGMobject</span> biology diagrams,
-              Edge-TTS voiceovers, and burnt-in subtitles automatically.
+              Deploy this 100% free open-source Hybrid Engine on your Dokploy VPS to render 2D/3D{" "}
+              <span className="font-mono text-slate-300">Manim CE</span> math &amp; science scenes,{" "}
+              <span className="font-mono text-cyan-300">Playwright Chromium</span> Motion HTML/CSS/JS
+              flashcards &amp; timelines, Edge-TTS voiceovers, burnt-in subtitles, and seamless FFmpeg
+              stitching automatically.
             </p>
           </div>
 

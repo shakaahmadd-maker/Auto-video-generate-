@@ -254,8 +254,12 @@ export function RenderPreviewTab({
                       }`}
                     >
                       {idx + 1}. {item.title}{" "}
-                      <span className="text-slate-500 font-mono">
-                        ({item.sceneType.toUpperCase()})
+                      <span
+                        className={`font-mono ${
+                          item.engine === "motion_html" ? "text-cyan-400" : "text-slate-500"
+                        }`}
+                      >
+                        ({item.engine === "motion_html" ? "HTML" : item.sceneType.toUpperCase()})
                       </span>
                     </span>
                   </div>
@@ -266,7 +270,9 @@ export function RenderPreviewTab({
                       <span className="text-[#FF6B00]">
                         {item.healAttempt > 0
                           ? `Re-rendering after repair (${item.healAttempt}/${item.maxHealAttempts})`
-                          : "Audio + Manim rendering..."}
+                          : item.engine === "motion_html"
+                            ? "Audio + Motion HTML rendering..."
+                            : "Audio + Manim rendering..."}
                       </span>
                     )}
                     {item.stage === "healing" && (

@@ -25,7 +25,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel
 
-app = FastAPI(title="ManimStudio Universal Free Render Engine", version="3.5.0")
+app = FastAPI(title="ManimStudio Hybrid Free Render Engine", version="4.0.0")
 
 cors_raw = os.getenv("CORS_ORIGINS", "*").strip()
 allow_origins = ["*"] if cors_raw == "*" else [o.strip() for o in cors_raw.split(",") if o.strip()]
@@ -60,7 +60,9 @@ JOBS: dict[str, dict] = {}
 
 class RenderRequest(BaseModel):
     narration: str
-    manim_code: str
+    manim_code: str = ""
+    engine: Literal["manim", "motion_html"] = "manim"
+    html_code: Optional[str] = None
     voice: str = "en-US-AndrewNeural"
     voice_rate: str = "+0%"
     voice_pitch: str = "+0Hz"
@@ -389,8 +391,137 @@ def _preflight_validate_manim_code(code: str, scene_name: str) -> None:
         )
 
 
+OFFLINE_HTML_CSP = (
+    "<meta http-equiv=\"Content-Security-Policy\" "
+    "content=\"default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; "
+    "img-src data:; font-src data:;\">"
+)
+
+
+def _preflight_validate_html_code(html_code: str) -> str:
+    """Validate Motion HTML payload size and basic markup before launching headless Chromium."""
+    cleaned = (html_code or "").strip()
+    if not cleaned:
+        raise HTTPException(status_code=422, detail="Motion HTML scene code is empty.")
+    if len(cleaned.encode("utf-8")) > 250_000:
+        raise HTTPException(status_code=413, detail="Motion HTML document exceeds 250 KB limit.")
+    if not re.search(r"<!doctype\s+html|<html|<body|<div|<style", cleaned, re.IGNORECASE):
+        raise HTTPException(
+            status_code=422,
+            detail=(
+                "Motion HTML pre-flight check failed: expected an HTML5 document (<!DOCTYPE html>...) "
+                "but received non-HTML code. Switch this scene to Manim or convert it to Motion HTML."
+            ),
+        )
+    return cleaned
+
+
+def _inject_offline_csp(html_code: str) -> str:
+    if re.search(r"<head[^>]*>", html_code, re.IGNORECASE):
+        return re.sub(r"(<head[^>]*>)", rf"\1\n{OFFLINE_HTML_CSP}", html_code, count=1, flags=re.IGNORECASE)
+    if re.search(r"<html[^>]*>", html_code, re.IGNORECASE):
+        return re.sub(
+            r"(<html[^>]*>)",
+            rf"\1\n<head>{OFFLINE_HTML_CSP}</head>",
+            html_code,
+            count=1,
+            flags=re.IGNORECASE,
+        )
+    return f"<!DOCTYPE html><html><head><meta charset=\"UTF-8\">{OFFLINE_HTML_CSP}</head><body>{html_code}</body></html>"
+
+
+def _preflight_validate_request(req: RenderRequest) -> None:
+    if req.engine == "motion_html":
+        _preflight_validate_html_code(req.html_code or req.manim_code)
+    else:
+        _preflight_validate_manim_code(req.manim_code, req.scene_name)
+
+
+async def _render_motion_html_with_playwright(
+    html_code: str,
+    width: int,
+    height: int,
+    duration_sec: float,
+    work_dir: Path,
+) -> Path:
+    """Renders a self-contained Motion HTML5/CSS3/JS scene via offline Playwright Chromium."""
+    try:
+        from playwright.async_api import async_playwright
+    except ImportError as exc:
+        raise HTTPException(
+            status_code=501,
+            detail=(
+                "Playwright is not installed on this renderer server yet. "
+                "Redeploy your Dokploy renderer using the updated v4.0.0 Hybrid Dockerfile & requirements.txt."
+            ),
+        ) from exc
+
+    safe_html = _inject_offline_csp(_preflight_validate_html_code(html_code))
+    record_dir = work_dir / "pw_video"
+    record_dir.mkdir(parents=True, exist_ok=True)
+    clamped_duration = max(1.5, min(120.0, float(duration_sec)))
+    page_errors: List[str] = []
+
+    async with async_playwright() as pw:
+        browser = await pw.chromium.launch(
+            headless=True,
+            args=["--no-sandbox", "--disable-dev-shm-usage", "--disable-gpu"],
+        )
+        context = await browser.new_context(
+            viewport={"width": width, "height": height},
+            device_scale_factor=1,
+            offline=True,
+            java_script_enabled=True,
+            bypass_csp=False,
+            record_video_dir=str(record_dir),
+            record_video_size={"width": width, "height": height},
+        )
+        page = await context.new_page()
+
+        async def _block_external(route):
+            url = (route.request.url or "").lower()
+            if url.startswith("about:") or url.startswith("data:"):
+                await route.continue_()
+            else:
+                await route.abort("blockedbyclient")
+
+        await page.route("**/*", _block_external)
+        page.on("pageerror", lambda err: page_errors.append(str(err)))
+
+        try:
+            await page.set_content(safe_html, wait_until="load", timeout=15_000)
+            await page.wait_for_timeout(int(round(clamped_duration * 1000)))
+        finally:
+            video_obj = page.video
+            await page.close()
+            await context.close()
+            await browser.close()
+
+    if page_errors and not list(record_dir.glob("*.webm")):
+        raise HTTPException(
+            status_code=500,
+            detail=f"Motion HTML runtime error in headless Chromium:\n{'; '.join(page_errors[:5])}",
+        )
+
+    recorded_files = sorted(record_dir.glob("*.webm"))
+    if not recorded_files:
+        raise HTTPException(
+            status_code=500,
+            detail="Playwright finished without producing a recorded Motion HTML video clip.",
+        )
+    if page_errors:
+        # Surface uncaught JS errors only if video is corrupt/tiny (<5KB)
+        if recorded_files[0].stat().st_size < 5000:
+            raise HTTPException(
+                status_code=500,
+                detail=f"Motion HTML script error prevented rendering:\n{'; '.join(page_errors[:5])}",
+            )
+
+    return recorded_files[0]
+
+
 async def _render_single_clip(req: RenderRequest, output_mp4: Path) -> float:
-    _preflight_validate_manim_code(req.manim_code, req.scene_name)
+    _preflight_validate_request(req)
     _cleanup_old_clips()
     async with RENDER_SEMAPHORE:
         with tempfile.TemporaryDirectory(prefix="manimstudio_") as tmp:
@@ -430,46 +561,61 @@ async def _render_single_clip(req: RenderRequest, output_mp4: Path) -> float:
                     pitch=req.voice_pitch,
                 )
 
-            scene_py.write_text(req.manim_code, encoding="utf-8")
-
             width, height, fps = _resolution_for(req.quality, req.aspect_ratio)
-            manim_cmd = [
-                "manim",
-                "render",
-                str(scene_py),
-                req.scene_name,
-                "--media_dir",
-                str(media_dir),
-                "-r",
-                f"{width},{height}",
-                "--fps",
-                str(fps),
-                "--disable_caching",
-                "-o",
-                "rendered_scene.mp4",
-            ]
+            target_dur = audio_duration + 0.35
 
-            proc = await asyncio.to_thread(_run_cmd, manim_cmd, str(work_dir), 360)
-            if proc.returncode != 0:
-                err_detail = (proc.stderr or proc.stdout or "Manim exited with an unknown error.").strip()
-                raise HTTPException(status_code=500, detail=err_detail[-4000:])
-
-            matches = glob.glob(str(media_dir / "**" / "rendered_scene.mp4"), recursive=True)
-            if not matches:
-                raise HTTPException(
-                    status_code=500,
-                    detail=f"Manim completed but no output MP4 was found for scene '{req.scene_name}'.",
+            if req.engine == "motion_html":
+                raw_video = await _render_motion_html_with_playwright(
+                    req.html_code or req.manim_code,
+                    width,
+                    height,
+                    target_dur + 0.25,
+                    work_dir,
                 )
-            raw_video = Path(matches[0])
+            else:
+                scene_py.write_text(req.manim_code, encoding="utf-8")
+                manim_cmd = [
+                    "manim",
+                    "render",
+                    str(scene_py),
+                    req.scene_name,
+                    "--media_dir",
+                    str(media_dir),
+                    "-r",
+                    f"{width},{height}",
+                    "--fps",
+                    str(fps),
+                    "--disable_caching",
+                    "-o",
+                    "rendered_scene.mp4",
+                ]
+
+                proc = await asyncio.to_thread(_run_cmd, manim_cmd, str(work_dir), 360)
+                if proc.returncode != 0:
+                    err_detail = (proc.stderr or proc.stdout or "Manim exited with an unknown error.").strip()
+                    raise HTTPException(status_code=500, detail=err_detail[-4000:])
+
+                matches = glob.glob(str(media_dir / "**" / "rendered_scene.mp4"), recursive=True)
+                if not matches:
+                    raise HTTPException(
+                        status_code=500,
+                        detail=f"Manim completed but no output MP4 was found for scene '{req.scene_name}'.",
+                    )
+                raw_video = Path(matches[0])
+
             video_duration = _probe_duration(raw_video)
 
-            target_dur = audio_duration + 0.35
-            vf_filters: List[str] = [f"fps={fps}", "format=yuv420p"]
+            vf_filters: List[str] = [
+                f"scale={width}:{height}:force_original_aspect_ratio=decrease",
+                f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2",
+                f"fps={fps}",
+                "format=yuv420p",
+            ]
 
             if video_duration < target_dur:
                 pad_sec = round(target_dur - video_duration, 3)
                 vf_filters.insert(0, f"tpad=stop_mode=clone:stop_duration={pad_sec}")
-            elif video_duration > target_dur + 0.8:
+            elif req.engine == "manim" and video_duration > target_dur + 0.8:
                 ratio = max(0.65, min(1.35, target_dur / video_duration))
                 vf_filters.insert(0, f"setpts={ratio:.4f}*PTS")
 
@@ -497,6 +643,10 @@ async def _render_single_clip(req: RenderRequest, output_mp4: Path) -> float:
                 "aac",
                 "-b:a",
                 "160k",
+                "-ar",
+                "44100",
+                "-ac",
+                "2",
                 "-t",
                 f"{target_dur:.2f}",
                 "-movflags",
@@ -517,9 +667,9 @@ async def _render_single_clip(req: RenderRequest, output_mp4: Path) -> float:
 @app.get("/")
 def root():
     return {
-        "service": "ManimStudio Universal Free Render Engine",
+        "service": "ManimStudio Hybrid Free Render Engine",
         "status": "ok",
-        "version": "3.5.0",
+        "version": "4.0.0",
         "health": "/health",
     }
 
@@ -528,10 +678,11 @@ def root():
 def health():
     return {
         "status": "ok",
-        "version": "3.5.0",
+        "version": "4.0.0",
         "capabilities": [
             "single_scene",
             "multi_scene",
+            "hybrid_motion_html",
             "async_jobs",
             "auto_voice_fallback",
             "voice_rate_pitch",
@@ -546,6 +697,7 @@ def health():
         ],
         "tools": {
             "manim": shutil.which("manim") is not None,
+            "playwright": _has_pkg("playwright"),
             "ffmpeg": shutil.which("ffmpeg") is not None,
             "ffprobe": shutil.which("ffprobe") is not None,
         },
@@ -761,7 +913,7 @@ async def _edit_video_with_ffmpeg(req: EditVideoRequest, output_mp4: Path) -> fl
 @app.post("/jobs/render-scene")
 async def start_render_scene_job(req: RenderRequest):
     """Non-blocking background render job (immune to 60s-100s Cloudflare/Traefik proxy timeouts)."""
-    _preflight_validate_manim_code(req.manim_code, req.scene_name)
+    _preflight_validate_request(req)
     _cleanup_old_clips()
 
     job_id = uuid.uuid4().hex
