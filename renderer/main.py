@@ -25,7 +25,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel
 
-app = FastAPI(title="ManimStudio Universal Free Render Engine", version="3.4.0")
+app = FastAPI(title="ManimStudio Universal Free Render Engine", version="3.5.0")
 
 cors_raw = os.getenv("CORS_ORIGINS", "*").strip()
 allow_origins = ["*"] if cors_raw == "*" else [o.strip() for o in cors_raw.split(",") if o.strip()]
@@ -75,6 +75,24 @@ class RenderRequest(BaseModel):
 
 class StitchRequest(BaseModel):
     clip_ids: List[str]
+
+
+class EditVideoRequest(BaseModel):
+    video_base64: str
+    trim_start: float = 0.0
+    trim_end: Optional[float] = None
+    speed: float = 1.0
+    volume: float = 1.0
+    brightness: float = 0.0
+    contrast: float = 1.0
+    saturation: float = 1.0
+    title_text: str = ""
+    title_position: Literal["top", "bottom", "center"] = "top"
+    subtitle_text: str = ""
+    burn_captions: bool = False
+    fade_in_sec: float = 0.0
+    fade_out_sec: float = 0.0
+    aspect_crop: Literal["original", "16:9", "9:16", "1:1"] = "original"
 
 
 def _has_pkg(name: str) -> bool:
@@ -501,7 +519,7 @@ def root():
     return {
         "service": "ManimStudio Universal Free Render Engine",
         "status": "ok",
-        "version": "3.4.0",
+        "version": "3.5.0",
         "health": "/health",
     }
 
@@ -510,7 +528,7 @@ def root():
 def health():
     return {
         "status": "ok",
-        "version": "3.4.0",
+        "version": "3.5.0",
         "capabilities": [
             "single_scene",
             "multi_scene",
@@ -519,6 +537,7 @@ def health():
             "voice_rate_pitch",
             "custom_audio_tts",
             "paper_pen_solver",
+            "ai_video_editor",
             "3d_scene",
             "edge_tts_subtitles",
             "phase2_science_packs",
@@ -597,6 +616,146 @@ async def _stitch_clips_to_file(clip_ids: List[str], out_path: Path) -> Path:
                 detail=f"FFmpeg stitch failed:\n{(res.stderr or res.stdout)[-2500:]}",
             )
     return out_path
+
+
+def _has_audio_stream(media_path: Path) -> bool:
+    res = _run_cmd(
+        [
+            "ffprobe",
+            "-v",
+            "error",
+            "-select_streams",
+            "a",
+            "-show_entries",
+            "stream=codec_type",
+            "-of",
+            "csv=p=0",
+            str(media_path),
+        ]
+    )
+    return bool(res.stdout.strip())
+
+
+async def _edit_video_with_ffmpeg(req: EditVideoRequest, output_mp4: Path) -> float:
+    """Safely applies validated AI video edits via FFmpeg (no shell interpolation)."""
+    _cleanup_old_clips()
+    raw_b64 = (req.video_base64 or "").strip()
+    if "," in raw_b64[:80] and raw_b64.startswith("data:"):
+        raw_b64 = raw_b64.split(",", 1)[1]
+    if not raw_b64:
+        raise HTTPException(status_code=400, detail="Video payload is empty.")
+    if len(raw_b64) > 65_000_000:
+        raise HTTPException(status_code=413, detail="Video exceeds the 45 MB edit upload limit.")
+
+    try:
+        video_bytes = base64.b64decode(raw_b64)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"Invalid base64 video payload: {exc}")
+
+    if len(video_bytes) > 48 * 1024 * 1024:
+        raise HTTPException(status_code=413, detail="Decoded video exceeds 48 MB limit.")
+
+    async with RENDER_SEMAPHORE:
+        with tempfile.TemporaryDirectory(prefix="manimstudio_edit_") as tmp:
+            work_dir = Path(tmp)
+            in_path = work_dir / "input_video.mp4"
+            in_path.write_bytes(video_bytes)
+
+            orig_dur = _probe_duration(in_path)
+            has_audio = _has_audio_stream(in_path)
+
+            trim_start = max(0.0, min(max(0.0, orig_dur - 0.4), float(req.trim_start)))
+            trim_end = (
+                min(orig_dur, float(req.trim_end))
+                if req.trim_end is not None and float(req.trim_end) > trim_start + 0.3
+                else orig_dur
+            )
+            seg_dur = max(0.3, trim_end - trim_start)
+
+            speed = max(0.5, min(2.0, float(req.speed)))
+            volume = max(0.0, min(2.5, float(req.volume)))
+            brightness = max(-0.35, min(0.35, float(req.brightness)))
+            contrast = max(0.6, min(1.6, float(req.contrast)))
+            saturation = max(0.0, min(2.0, float(req.saturation)))
+            fade_in = max(0.0, min(5.0, float(req.fade_in_sec)))
+            fade_out = max(0.0, min(5.0, float(req.fade_out_sec)))
+            out_est_dur = seg_dur / speed
+
+            vf_filters: List[str] = []
+            if abs(speed - 1.0) > 0.01:
+                vf_filters.append(f"setpts={1.0 / speed:.5f}*PTS")
+
+            if req.aspect_crop == "9:16":
+                vf_filters.append("crop=min(iw\\,ih*9/16):min(ih\\,iw*16/9),scale=720:1280:force_original_aspect_ratio=decrease,pad=720:1280:(ow-iw)/2:(oh-ih)/2")
+            elif req.aspect_crop == "1:1":
+                vf_filters.append("crop=min(iw\\,ih):min(iw\\,ih),scale=720:720")
+            elif req.aspect_crop == "16:9":
+                vf_filters.append("crop=min(iw\\,ih*16/9):min(ih\\,iw*9/16),scale=1280:720:force_original_aspect_ratio=decrease,pad=1280:720:(ow-iw)/2:(oh-ih)/2")
+
+            if abs(brightness) > 0.005 or abs(contrast - 1.0) > 0.005 or abs(saturation - 1.0) > 0.005:
+                vf_filters.append(f"eq=brightness={brightness:.3f}:contrast={contrast:.3f}:saturation={saturation:.3f}")
+
+            title_clean = (req.title_text or "").strip()[:90]
+            if title_clean:
+                title_file = work_dir / "title.txt"
+                title_file.write_text(title_clean, encoding="utf-8")
+                escaped_title_file = str(title_file).replace("\\", "/").replace(":", "\\:")
+                y_expr = "28" if req.title_position == "top" else ("(h-text_h)/2" if req.title_position == "center" else "h-text_h-36")
+                vf_filters.append(
+                    f"drawtext=textfile='{escaped_title_file}':fontcolor=white:fontsize=32:"
+                    f"box=1:boxcolor=black@0.58:boxborderw=12:x=(w-text_w)/2:y={y_expr}"
+                )
+
+            if req.burn_captions and (req.subtitle_text or "").strip():
+                srt_path = work_dir / "edit_captions.srt"
+                _write_paced_srt_from_text(req.subtitle_text.strip(), out_est_dur, srt_path)
+                if srt_path.exists() and srt_path.stat().st_size > 0:
+                    escaped_srt = str(srt_path).replace("\\", "/").replace(":", "\\:")
+                    style = "FontName=Noto Sans,FontSize=18,PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000,BackColour=&H80000000,BorderStyle=3,Outline=1,Shadow=0,MarginV=24"
+                    vf_filters.append(f"subtitles='{escaped_srt}':force_style='{style}'")
+
+            if fade_in > 0.05:
+                vf_filters.append(f"fade=t=in:st=0:d={min(fade_in, out_est_dur / 2):.2f}")
+            if fade_out > 0.05 and out_est_dur > fade_out + 0.1:
+                st_out = max(0.0, out_est_dur - fade_out)
+                vf_filters.append(f"fade=t=out:st={st_out:.2f}:d={fade_out:.2f}")
+
+            vf_filters.append("format=yuv420p")
+
+            cmd: List[str] = ["ffmpeg", "-y"]
+            if trim_start > 0.01:
+                cmd.extend(["-ss", f"{trim_start:.3f}"])
+            cmd.extend(["-i", str(in_path)])
+            if trim_end < orig_dur - 0.05:
+                cmd.extend(["-t", f"{seg_dur:.3f}"])
+
+            cmd.extend(["-vf", ",".join(vf_filters), "-c:v", "libx264", "-preset", "veryfast", "-crf", "21"])
+
+            if has_audio:
+                af_filters: List[str] = []
+                if abs(speed - 1.0) > 0.01:
+                    af_filters.append(f"atempo={speed:.4f}")
+                if abs(volume - 1.0) > 0.01:
+                    af_filters.append(f"volume={volume:.3f}")
+                if fade_in > 0.05:
+                    af_filters.append(f"afade=t=in:st=0:d={min(fade_in, out_est_dur / 2):.2f}")
+                if fade_out > 0.05 and out_est_dur > fade_out + 0.1:
+                    af_filters.append(f"afade=t=out:st={max(0.0, out_est_dur - fade_out):.2f}:d={fade_out:.2f}")
+                if af_filters:
+                    cmd.extend(["-af", ",".join(af_filters)])
+                cmd.extend(["-c:a", "aac", "-b:a", "160k"])
+            else:
+                cmd.append("-an")
+
+            cmd.extend(["-movflags", "+faststart", str(output_mp4)])
+
+            res = await asyncio.to_thread(_run_cmd, cmd, str(work_dir), 300)
+            if res.returncode != 0:
+                raise HTTPException(
+                    status_code=500,
+                    detail=f"FFmpeg video edit failed:\n{(res.stderr or res.stdout)[-2500:]}",
+                )
+            return _probe_duration(output_mp4)
 
 
 @app.post("/jobs/render-scene")
@@ -720,6 +879,51 @@ async def render_scene(req: RenderRequest):
             "clip_id": clip_id,
             "duration_sec": round(duration_sec, 2),
         }
+    )
+
+
+@app.post("/jobs/edit-video")
+async def start_edit_video_job(req: EditVideoRequest):
+    """Non-blocking background FFmpeg video editor job."""
+    job_id = uuid.uuid4().hex
+    out_clip_id = f"edited_{uuid.uuid4().hex}"
+    out_path = CLIPS_DIR / f"{out_clip_id}.mp4"
+    JOBS[job_id] = {
+        "job_id": job_id,
+        "status": "queued",
+        "clip_id": None,
+        "duration_sec": None,
+        "error": None,
+        "created_at": time.time(),
+    }
+
+    async def _worker():
+        try:
+            JOBS[job_id]["status"] = "running"
+            duration_sec = await _edit_video_with_ffmpeg(req, out_path)
+            JOBS[job_id]["status"] = "done"
+            JOBS[job_id]["clip_id"] = out_clip_id
+            JOBS[job_id]["duration_sec"] = round(duration_sec, 2)
+        except HTTPException as exc:
+            JOBS[job_id]["status"] = "error"
+            JOBS[job_id]["error"] = str(exc.detail)
+        except Exception as exc:
+            JOBS[job_id]["status"] = "error"
+            JOBS[job_id]["error"] = f"{type(exc).__name__}: {str(exc)}"
+
+    asyncio.create_task(_worker())
+    return JSONResponse({"job_id": job_id, "status": "queued"})
+
+
+@app.post("/edit-video")
+async def edit_video_sync(req: EditVideoRequest):
+    """Applies AI video edits via FFmpeg and returns the edited MP4 directly."""
+    out_path = CLIPS_DIR / f"edited_{uuid.uuid4().hex}.mp4"
+    await _edit_video_with_ffmpeg(req, out_path)
+    return FileResponse(
+        path=out_path,
+        media_type="video/mp4",
+        filename="manimstudio-edited.mp4",
     )
 
 

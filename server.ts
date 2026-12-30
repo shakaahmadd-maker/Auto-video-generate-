@@ -577,9 +577,46 @@ RULES FOR "narration":
 3. Spell out math expressions naturally as spoken words. NO markdown (*, #, backticks), NO stage directions ([pause]), NO speaker labels.
 4. Return strictly valid JSON with "title", "visual_plan", "answer_summary", "narration", and "manim_code".`;
 
+const EDIT_SCENE_SYSTEM_INSTRUCTION = `You are a precision Manim Community Edition (Manim CE v0.18+) educational video editor and tutor script coach.
+
+You will receive an existing Manim scene ("narration" + "manim_code") and a natural-language user editing instruction (e.g. "make equations bigger and highlight step 2 in red", "change background to white", "slow down the animations", "add a green checkmark on the final answer", "translate narration to Arabic with Tashkeel").
+
+RULES:
+1. Apply ONLY the edits requested by the user while keeping the rest of the scene intact, valid, and cleanly paced.
+2. Preserve the Scene class signature:
+   - If the original code defines \`GeneratedScene(ThreeDScene)\`, keep \`GeneratedScene(ThreeDScene)\`.
+   - If the original code defines \`GeneratedScene(MovingCameraScene)\` (Paper & Writing Pen scene), keep \`GeneratedScene(MovingCameraScene)\` AND preserve all helper functions (\`setup_paper\`, \`build_writing_pen\`, \`pen_write\`, \`pen_draw\`, \`pen_box_answer\`, \`scroll_paper_if_needed\`, \`paper_text\`).
+   - Otherwise keep \`GeneratedScene(Scene)\`.
+3. NEVER use \`MathTex()\` or \`Tex()\`. Always use \`Text(...)\` (or \`paper_text(...)\` if Paper & Writing Pen) with crisp Unicode symbols (², ³, √, π, Δ, ×, ÷, →, ±, ≈, ✓).
+4. Keep narration plain natural spoken speech (no markdown *, #, backticks, no stage directions [pause], no speaker labels). If writing Arabic, include accurate full Arabic Tashkeel (حركات).
+5. Return strictly valid JSON with "narration", "manim_code", "visual_plan", and "edit_summary" (a crisp 1-sentence confirmation of what changed).`;
+
+const PLAN_VIDEO_EDIT_SYSTEM_INSTRUCTION = `You are an AI FFmpeg Video Editing Director.
+You convert a user's natural-language video editing request (plus the current video duration and current edit settings) into a safe, clean, structured JSON Edit Plan.
+
+RULES:
+1. Update the edit plan fields requested by the user while preserving existing settings that the user did NOT ask to change.
+2. If the user says "reset" or "undo all edits", reset all fields back to neutral defaults (trim_start: 0, trim_end: null, speed: 1, volume: 1, brightness: 0, contrast: 1, saturation: 1, title_text: "", subtitle_text: "", burn_captions: false, fade_in_sec: 0, fade_out_sec: 0, aspect_crop: "original").
+3. Respect safe ranges strictly:
+   - trim_start: >= 0 seconds (default 0)
+   - trim_end: null (for full length) or number > trim_start and <= video_duration_sec
+   - speed: 0.5 to 2.0 (1.0 is normal)
+   - volume: 0.0 to 2.5 (1.0 is normal, 0.0 is muted, 1.5 is louder)
+   - brightness: -0.35 to 0.35 (0.0 is normal)
+   - contrast: 0.6 to 1.6 (1.0 is normal)
+   - saturation: 0.0 to 2.0 (1.0 is normal, 0.0 is black & white)
+   - title_text: concise clean title/banner text (max 90 chars, empty string if none)
+   - title_position: "top" | "bottom" | "center"
+   - subtitle_text: plain caption text to burn onto the video (or empty string)
+   - burn_captions: boolean (true when user asks to add/show captions or subtitles, false when user asks to remove/hide captions)
+   - fade_in_sec: 0.0 to 5.0
+   - fade_out_sec: 0.0 to 5.0
+   - aspect_crop: "original" | "16:9" | "9:16" | "1:1"
+4. Return strictly valid JSON matching the schema with a friendly 1-sentence "edit_summary".`;
+
 async function createServer() {
   const app = express();
-  app.use(express.json({ limit: "25mb" }));
+  app.use(express.json({ limit: "60mb" }));
 
   // Generate Single-Scene Narration + Manim Code via server-side Gemini API
   app.post("/api/generate", async (req: Request, res: Response) => {
@@ -1938,6 +1975,265 @@ async function createServer() {
     }
   });
 
+  // #1 Prompt-Based Scene Editor: Edit active scene narration & Manim code from a natural-language prompt
+  app.post("/api/edit-scene", async (req: Request, res: Response) => {
+    try {
+      const instruction =
+        typeof req.body?.instruction === "string" ? req.body.instruction.trim() : "";
+      const narration = typeof req.body?.narration === "string" ? req.body.narration.trim() : "";
+      const manimCode = typeof req.body?.manim_code === "string" ? req.body.manim_code.trim() : "";
+      const title = typeof req.body?.title === "string" ? req.body.title.trim() : "Explainer Scene";
+      const sceneType = req.body?.scene_type === "3d" ? "3d" : "2d";
+      const aspectRatio =
+        req.body?.aspect_ratio === "9:16"
+          ? "9:16"
+          : req.body?.aspect_ratio === "1:1"
+            ? "1:1"
+            : "16:9";
+      const narrationLanguage =
+        typeof req.body?.narration_language === "string" && req.body.narration_language.trim()
+          ? req.body.narration_language.trim().slice(0, 60)
+          : "English";
+
+      if (!instruction) {
+        res.status(400).json({ error: "Please enter what you would like to change in this scene." });
+        return;
+      }
+      if (!narration && !manimCode) {
+        res.status(400).json({ error: "Generate or write a scene first before editing with AI." });
+        return;
+      }
+
+      const isPaperPenScene =
+        manimCode.includes("def setup_paper(") || manimCode.includes("MovingCameraScene");
+
+      const ai = getGeminiClient();
+      const interaction = await runWithRetry(() =>
+        ai.interactions.create({
+          model: MODEL_ID,
+          system_instruction: EDIT_SCENE_SYSTEM_INSTRUCTION,
+          input: [
+            `Apply the user's editing prompt to this Manim scene.`,
+            ``,
+            `User Edit Request: ${instruction.slice(0, 1500)}`,
+            `Scene Title: ${title.slice(0, 120)}`,
+            `Scene Type: ${isPaperPenScene ? "MovingCameraScene (Paper & Writing Pen)" : sceneType === "3d" ? "ThreeDScene (3D)" : "Scene (2D)"}`,
+            `Aspect Ratio: ${aspectRatio}`,
+            `Narration Language: ${narrationLanguage}`,
+            ``,
+            `--- CURRENT NARRATION ---`,
+            narration.slice(0, 6000) || "(none)",
+            ``,
+            `--- CURRENT MANIM CODE ---`,
+            manimCode.slice(0, 24000) || "(none)",
+            ``,
+            `Return strictly valid JSON with "narration", "manim_code", "visual_plan", and "edit_summary".`,
+          ].join("\n"),
+          store: false,
+          response_format: {
+            type: "text",
+            mime_type: "application/json",
+            schema: {
+              type: "object",
+              properties: {
+                narration: {
+                  type: "string",
+                  description: "Updated plain natural voiceover narration.",
+                },
+                manim_code: {
+                  type: "string",
+                  description: "Complete updated runnable Manim CE Python code.",
+                },
+                visual_plan: {
+                  type: "string",
+                  description: "Updated 1-sentence visual summary.",
+                },
+                edit_summary: {
+                  type: "string",
+                  description: "Concise 1-sentence summary of the edits applied.",
+                },
+              },
+              required: ["narration", "manim_code", "visual_plan", "edit_summary"],
+            },
+          },
+        })
+      );
+
+      const parsed = parseJsonPayload<{
+        narration?: unknown;
+        manim_code?: unknown;
+        visual_plan?: unknown;
+        edit_summary?: unknown;
+      }>(interaction.output_text);
+
+      if (
+        typeof parsed.narration !== "string" ||
+        !parsed.narration.trim() ||
+        typeof parsed.manim_code !== "string" ||
+        !parsed.manim_code.trim()
+      ) {
+        res.status(502).json({
+          error: "Gemini returned an incomplete edited scene. Please try again.",
+        });
+        return;
+      }
+
+      let finalCode = parsed.manim_code.trim();
+      if (isPaperPenScene && finalCode.includes("setup_paper(")) {
+        finalCode = injectPaperPenPrelude(finalCode);
+      }
+
+      res.json({
+        narration: parsed.narration.trim(),
+        manim_code: finalCode,
+        visual_plan:
+          typeof parsed.visual_plan === "string" && parsed.visual_plan.trim()
+            ? parsed.visual_plan.trim()
+            : undefined,
+        edit_summary:
+          typeof parsed.edit_summary === "string" && parsed.edit_summary.trim()
+            ? parsed.edit_summary.trim()
+            : "Applied your prompt edits to the scene script and animation.",
+      });
+    } catch (err) {
+      const { status, message } = formatGeminiError(err);
+      res.status(status).json({ error: message });
+    }
+  });
+
+  // #2 AI Prompt-to-Edit-Plan for MP4 Video Editor (strictly structured JSON — never raw shell commands)
+  app.post("/api/plan-video-edit", async (req: Request, res: Response) => {
+    try {
+      const instruction =
+        typeof req.body?.instruction === "string" ? req.body.instruction.trim() : "";
+      const durationSec = Math.max(
+        1,
+        Math.min(7200, Number(req.body?.video_duration_sec) || 30)
+      );
+      const videoName =
+        typeof req.body?.video_name === "string" ? req.body.video_name.trim().slice(0, 100) : "Video";
+      const currentPlan =
+        req.body?.current_plan && typeof req.body.current_plan === "object"
+          ? req.body.current_plan
+          : {};
+
+      if (!instruction) {
+        res.status(400).json({ error: "Please type an editing instruction for your video." });
+        return;
+      }
+
+      const ai = getGeminiClient();
+      const interaction = await runWithRetry(() =>
+        ai.interactions.create({
+          model: MODEL_ID,
+          system_instruction: PLAN_VIDEO_EDIT_SYSTEM_INSTRUCTION,
+          input: [
+            `Video Name: ${videoName}`,
+            `Video Total Duration: ${durationSec.toFixed(1)} seconds`,
+            `Current Edit Plan JSON: ${JSON.stringify(currentPlan).slice(0, 2000)}`,
+            ``,
+            `User Editing Prompt: ${instruction.slice(0, 1500)}`,
+            ``,
+            `Return the complete updated JSON edit plan matching the schema.`,
+          ].join("\n"),
+          store: false,
+          response_format: {
+            type: "text",
+            mime_type: "application/json",
+            schema: {
+              type: "object",
+              properties: {
+                trim_start: { type: "number" },
+                trim_end: { type: ["number", "null"] },
+                speed: { type: "number" },
+                volume: { type: "number" },
+                brightness: { type: "number" },
+                contrast: { type: "number" },
+                saturation: { type: "number" },
+                title_text: { type: "string" },
+                title_position: { type: "string", enum: ["top", "bottom", "center"] },
+                subtitle_text: { type: "string" },
+                burn_captions: { type: "boolean" },
+                fade_in_sec: { type: "number" },
+                fade_out_sec: { type: "number" },
+                aspect_crop: { type: "string", enum: ["original", "16:9", "9:16", "1:1"] },
+                edit_summary: { type: "string" },
+              },
+              required: [
+                "trim_start",
+                "speed",
+                "volume",
+                "brightness",
+                "contrast",
+                "saturation",
+                "title_text",
+                "title_position",
+                "subtitle_text",
+                "burn_captions",
+                "fade_in_sec",
+                "fade_out_sec",
+                "aspect_crop",
+                "edit_summary",
+              ],
+            },
+          },
+        })
+      );
+
+      const raw = parseJsonPayload<Record<string, unknown>>(interaction.output_text);
+      const clamp = (val: unknown, min: number, max: number, fallback: number): number => {
+        const n = Number(val);
+        if (!Number.isFinite(n)) return fallback;
+        return Math.max(min, Math.min(max, n));
+      };
+
+      const trimStart = Number(clamp(raw.trim_start, 0, Math.max(0, durationSec - 0.5), 0).toFixed(2));
+      const rawEnd = raw.trim_end === null || raw.trim_end === undefined || raw.trim_end === ""
+        ? null
+        : Number(raw.trim_end);
+      const trimEnd =
+        rawEnd !== null && Number.isFinite(rawEnd) && rawEnd > trimStart + 0.3
+          ? Number(Math.min(durationSec, rawEnd).toFixed(2))
+          : null;
+
+      const titlePos =
+        raw.title_position === "bottom" || raw.title_position === "center"
+          ? raw.title_position
+          : "top";
+      const aspectCrop =
+        raw.aspect_crop === "16:9" || raw.aspect_crop === "9:16" || raw.aspect_crop === "1:1"
+          ? raw.aspect_crop
+          : "original";
+
+      res.json({
+        plan: {
+          trimStart,
+          trimEnd,
+          speed: Number(clamp(raw.speed, 0.5, 2.0, 1.0).toFixed(2)),
+          volume: Number(clamp(raw.volume, 0.0, 2.5, 1.0).toFixed(2)),
+          brightness: Number(clamp(raw.brightness, -0.35, 0.35, 0.0).toFixed(2)),
+          contrast: Number(clamp(raw.contrast, 0.6, 1.6, 1.0).toFixed(2)),
+          saturation: Number(clamp(raw.saturation, 0.0, 2.0, 1.0).toFixed(2)),
+          titleText: typeof raw.title_text === "string" ? raw.title_text.trim().slice(0, 90) : "",
+          titlePosition: titlePos,
+          subtitleText:
+            typeof raw.subtitle_text === "string" ? raw.subtitle_text.trim().slice(0, 3000) : "",
+          burnCaptions: Boolean(raw.burn_captions),
+          fadeInSec: Number(clamp(raw.fade_in_sec, 0.0, 5.0, 0.0).toFixed(2)),
+          fadeOutSec: Number(clamp(raw.fade_out_sec, 0.0, 5.0, 0.0).toFixed(2)),
+          aspectCrop,
+          editSummary:
+            typeof raw.edit_summary === "string" && raw.edit_summary.trim()
+              ? raw.edit_summary.trim()
+              : "Updated your video edit plan.",
+        },
+      });
+    } catch (err) {
+      const { status, message } = formatGeminiError(err);
+      res.status(status).json({ error: message });
+    }
+  });
+
   // Built-in Reverse Proxy for bundled/configured renderer (RENDERER_URL=http://renderer:8000 or https://render.yourdomain.com)
   const ALLOWED_GET_PATTERNS = [
     /^\/health$/,
@@ -1948,8 +2244,10 @@ async function createServer() {
     /^\/render$/,
     /^\/render-scene$/,
     /^\/stitch$/,
+    /^\/edit-video$/,
     /^\/jobs\/render-scene$/,
     /^\/jobs\/stitch$/,
+    /^\/jobs\/edit-video$/,
   ];
 
   app.use("/api/renderer", async (req: Request, res: Response) => {
@@ -1976,7 +2274,7 @@ async function createServer() {
     }
 
     try {
-      const isQuickCall = subPath === "/health" || subPath.startsWith("/jobs/");
+      const isQuickCall = subPath === "/health" || (isGet && subPath.startsWith("/jobs/"));
       const upstream = await fetch(`${rendererBase}${subPath}`, {
         method: req.method,
         headers: isGet ? undefined : { "Content-Type": "application/json" },

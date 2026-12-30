@@ -498,6 +498,50 @@ export function LeftPanel({
           </div>
         </section>
 
+        {/* Captions in Video (Yes / No Toggle) */}
+        <section className="space-y-2">
+          <div className="flex items-baseline justify-between gap-2">
+            <span className="block text-sm font-semibold text-slate-100 tracking-wide">
+              Captions in Video
+            </span>
+            <span className="text-[11px] text-slate-400">
+              {subtitles ? "Burned into MP4" : "Clean video (no text)"}
+            </span>
+          </div>
+          <div
+            role="radiogroup"
+            aria-label="Add captions in video"
+            className="grid grid-cols-2 gap-1.5 p-1 rounded-lg bg-[#090D14] border border-slate-800/90"
+          >
+            <button
+              type="button"
+              role="radio"
+              aria-checked={subtitles}
+              onClick={() => onSubtitlesChange(true)}
+              className={`px-3 py-2 rounded-md text-xs font-medium transition-colors whitespace-nowrap cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#FF6B00] ${
+                subtitles
+                  ? "bg-slate-800 text-white shadow-sm"
+                  : "text-slate-400 hover:text-slate-200"
+              }`}
+            >
+              With Captions
+            </button>
+            <button
+              type="button"
+              role="radio"
+              aria-checked={!subtitles}
+              onClick={() => onSubtitlesChange(false)}
+              className={`px-3 py-2 rounded-md text-xs font-medium transition-colors whitespace-nowrap cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#FF6B00] ${
+                !subtitles
+                  ? "bg-slate-800 text-white shadow-sm"
+                  : "text-slate-400 hover:text-slate-200"
+              }`}
+            >
+              No Captions
+            </button>
+          </div>
+        </section>
+
         {/* Voice Engine, Language & Pronunciation Tuning */}
         <section className="space-y-3">
           <div className="space-y-2">
@@ -734,21 +778,6 @@ export function LeftPanel({
               </label>
             </>
           )}
-
-          <label className="flex items-start gap-2.5 text-xs text-slate-300 cursor-pointer select-none">
-            <input
-              type="checkbox"
-              checked={subtitles}
-              onChange={(e) => onSubtitlesChange(e.target.checked)}
-              className="mt-0.5 rounded border-slate-700 bg-[#090D14] accent-[#FF6B00] cursor-pointer"
-            />
-            <span>
-              <span className="font-medium text-slate-200">Auto-burn Edge-TTS captions</span>
-              <span className="block text-slate-500">
-                Free word-timed tutor subtitles via FFmpeg
-              </span>
-            </span>
-          </label>
 
           {mode === "lesson" && (
             <label className="flex items-start gap-2.5 text-xs text-slate-300 cursor-pointer select-none">

@@ -97,7 +97,33 @@ export const VOICE_PITCH_OPTIONS: Array<{ id: VoicePitch; label: string }> = [
   { id: "+4Hz", label: "Bright" },
 ];
 
-export type WorkspaceTab = "editor" | "paper" | "render" | "videos" | "history" | "backend" | "batch";
+export type WorkspaceTab =
+  | "editor"
+  | "paper"
+  | "video_editor"
+  | "render"
+  | "videos"
+  | "history"
+  | "backend"
+  | "batch";
+
+export interface VideoEditPlan {
+  trimStart: number;
+  trimEnd: number | null;
+  speed: number;
+  volume: number;
+  brightness: number;
+  contrast: number;
+  saturation: number;
+  titleText: string;
+  titlePosition: "top" | "bottom" | "center";
+  subtitleText: string;
+  burnCaptions: boolean;
+  fadeInSec: number;
+  fadeOutSec: number;
+  aspectCrop: "original" | "16:9" | "9:16" | "1:1";
+  editSummary: string;
+}
 
 export type PaperStyle = "lined_paper" | "whiteboard" | "chalkboard";
 

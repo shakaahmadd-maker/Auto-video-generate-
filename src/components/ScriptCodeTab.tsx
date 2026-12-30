@@ -15,7 +15,9 @@ import {
   Sparkles,
   Square,
   Trash2,
+  Undo2,
   Volume2,
+  Wand2,
 } from "lucide-react";
 import { Science3DViewer } from "./Science3DViewer";
 import { SvgDiagramPreview } from "./SvgDiagramPreview";
@@ -62,6 +64,11 @@ interface ScriptCodeTabProps {
   isExpandingScene: boolean;
   expandError: string | null;
   onExpandScene: () => void;
+  isEditingWithPrompt: boolean;
+  promptEditError: string | null;
+  canUndoSceneEdit: boolean;
+  onEditSceneWithPrompt: (instruction: string) => void;
+  onUndoSceneEdit: () => void;
   isPolishingPronunciation: boolean;
   polishError: string | null;
   onPolishPronunciation: () => void;
@@ -109,6 +116,11 @@ export function ScriptCodeTab({
   isExpandingScene,
   expandError,
   onExpandScene,
+  isEditingWithPrompt,
+  promptEditError,
+  canUndoSceneEdit,
+  onEditSceneWithPrompt,
+  onUndoSceneEdit,
   isPolishingPronunciation,
   polishError,
   onPolishPronunciation,
@@ -132,6 +144,22 @@ export function ScriptCodeTab({
   const [copiedCode, setCopiedCode] = useState(false);
   const [copiedNarration, setCopiedNarration] = useState(false);
   const [visualView, setVisualView] = useState<"3d" | "svg">("3d");
+  const [editPromptInput, setEditPromptInput] = useState("");
+
+  const QUICK_SCENE_EDITS = [
+    "Make the text larger and easier to read",
+    "Slow down animations and add clearer pauses",
+    "Highlight the key step in red and box the final answer in green",
+    "Switch to clean white paper background with dark blue ink",
+    "Simplify the narration so a beginner understands easily",
+  ];
+
+  const handleSubmitEditPrompt = () => {
+    const trimmed = editPromptInput.trim();
+    if (!trimmed || isEditingWithPrompt) return;
+    onEditSceneWithPrompt(trimmed);
+    setEditPromptInput("");
+  };
 
   const isLessonMode = mode === "lesson";
   const activeScene = isLessonMode ? scenes[activeSceneIndex] ?? scenes[0] : undefined;
@@ -621,6 +649,91 @@ export function ScriptCodeTab({
             )}
           </div>
         )}
+
+        {/* #1 Edit Scene with AI Prompt Bar */}
+        <section className="rounded-xl border border-slate-800/90 bg-[#0E1420] p-4 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Wand2 className="w-4 h-4 text-[#FF6B00]" aria-hidden="true" />
+              <span className="text-xs font-semibold text-white tracking-wide">
+                Edit {isLessonMode ? `Scene ${activeSceneIndex + 1}` : "Video"} with AI Prompt
+              </span>
+            </div>
+            {canUndoSceneEdit && (
+              <button
+                type="button"
+                onClick={onUndoSceneEdit}
+                disabled={isEditingWithPrompt}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium text-slate-300 hover:text-white bg-slate-800/80 hover:bg-slate-800 border border-slate-700/80 transition-colors cursor-pointer disabled:opacity-50"
+              >
+                <Undo2 className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Undo Last Edit</span>
+              </button>
+            )}
+          </div>
+
+          <div className="flex items-stretch gap-2">
+            <input
+              type="text"
+              value={editPromptInput}
+              disabled={isEditingWithPrompt || isGenerating || isRendering}
+              onChange={(e) => setEditPromptInput(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && !e.shiftKey) {
+                  e.preventDefault();
+                  handleSubmitEditPrompt();
+                }
+              }}
+              placeholder="Describe any edit: e.g. 'Make equations larger, highlight step 2 in red, and slow down by 30%'"
+              className="min-w-0 flex-1 rounded-lg bg-[#090D14] border border-slate-800 px-3.5 py-2 text-xs sm:text-sm text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-[#FF6B00] focus:ring-1 focus:ring-[#FF6B00] transition-colors"
+            />
+            <button
+              type="button"
+              onClick={handleSubmitEditPrompt}
+              disabled={
+                isEditingWithPrompt ||
+                isGenerating ||
+                isRendering ||
+                !editPromptInput.trim() ||
+                (!currentNarration.trim() && !currentCode.trim())
+              }
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-xs font-semibold text-white bg-[#FF6B00] hover:bg-[#EA580C] disabled:opacity-50 disabled:cursor-not-allowed transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              {isEditingWithPrompt ? (
+                <>
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+                  <span>Editing...</span>
+                </>
+              ) : (
+                <>
+                  <Sparkles className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>Apply Prompt</span>
+                </>
+              )}
+            </button>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="text-[11px] text-slate-500 mr-1">Quick edits:</span>
+            {QUICK_SCENE_EDITS.map((preset) => (
+              <button
+                key={preset}
+                type="button"
+                disabled={isEditingWithPrompt || isGenerating || isRendering}
+                onClick={() => onEditSceneWithPrompt(preset)}
+                className="px-2 py-1 rounded-md text-[11px] text-slate-300 hover:text-white bg-[#090D14] hover:bg-slate-800 border border-slate-800 hover:border-slate-700 transition-colors cursor-pointer disabled:opacity-50"
+              >
+                {preset}
+              </button>
+            ))}
+          </div>
+
+          {promptEditError && (
+            <p role="alert" className="text-xs text-red-400">
+              {promptEditError}
+            </p>
+          )}
+        </section>
 
         {/* Narration Editor */}
         <section className="space-y-2.5">

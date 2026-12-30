@@ -11,9 +11,11 @@ import {
   PdfPaperSolverTab,
   type SolvedPaperProgress,
 } from "./components/PdfPaperSolverTab";
+import { VideoEditorTab } from "./components/VideoEditorTab";
 import {
   clearSavedVideos,
   deleteSavedVideo,
+  getSavedVideoBlob,
   listSavedVideos,
   renameSavedVideo,
   saveVideoToLibrary,
@@ -329,6 +331,15 @@ export default function App() {
   const [visualError, setVisualError] = useState<string | null>(null);
   const [isExpandingScene, setIsExpandingScene] = useState(false);
   const [expandError, setExpandError] = useState<string | null>(null);
+  const [isEditingWithPrompt, setIsEditingWithPrompt] = useState(false);
+  const [promptEditError, setPromptEditError] = useState<string | null>(null);
+  const [lastSceneEditSnapshot, setLastSceneEditSnapshot] = useState<{
+    mode: StudioMode;
+    sceneIndex: number | null;
+    narration: string;
+    manimCode: string;
+    visualPlan?: string;
+  } | null>(null);
   const [isPolishingPronunciation, setIsPolishingPronunciation] = useState(false);
   const [polishError, setPolishError] = useState<string | null>(null);
   const [isPreviewingAudio, setIsPreviewingAudio] = useState(false);
@@ -922,6 +933,171 @@ export default function App() {
     } finally {
       setIsExpandingScene(false);
     }
+  };
+
+  const handleEditSceneWithPrompt = async (instruction: string) => {
+    const cleanInstruction = instruction.trim();
+    if (!cleanInstruction) return;
+
+    const activeScene = mode === "lesson" ? scenes[activeSceneIndex] : null;
+    const currentNarration = activeScene ? activeScene.narration : narration;
+    const currentCode = activeScene ? activeScene.manimCode : manimCode;
+
+    if (!currentCode.trim()) {
+      setPromptEditError("Generate or write scene code first before applying an AI prompt edit.");
+      return;
+    }
+
+    const targetIdx = mode === "lesson" && activeScene ? activeSceneIndex : null;
+    const narrationLanguage = resolveNarrationLanguage(voice);
+
+    setIsEditingWithPrompt(true);
+    setPromptEditError(null);
+    setFixSummary(null);
+
+    try {
+      const response = await fetch("/api/edit-scene", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          instruction: cleanInstruction,
+          topic: lessonTitle || topic,
+          title: activeScene ? activeScene.title : lessonTitle || topic,
+          narration: currentNarration,
+          manim_code: currentCode,
+          scene_type: activeScene ? activeScene.sceneType : "2d",
+          visual_engine: activeScene ? activeScene.visualEngine : "manim_2d",
+          aspect_ratio: aspectRatio,
+          narration_language: narrationLanguage,
+        }),
+      });
+
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        throw new Error(
+          typeof data?.error === "string"
+            ? data.error
+            : `AI scene edit failed with HTTP ${response.status}.`
+        );
+      }
+
+      const nextNarration = String(data.narration ?? currentNarration).trim();
+      const nextCode = String(data.manim_code ?? "").trim();
+      const nextVisualPlan =
+        typeof data.visual_plan === "string" && data.visual_plan.trim()
+          ? data.visual_plan.trim()
+          : undefined;
+      const summary =
+        typeof data.edit_summary === "string" && data.edit_summary.trim()
+          ? data.edit_summary.trim()
+          : "Applied your AI prompt edit to this scene.";
+
+      if (!nextCode) {
+        throw new Error("Gemini returned empty edited scene code. Please try again.");
+      }
+
+      setLastSceneEditSnapshot({
+        mode,
+        sceneIndex: targetIdx,
+        narration: currentNarration,
+        manimCode: currentCode,
+        visualPlan: activeScene?.visualPlan,
+      });
+
+      if (targetIdx !== null && activeScene) {
+        setScenes((prev) => {
+          const next = prev.map((s, idx) =>
+            idx === targetIdx
+              ? {
+                  ...s,
+                  narration: nextNarration,
+                  manimCode: nextCode,
+                  visualPlan: nextVisualPlan ?? s.visualPlan,
+                }
+              : s
+          );
+          if (activeProjectId) {
+            syncHistoryItem(activeProjectId, { scenes: next });
+          }
+          return next;
+        });
+      } else {
+        setNarration(nextNarration);
+        setManimCode(nextCode);
+        if (activeProjectId) {
+          syncHistoryItem(activeProjectId, {
+            narration: nextNarration,
+            manimCode: nextCode,
+          });
+        }
+      }
+
+      setFixSummary(summary);
+    } catch (err) {
+      setPromptEditError(err instanceof Error ? err.message : "Could not edit this scene.");
+    } finally {
+      setIsEditingWithPrompt(false);
+    }
+  };
+
+  const handleUndoSceneEdit = () => {
+    if (!lastSceneEditSnapshot) return;
+    const snap = lastSceneEditSnapshot;
+
+    if (snap.mode === "lesson" && snap.sceneIndex !== null) {
+      setScenes((prev) => {
+        if (!prev[snap.sceneIndex!]) return prev;
+        const next = prev.map((s, idx) =>
+          idx === snap.sceneIndex
+            ? {
+                ...s,
+                narration: snap.narration,
+                manimCode: snap.manimCode,
+                visualPlan: snap.visualPlan ?? s.visualPlan,
+              }
+            : s
+        );
+        if (activeProjectId) {
+          syncHistoryItem(activeProjectId, { scenes: next });
+        }
+        return next;
+      });
+    } else {
+      setNarration(snap.narration);
+      setManimCode(snap.manimCode);
+      if (activeProjectId) {
+        syncHistoryItem(activeProjectId, {
+          narration: snap.narration,
+          manimCode: snap.manimCode,
+        });
+      }
+    }
+
+    setLastSceneEditSnapshot(null);
+    setPromptEditError(null);
+    setFixSummary("Reverted the last AI prompt edit.");
+  };
+
+  const handleSaveEditedVideoToLibrary = async (
+    title: string,
+    blob: Blob,
+    durationSec: number
+  ) => {
+    const item: SavedVideoItem = {
+      id: createId("vid"),
+      title: title.trim() || "Edited Video",
+      topic: title.trim() || "AI Video Editor Export",
+      subject,
+      voice,
+      quality,
+      aspectRatio,
+      sceneCount: 1,
+      fileSizeBytes: blob.size,
+      renderDurationMs: Math.max(0, Math.round(durationSec * 1000)),
+      savedAt: new Date().toISOString(),
+    };
+    const saved = await saveVideoToLibrary(item, blob);
+    setSavedVideos((prev) => [saved, ...prev.filter((v) => v.id !== saved.id)]);
   };
 
   const requestCodeFix = async (
@@ -3087,6 +3263,23 @@ export default function App() {
               <button
                 type="button"
                 role="tab"
+                aria-selected={activeTab === "video_editor"}
+                onClick={() => setActiveTab("video_editor")}
+                className={`relative py-3.5 text-sm font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:text-white ${
+                  activeTab === "video_editor"
+                    ? "text-white"
+                    : "text-slate-400 hover:text-slate-200"
+                }`}
+              >
+                AI Video Editor
+                {activeTab === "video_editor" && (
+                  <span className="absolute inset-x-0 bottom-0 h-0.5 bg-[#FF6B00]" />
+                )}
+              </button>
+
+              <button
+                type="button"
+                role="tab"
                 aria-selected={activeTab === "render"}
                 onClick={() => setActiveTab("render")}
                 className={`relative py-3.5 text-sm font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:text-white ${
@@ -3204,6 +3397,7 @@ export default function App() {
                   setActiveSceneIndex(idx);
                   setVisualError(null);
                   setExpandError(null);
+                  setPromptEditError(null);
                 }}
                 onUpdateScene={handleUpdateScene}
                 onAddScene={handleAddScene}
@@ -3220,6 +3414,11 @@ export default function App() {
                 isExpandingScene={isExpandingScene}
                 expandError={expandError}
                 onExpandScene={handleExpandScene}
+                isEditingWithPrompt={isEditingWithPrompt}
+                promptEditError={promptEditError}
+                canUndoSceneEdit={Boolean(lastSceneEditSnapshot)}
+                onEditSceneWithPrompt={(inst) => void handleEditSceneWithPrompt(inst)}
+                onUndoSceneEdit={handleUndoSceneEdit}
                 isPolishingPronunciation={isPolishingPronunciation}
                 polishError={polishError}
                 onPolishPronunciation={() => void handlePolishPronunciation()}
@@ -3239,6 +3438,22 @@ export default function App() {
                 onQueueCurrentProject={handleQueueCurrentProject}
                 onStartBlank={handleStartBlank}
                 onFocusTopic={() => handleSelectStep(1)}
+              />
+            )}
+
+            {activeTab === "video_editor" && (
+              <VideoEditorTab
+                backendUrl={backendUrl}
+                hasLatestRenderedVideo={Boolean(renderResult && latestRenderBlobRef.current)}
+                latestRenderTitle={lessonTitle || topic || "Latest Rendered Video"}
+                savedVideos={savedVideos}
+                onLoadLatestRenderBlob={() => latestRenderBlobRef.current}
+                onLoadSavedVideoBlob={(id) => getSavedVideoBlob(id)}
+                onSaveEditedVideo={handleSaveEditedVideoToLibrary}
+                onOpenBackendSetup={() => {
+                  setActiveTab("backend");
+                  setMobileView("workspace");
+                }}
               />
             )}
 
