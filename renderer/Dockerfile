@@ -31,6 +31,10 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     fonts-hosny-amiri \
     curl \
     && (apt-get install -y --no-install-recommends fonts-kalam || true) \
+    && mkdir -p /usr/local/share/fonts/custom \
+    && (curl -fsSL -o /usr/local/share/fonts/custom/Caveat-SemiBold.ttf "https://github.com/google/fonts/raw/main/ofl/caveat/static/Caveat-SemiBold.ttf" || true) \
+    && (curl -fsSL -o /usr/local/share/fonts/custom/Caveat-Bold.ttf "https://github.com/google/fonts/raw/main/ofl/caveat/static/Caveat-Bold.ttf" || true) \
+    && (curl -fsSL -o /usr/local/share/fonts/custom/PatrickHand-Regular.ttf "https://github.com/google/fonts/raw/main/ofl/patrickhand/PatrickHand-Regular.ttf" || true) \
     && fc-cache -f -v \
     && rm -rf /var/lib/apt/lists/*
 

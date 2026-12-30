@@ -5,6 +5,13 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { GoogleGenAI } from "@google/genai";
+import {
+  buildRealPaperHtml,
+  type PaperAnnotationItem,
+  type PaperConstructionItem,
+  type PaperHandwritingLine,
+  type PaperSolutionBeat,
+} from "./paperHtmlBuilder.ts";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -544,13 +551,55 @@ const PARSE_PAPER_SYSTEM_INSTRUCTION = `You are an expert academic exam-paper di
 You will receive an uploaded PDF worksheet, exam paper, textbook page, or photo/scan (or raw pasted exam text).
 
 YOUR TASK:
-1. Carefully read EVERY page/section of the document, including equations, fractions, exponents, Arabic/Urdu/Hindi/English scripts, multiple-choice options, and diagrams/figures.
+1. Carefully read EVERY page/section of the document, including equations, fractions, exponents, Arabic/Urdu/Hindi/English scripts, multiple-choice options, tables, graphs, gauges, polygons, and diagrams/figures.
 2. Extract EVERY individual question or problem cleanly as a structured JSON list so a tutor can solve each question step-by-step on animated paper.
 3. Preserve all numbers, formulas, units, and sub-parts accurately using crisp Unicode math notation (², ³, √, π, ÷, ×, ≤, ≥, ≠, °, θ, Δ, →) where appropriate.
-4. If a question references a diagram, triangle, graph, circuit, or figure, set "has_diagram": true and write a concise, accurate "diagram_description" (e.g., "Right triangle ABC with base 6 cm, height 8 cm, right angle at B").
+4. For PDF or image uploads, identify:
+   - "page_number": the 1-indexed page where the question appears (1 for single images or pasted text).
+   - "has_diagram": true whenever the question includes ANY visual element (graph, chart, table, gauge, triangle, polygon, circle, grid, map, circuit, number line, net, or printed figure).
+   - "diagram_description": concise accurate description of the visual figure, or empty string if none.
+   - "figure_box": when "has_diagram" is true on a PDF/image, return tight normalized bounding-box coordinates [ymin, xmin, ymax, xmax] scaled 0 to 1000 on that page covering the diagram/table/graph/figure (with a tiny ~15-unit margin so labels aren't clipped). If no visual figure exists or input is raw text, return an empty array [].
+   - "question_box": on a PDF/image, return [ymin, xmin, ymax, xmax] (0 to 1000) covering the full printed question region (text + figure if present), or [] for raw text.
 5. Detect the best matching subject from: "mathematics", "physics", "chemistry", "biology", "computer_science", "language_learning", "astronomy", "history_geography", "economics_business", or "auto".
 6. Extract up to 15 distinct questions in logical paper order. If a document has only 1 long problem, return 1 question.
 7. Return strictly valid JSON matching the schema.`;
+
+const REAL_PAPER_TUTOR_SYSTEM_INSTRUCTION = `You are a patient, beloved master tutor solving an exam/homework paper live on real lined paper with a fountain/ballpoint pen.
+
+Your output drives a synchronized Real Handwriting Paper Tutor video engine where EACH BEAT'S writing/drawing animation is locked strictly to the exact duration of that beat's spoken audio!
+
+CRITICAL ACCURACY & TEACHING RULES:
+1. PRIVATE VERIFICATION FIRST:
+   - Always fill "verification_scratchpad" FIRST with your complete step-by-step calculation, double-checked arithmetic, sign checks, unit checks, and verification of every sub-part (a, b, c...).
+   - "verification_scratchpad" is NEVER shown or spoken aloud.
+   - Because you verified everything privately first, NEVER stumble, contradict yourself, or say "wait, let me re-evaluate" or "actually" in spoken_narration! Every spoken beat must sound confident, calm, warm, and crystal clear.
+
+2. BEAT-BY-BEAT STRUCTURE (4 to 9 beats total):
+   - Break the solution into logical teaching beats in natural solving order:
+     * Beat 1 ("question"): Briefly introduce the question and what we are asked to find. Include 1-2 short handwritten setup/given lines if helpful.
+     * Optional Figure Beat ("figure_intro" or "figure_annotate"):
+       - If a CROPPED PAPER SCREENSHOT image is provided, inspect the image carefully! Add one or more "figure_annotate" beats where the pen marks, circles, traces, underlines, or labels directly ON TOP of the exam figure using percentage coordinates (0 to 100 from top-left of the cropped image: x=0 left, x=100 right, y=0 top, y=100 bottom).
+       - Be precise with annotation coordinates! Look at where the axes, markings, angles, numbers, bars, or labels sit in the attached figure image.
+       - You can draw multiple annotations across separate beats as you explain different parts of the figure (e.g., first circle the given angle/reading, then draw a dashed guide line to the axis, then write the derived value directly onto the figure!).
+     * Optional Geometric Construction Beat ("geometry_draw"):
+       - If NO cropped image is provided AND the question involves a geometric figure, triangle, circle, compass construction, graph, vector, or diagram (OR the question explicitly asks to construct/draw a figure), include 1-2 "geometry_draw" beats with "construction_steps" drawn cleanly on the 640x340 drafting board (x in 40..600, y in 30..310).
+       - Use "line", "arc" (set "compass_tick": true for ruler-and-compass arcs!), "circle", "dot", "angle", "polygon", and "text" so the viewer watches the figure being constructed step-by-step with pen & compass!
+     * Working Steps ("step" / "equation"):
+       - Write each algebraic, arithmetic, or logical step cleanly in "handwriting_lines" (1 to 3 concise lines per beat, max ~62 characters per line).
+       - Use crisp Unicode math notation: ², ³, √, π, ×, ÷, ±, ≈, ≤, ≥, ≠, °, θ, Δ, →, ½, ¾. NEVER output raw LaTeX like \\frac or $.
+       - Use tone "ink" (classic blue ink) for normal working, "accent" (red ink) for key cancellations/formulas/highlights, "muted" (slate) for side notes, and "answer" (green ink) for verified results.
+       - Set "underline": true on key intermediate formulas or final sub-part answers.
+     * Final Answer Beat ("answer"):
+       - Summarize and clearly state the final verified answer(s) in "handwriting_lines" with tone "answer" (the engine automatically boxes this beat on the paper!).
+
+3. SPOKEN NARRATION RULES (for each beat's "spoken_narration"):
+   - Write natural, unhurried, human tutor speech in the requested Narration Language: 1 to 2 clear sentences (~12 to 32 words per beat) that directly explain ONLY what is being written or drawn in THAT beat!
+   - Because the pen writes during that exact beat's audio, the narration and handwritten lines MUST match each other 1-to-1.
+   - Spell out math naturally in speech (e.g., "three x squared plus five equals seventeen", not "3x^2+5=17").
+   - If the Narration Language is Arabic, ALWAYS include accurate full Arabic Tashkeel / Harakat (فَتْحَة، ضَمَّة، كَسْرَة، سُكُون، شَدَّة) on every word so TTS pronounces Arabic smoothly and accurately.
+   - NO markdown (*, #, backticks), NO stage directions ([pause]), NO speaker labels.
+
+4. Return strictly valid JSON matching the schema.`;
 
 const PAPER_PEN_SOLVER_SYSTEM_INSTRUCTION = `You are a beloved master tutor solving an exam/homework paper live on a sheet of paper with a writing pen, powered by Manim Community Edition (Manim CE v0.18+).
 
@@ -566,9 +615,9 @@ CRITICAL ENGINE RULES — YOU HAVE PRE-INSTALLED HELPER FUNCTIONS ALREADY DEFINE
 - \`scroll_paper_if_needed(self, mobj)\` -> smoothly scrolls the camera down the paper sheet whenever the solution gets long!
 
 RULES FOR "manim_code":
-1. Start with \`from manim import *\` and define ONLY \`class GeneratedScene(MovingCameraScene):\` implementing \`def construct(self):\`. Do NOT redefine \`setup_paper\`, \`build_writing_pen\`, \`pen_write\`, \`pen_draw\`, \`pen_box_answer\`, \`scroll_paper_if_needed\`, or \`paper_text\` — they are automatically injected above your class!
-2. NEVER use \`MathTex()\` or \`Tex()\`. ALWAYS use \`paper_text(...)\` with clean Unicode math symbols (², ³, √, π, Δ, ×, ÷, ±, ≈, ≤, ≥, →, °, θ).
-3. FIRST verify the mathematical/scientific solution carefully so the final answer is 100% CORRECT!
+1. FIRST fill "verification_scratchpad" privately with your verified step-by-step math so there are ZERO arithmetic errors and ZERO stumbles in narration!
+2. Start with \`from manim import *\` and define ONLY \`class GeneratedScene(MovingCameraScene):\` implementing \`def construct(self):\`. Do NOT redefine \`setup_paper\`, \`build_writing_pen\`, \`pen_write\`, \`pen_draw\`, \`pen_box_answer\`, \`scroll_paper_if_needed\`, or \`paper_text\` — they are automatically injected above your class!
+3. NEVER use \`MathTex()\` or \`Tex()\`. ALWAYS use \`paper_text(...)\` with clean Unicode math symbols (², ³, √, π, Δ, ×, ÷, ±, ≈, ≤, ≥, →, °, θ).
 4. Layout like a real neat teacher solving on paper:
    - Call \`palette, header = setup_paper(self, style="...", header_text="...", is_rtl=...)\`
    - Call \`pen = build_writing_pen(pen_style="...", ink_color=palette["step_ink"])\`
@@ -584,10 +633,10 @@ RULES FOR "manim_code":
 5. Pacing: include natural \`run_time\` (1.2s–2.4s per line) and \`self.wait(0.6–1.2)\` pauses so the animation roughly matches the spoken narration (~25 to 50 seconds).
 
 RULES FOR "narration":
-1. Warm, patient, encouraging teacher voiceover in the requested Narration Language explaining EVERY step out loud in exact sync with what the pen is writing on the paper (~70 to 135 words).
+1. Warm, patient, encouraging teacher voiceover in the requested Narration Language explaining EVERY step out loud in exact sync with what the pen is writing on the paper (~70 to 135 words). Never say "wait, let me re-evaluate".
 2. If writing Arabic narration, include accurate full Arabic Tashkeel / Harakat (فَتْحَة، ضَمَّة، كَسْرَة، سُكُون، شَدَّة) so TTS pronounces every word accurately.
 3. Spell out math expressions naturally as spoken words. NO markdown (*, #, backticks), NO stage directions ([pause]), NO speaker labels.
-4. Return strictly valid JSON with "title", "visual_plan", "answer_summary", "narration", and "manim_code".`;
+4. Return strictly valid JSON with "verification_scratchpad", "title", "visual_plan", "answer_summary", "narration", and "manim_code".`;
 
 const EDIT_SCENE_SYSTEM_INSTRUCTION = `You are a precision Hybrid Video Engine editor (Manim CE v0.18+ Python AND self-contained HTML5/CSS3/JS Motion Graphics) and tutor script coach.
 
@@ -1867,7 +1916,23 @@ async function createServer() {
                       diagram_description: {
                         type: "string",
                         description:
-                          "Concise description of any triangle, graph, circuit, or figure in the question (or empty string).",
+                          "Concise description of any triangle, graph, table, gauge, polygon, circuit, or figure in the question (or empty string).",
+                      },
+                      page_number: {
+                        type: "integer",
+                        description: "1-indexed page number where this question appears (1 for single image/text).",
+                      },
+                      figure_box: {
+                        type: "array",
+                        items: { type: "number" },
+                        description:
+                          "Tight bounding box [ymin, xmin, ymax, xmax] scaled 0..1000 around the diagram/table/graph/figure on page_number, or [] if none.",
+                      },
+                      question_box: {
+                        type: "array",
+                        items: { type: "number" },
+                        description:
+                          "Bounding box [ymin, xmin, ymax, xmax] scaled 0..1000 around the printed question block on page_number, or [] for raw text.",
                       },
                     },
                     required: ["number", "title", "question_text", "difficulty", "has_diagram"],
@@ -1886,6 +1951,15 @@ async function createServer() {
         })
       );
 
+      const normalizeBox = (raw: unknown): [number, number, number, number] | undefined => {
+        if (!Array.isArray(raw) || raw.length !== 4) return undefined;
+        const nums = raw.map((v) => Number(v));
+        if (nums.some((n) => !Number.isFinite(n))) return undefined;
+        const [ymin, xmin, ymax, xmax] = nums.map((n) => Math.max(0, Math.min(1000, Math.round(n))));
+        if (ymax - ymin < 25 || xmax - xmin < 25) return undefined;
+        return [ymin, xmin, ymax, xmax];
+      };
+
       const parsed = parseJsonPayload<{
         paper_title?: unknown;
         detected_subject?: unknown;
@@ -1898,6 +1972,9 @@ async function createServer() {
           difficulty?: unknown;
           has_diagram?: unknown;
           diagram_description?: unknown;
+          page_number?: unknown;
+          figure_box?: unknown;
+          question_box?: unknown;
         }>;
       }>(interaction.output_text);
 
@@ -1905,24 +1982,36 @@ async function createServer() {
       const cleanedQuestions = rawQuestions
         .filter((q) => typeof q?.question_text === "string" && q.question_text.trim())
         .slice(0, 15)
-        .map((q, idx) => ({
-          number:
-            typeof q.number === "string" && q.number.trim()
-              ? q.number.trim().slice(0, 16)
-              : `Q${idx + 1}`,
-          title:
-            typeof q.title === "string" && q.title.trim()
-              ? q.title.trim().slice(0, 80)
-              : `Question ${idx + 1}`,
-          question_text: String(q.question_text).trim().slice(0, 2000),
-          difficulty:
-            q.difficulty === "easy" || q.difficulty === "hard" ? q.difficulty : "medium",
-          has_diagram: Boolean(q.has_diagram),
-          diagram_description:
-            typeof q.diagram_description === "string" && q.diagram_description.trim()
-              ? q.diagram_description.trim().slice(0, 500)
-              : "",
-        }));
+        .map((q, idx) => {
+          const figBox = normalizeBox(q.figure_box);
+          const qBox = normalizeBox(q.question_box);
+          const pageNumRaw = Number(q.page_number);
+          const pageNumber =
+            Number.isFinite(pageNumRaw) && pageNumRaw >= 1 && pageNumRaw <= 200
+              ? Math.floor(pageNumRaw)
+              : 1;
+          return {
+            number:
+              typeof q.number === "string" && q.number.trim()
+                ? q.number.trim().slice(0, 16)
+                : `Q${idx + 1}`,
+            title:
+              typeof q.title === "string" && q.title.trim()
+                ? q.title.trim().slice(0, 80)
+                : `Question ${idx + 1}`,
+            question_text: String(q.question_text).trim().slice(0, 2000),
+            difficulty:
+              q.difficulty === "easy" || q.difficulty === "hard" ? q.difficulty : "medium",
+            has_diagram: Boolean(q.has_diagram || figBox),
+            diagram_description:
+              typeof q.diagram_description === "string" && q.diagram_description.trim()
+                ? q.diagram_description.trim().slice(0, 500)
+                : "",
+            page_number: pageNumber,
+            figure_box: figBox,
+            question_box: qBox,
+          };
+        });
 
       if (cleanedQuestions.length === 0) {
         res.status(422).json({
@@ -1956,7 +2045,7 @@ async function createServer() {
     }
   });
 
-  // Solve ONE Exam Paper Question Step-by-Step with Writing Pen Manim Animation
+  // Solve ONE Exam Paper Question Step-by-Step (Real Handwriting Beat-Synced Paper Engine OR Classic Manim Paper)
   app.post("/api/solve-paper-question", async (req: Request, res: Response) => {
     try {
       const questionNumber =
@@ -1986,6 +2075,8 @@ async function createServer() {
           ? req.body.paper_style
           : "lined_paper";
       const penStyle = req.body?.pen_style === "hand_pen" ? "hand_pen" : "stylus";
+      const solverEngine: "paper_html" | "manim" =
+        req.body?.solver_engine === "manim" ? "manim" : "paper_html";
       const aspectRatio =
         req.body?.aspect_ratio === "9:16"
           ? "9:16"
@@ -1996,6 +2087,23 @@ async function createServer() {
         typeof req.body?.narration_language === "string" && req.body.narration_language.trim()
           ? req.body.narration_language.trim().slice(0, 60)
           : "English";
+
+      // Optional cropped screenshot from the uploaded exam paper
+      const rawCroppedImage =
+        typeof req.body?.cropped_image_data_url === "string"
+          ? req.body.cropped_image_data_url.trim()
+          : "";
+      let croppedImageDataUrl = "";
+      let croppedImageMime = "";
+      let croppedImageBase64 = "";
+      const imgMatch = rawCroppedImage.match(
+        /^data:(image\/(?:png|jpeg|jpg|webp));base64,([A-Za-z0-9+/=]+)$/i
+      );
+      if (imgMatch && rawCroppedImage.length <= 1_600_000) {
+        croppedImageMime = imgMatch[1].toLowerCase() === "image/jpg" ? "image/jpeg" : imgMatch[1].toLowerCase();
+        croppedImageBase64 = imgMatch[2];
+        croppedImageDataUrl = `data:${croppedImageMime};base64,${croppedImageBase64}`;
+      }
 
       if (!questionText) {
         res.status(400).json({ error: "Question text is required to solve this problem." });
@@ -2008,6 +2116,489 @@ async function createServer() {
 
       const ai = getGeminiClient();
 
+      // === PATH A: REAL HANDWRITING BEAT-SYNCED PAPER TUTOR ENGINE (Default) ===
+      if (solverEngine === "paper_html") {
+        const inputBlocks: Array<
+          | { type: "image"; mime_type: string; data: string }
+          | { type: "text"; text: string }
+        > = [];
+
+        if (croppedImageBase64 && croppedImageMime) {
+          inputBlocks.push({
+            type: "image",
+            mime_type: croppedImageMime,
+            data: croppedImageBase64,
+          });
+        }
+
+        inputBlocks.push({
+          type: "text",
+          text: [
+            `Solve this exam paper question step-by-step for the Real Handwriting Paper Tutor Engine.`,
+            ``,
+            `Paper Title: ${paperTitle}`,
+            `Subject: ${subject}`,
+            `Question Number: ${questionNumber}`,
+            `Question Topic: ${questionTitle}`,
+            `Full Question: ${questionText.slice(0, 2400)}`,
+            diagramDescription ? `Figure / Diagram Note: ${diagramDescription}` : "",
+            croppedImageDataUrl
+              ? `CROPPED EXAM FIGURE ATTACHED ABOVE: Inspect the exact image closely! Include 1 to 3 "figure_annotate" beats with accurate 0..100% annotations (circle, line, dashed_line, arrow, label, highlight_box, angle_arc) drawn DIRECTLY onto the attached figure as you explain how to read or solve it!`
+              : `NO CROPPED FIGURE ATTACHED: If this question involves geometry, angles, triangles, circles, compass constructions, graphs, forces, or charts, include 1 to 2 "geometry_draw" beats with "construction_steps" on the 640x340 drafting board so the student watches the figure being drawn step-by-step.`,
+            `Aspect Ratio: ${aspectRatio}`,
+            `Narration Language: ${narrationLanguage}`,
+            `RTL Mode: ${isRtlScript ? "true" : "false"}`,
+            ``,
+            `First verify EVERY calculation privately in "verification_scratchpad", then generate 4 to 9 crisp, beat-synced teaching beats in strictly valid JSON.`,
+          ]
+            .filter(Boolean)
+            .join("\n"),
+        });
+
+        const interaction = await runWithRetry(() =>
+          ai.interactions.create({
+            model: MODEL_ID,
+            system_instruction: REAL_PAPER_TUTOR_SYSTEM_INSTRUCTION,
+            input: inputBlocks,
+            store: false,
+            response_format: {
+              type: "text",
+              mime_type: "application/json",
+              schema: {
+                type: "object",
+                properties: {
+                  verification_scratchpad: {
+                    type: "string",
+                    description:
+                      "Private step-by-step math verification (double-check all numbers, units, and sub-parts before writing beats).",
+                  },
+                  title: {
+                    type: "string",
+                    description: "Scene title (e.g. 'Q4: Reading the Fuel Gauge & Pie Chart').",
+                  },
+                  visual_plan: {
+                    type: "string",
+                    description: "One-sentence overview of how this question is solved on paper.",
+                  },
+                  answer_summary: {
+                    type: "string",
+                    description: "Crisp verified final answer(s).",
+                  },
+                  beats: {
+                    type: "array",
+                    items: {
+                      type: "object",
+                      properties: {
+                        id: { type: "string" },
+                        kind: {
+                          type: "string",
+                          enum: [
+                            "question",
+                            "figure_intro",
+                            "figure_annotate",
+                            "geometry_draw",
+                            "step",
+                            "equation",
+                            "answer",
+                          ],
+                        },
+                        heading: {
+                          type: "string",
+                          description: "Short neat handwritten step label like 'Step 1: Find the angle' or 'Final Answer'.",
+                        },
+                        spoken_narration: {
+                          type: "string",
+                          description:
+                            "1-2 natural spoken sentences (~12-32 words) in the requested narration language explaining ONLY this beat.",
+                        },
+                        handwriting_lines: {
+                          type: "array",
+                          items: {
+                            type: "object",
+                            properties: {
+                              text: { type: "string" },
+                              tone: {
+                                type: "string",
+                                enum: ["ink", "accent", "answer", "muted"],
+                              },
+                              underline: { type: "boolean" },
+                            },
+                            required: ["text"],
+                          },
+                        },
+                        annotations: {
+                          type: "array",
+                          description:
+                            "Live pen annotations drawn directly over the cropped exam screenshot using 0..100 percentage coordinates.",
+                          items: {
+                            type: "object",
+                            properties: {
+                              type: {
+                                type: "string",
+                                enum: [
+                                  "circle",
+                                  "line",
+                                  "dashed_line",
+                                  "arrow",
+                                  "label",
+                                  "highlight_box",
+                                  "angle_arc",
+                                ],
+                              },
+                              cx: { type: "number" },
+                              cy: { type: "number" },
+                              r: { type: "number" },
+                              x: { type: "number" },
+                              y: { type: "number" },
+                              w: { type: "number" },
+                              h: { type: "number" },
+                              x1: { type: "number" },
+                              y1: { type: "number" },
+                              x2: { type: "number" },
+                              y2: { type: "number" },
+                              start_deg: { type: "number" },
+                              end_deg: { type: "number" },
+                              text: { type: "string" },
+                              label: { type: "string" },
+                              color: { type: "string" },
+                            },
+                            required: ["type"],
+                          },
+                        },
+                        construction_steps: {
+                          type: "array",
+                          description:
+                            "Geometric construction primitives drawn on the 640x340 drafting canvas (x: 40..600, y: 30..310).",
+                          items: {
+                            type: "object",
+                            properties: {
+                              type: {
+                                type: "string",
+                                enum: [
+                                  "line",
+                                  "arc",
+                                  "circle",
+                                  "dot",
+                                  "angle",
+                                  "polygon",
+                                  "text",
+                                ],
+                              },
+                              x1: { type: "number" },
+                              y1: { type: "number" },
+                              x2: { type: "number" },
+                              y2: { type: "number" },
+                              cx: { type: "number" },
+                              cy: { type: "number" },
+                              r: { type: "number" },
+                              x: { type: "number" },
+                              y: { type: "number" },
+                              start_deg: { type: "number" },
+                              end_deg: { type: "number" },
+                              dashed: { type: "boolean" },
+                              compass_tick: { type: "boolean" },
+                              points: {
+                                type: "array",
+                                items: {
+                                  type: "array",
+                                  items: { type: "number" },
+                                },
+                              },
+                              text: { type: "string" },
+                              label: { type: "string" },
+                              color: { type: "string" },
+                              fill: { type: "string" },
+                            },
+                            required: ["type"],
+                          },
+                        },
+                      },
+                      required: ["id", "kind", "spoken_narration"],
+                    },
+                  },
+                },
+                required: [
+                  "verification_scratchpad",
+                  "title",
+                  "visual_plan",
+                  "answer_summary",
+                  "beats",
+                ],
+              },
+            },
+          })
+        );
+
+        const parsed = parseJsonPayload<{
+          title?: unknown;
+          visual_plan?: unknown;
+          answer_summary?: unknown;
+          beats?: unknown[];
+        }>(interaction.output_text);
+
+        const clampNum = (v: unknown, min: number, max: number, fallback: number): number => {
+          const n = Number(v);
+          return Number.isFinite(n) ? Math.max(min, Math.min(max, n)) : fallback;
+        };
+
+        const sanitizeColor = (v: unknown): string | undefined => {
+          if (typeof v !== "string") return undefined;
+          const t = v.trim();
+          return /^#[0-9a-fA-F]{3,8}$/.test(t) ? t : undefined;
+        };
+
+        const allowedKinds = new Set<PaperSolutionBeat["kind"]>([
+          "question",
+          "figure_intro",
+          "figure_annotate",
+          "geometry_draw",
+          "step",
+          "equation",
+          "answer",
+        ]);
+
+        const rawBeats = Array.isArray(parsed.beats) ? parsed.beats : [];
+        const cleanBeats: PaperSolutionBeat[] = [];
+
+        for (let i = 0; i < rawBeats.length && cleanBeats.length < 12; i++) {
+          const b = rawBeats[i] as Record<string, unknown>;
+          if (!b || typeof b !== "object") continue;
+          const spoken =
+            typeof b.spoken_narration === "string" ? b.spoken_narration.trim().slice(0, 600) : "";
+          if (!spoken) continue;
+
+          const kindRaw = typeof b.kind === "string" ? (b.kind as PaperSolutionBeat["kind"]) : "step";
+          const kind: PaperSolutionBeat["kind"] = allowedKinds.has(kindRaw) ? kindRaw : "step";
+
+          const lines: PaperHandwritingLine[] = [];
+          if (Array.isArray(b.handwriting_lines)) {
+            for (const rawLine of b.handwriting_lines.slice(0, 6)) {
+              const l = rawLine as Record<string, unknown>;
+              const txt = typeof l?.text === "string" ? l.text.trim().slice(0, 140) : "";
+              if (!txt) continue;
+              const tone =
+                l.tone === "accent" || l.tone === "answer" || l.tone === "muted" ? l.tone : "ink";
+              lines.push({
+                text: txt,
+                tone,
+                underline: Boolean(l.underline),
+              });
+            }
+          }
+
+          const annotations: PaperAnnotationItem[] = [];
+          if (croppedImageDataUrl && Array.isArray(b.annotations)) {
+            for (const rawAnn of b.annotations.slice(0, 8)) {
+              const a = rawAnn as Record<string, unknown>;
+              if (!a || typeof a.type !== "string") continue;
+              const color = sanitizeColor(a.color);
+              const label = typeof a.label === "string" ? a.label.trim().slice(0, 48) : undefined;
+              if (a.type === "circle") {
+                annotations.push({
+                  type: "circle",
+                  cx: clampNum(a.cx, 2, 98, 50),
+                  cy: clampNum(a.cy, 2, 98, 50),
+                  r: clampNum(a.r, 2, 42, 7),
+                  color,
+                  label,
+                });
+              } else if (a.type === "line" || a.type === "dashed_line" || a.type === "arrow") {
+                annotations.push({
+                  type: a.type,
+                  x1: clampNum(a.x1, 1, 99, 15),
+                  y1: clampNum(a.y1, 1, 99, 50),
+                  x2: clampNum(a.x2, 1, 99, 85),
+                  y2: clampNum(a.y2, 1, 99, 50),
+                  color,
+                  label,
+                });
+              } else if (a.type === "label") {
+                const text = typeof a.text === "string" ? a.text.trim().slice(0, 60) : "";
+                if (text) {
+                  annotations.push({
+                    type: "label",
+                    x: clampNum(a.x, 3, 95, 50),
+                    y: clampNum(a.y, 5, 96, 50),
+                    text,
+                    color,
+                  });
+                }
+              } else if (a.type === "highlight_box") {
+                annotations.push({
+                  type: "highlight_box",
+                  x: clampNum(a.x, 1, 95, 20),
+                  y: clampNum(a.y, 1, 95, 20),
+                  w: clampNum(a.w, 3, 96, 20),
+                  h: clampNum(a.h, 3, 96, 12),
+                  color,
+                });
+              } else if (a.type === "angle_arc") {
+                annotations.push({
+                  type: "angle_arc",
+                  cx: clampNum(a.cx, 4, 96, 50),
+                  cy: clampNum(a.cy, 4, 96, 50),
+                  r: clampNum(a.r, 3, 35, 10),
+                  start_deg: clampNum(a.start_deg, -360, 360, 0),
+                  end_deg: clampNum(a.end_deg, -360, 360, 60),
+                  color,
+                  label,
+                });
+              }
+            }
+          }
+
+          const constructionSteps: PaperConstructionItem[] = [];
+          if (!croppedImageDataUrl && Array.isArray(b.construction_steps)) {
+            for (const rawStep of b.construction_steps.slice(0, 12)) {
+              const s = rawStep as Record<string, unknown>;
+              if (!s || typeof s.type !== "string") continue;
+              const color = sanitizeColor(s.color);
+              const fill = sanitizeColor(s.fill);
+              const label = typeof s.label === "string" ? s.label.trim().slice(0, 48) : undefined;
+              if (s.type === "line") {
+                constructionSteps.push({
+                  type: "line",
+                  x1: clampNum(s.x1, 15, 625, 80),
+                  y1: clampNum(s.y1, 15, 325, 260),
+                  x2: clampNum(s.x2, 15, 625, 520),
+                  y2: clampNum(s.y2, 15, 325, 260),
+                  color,
+                  dashed: Boolean(s.dashed),
+                  label,
+                });
+              } else if (s.type === "arc") {
+                constructionSteps.push({
+                  type: "arc",
+                  cx: clampNum(s.cx, 20, 620, 320),
+                  cy: clampNum(s.cy, 20, 320, 180),
+                  r: clampNum(s.r, 12, 260, 90),
+                  start_deg: clampNum(s.start_deg, -360, 360, -40),
+                  end_deg: clampNum(s.end_deg, -360, 360, 40),
+                  color,
+                  compass_tick: s.compass_tick !== false,
+                  label,
+                });
+              } else if (s.type === "circle") {
+                constructionSteps.push({
+                  type: "circle",
+                  cx: clampNum(s.cx, 20, 620, 320),
+                  cy: clampNum(s.cy, 20, 320, 170),
+                  r: clampNum(s.r, 10, 150, 80),
+                  color,
+                  fill,
+                  label,
+                });
+              } else if (s.type === "dot") {
+                constructionSteps.push({
+                  type: "dot",
+                  x: clampNum(s.x, 15, 625, 320),
+                  y: clampNum(s.y, 15, 325, 170),
+                  color,
+                  label,
+                });
+              } else if (s.type === "angle") {
+                constructionSteps.push({
+                  type: "angle",
+                  cx: clampNum(s.cx, 20, 620, 200),
+                  cy: clampNum(s.cy, 20, 320, 240),
+                  r: clampNum(s.r, 12, 90, 36),
+                  start_deg: clampNum(s.start_deg, -360, 360, -60),
+                  end_deg: clampNum(s.end_deg, -360, 360, 0),
+                  color,
+                  label,
+                });
+              } else if (s.type === "polygon" && Array.isArray(s.points) && s.points.length >= 3) {
+                const pts: Array<[number, number]> = [];
+                for (const pt of s.points.slice(0, 12)) {
+                  if (Array.isArray(pt) && pt.length >= 2) {
+                    pts.push([clampNum(pt[0], 15, 625, 320), clampNum(pt[1], 15, 325, 170)]);
+                  }
+                }
+                if (pts.length >= 3) {
+                  constructionSteps.push({ type: "polygon", points: pts, color, fill });
+                }
+              } else if (s.type === "text") {
+                const text = typeof s.text === "string" ? s.text.trim().slice(0, 60) : "";
+                if (text) {
+                  constructionSteps.push({
+                    type: "text",
+                    x: clampNum(s.x, 15, 615, 320),
+                    y: clampNum(s.y, 18, 325, 170),
+                    text,
+                    color,
+                  });
+                }
+              }
+            }
+          }
+
+          cleanBeats.push({
+            id: typeof b.id === "string" && b.id.trim() ? b.id.trim().slice(0, 32) : `beat_${i + 1}`,
+            kind,
+            heading: typeof b.heading === "string" && b.heading.trim() ? b.heading.trim().slice(0, 90) : undefined,
+            spoken_narration: spoken,
+            handwriting_lines: lines.length > 0 ? lines : undefined,
+            annotations: annotations.length > 0 ? annotations : undefined,
+            construction_steps: constructionSteps.length > 0 ? constructionSteps : undefined,
+          });
+        }
+
+        if (cleanBeats.length === 0) {
+          res.status(502).json({
+            error: `Gemini returned an empty paper walkthrough for ${questionNumber}. Please try again.`,
+          });
+          return;
+        }
+
+        const hasConstruction = cleanBeats.some(
+          (b) => Array.isArray(b.construction_steps) && b.construction_steps.length > 0
+        );
+        const figureMode: "cropped_image" | "geometric_construction" | "none" = croppedImageDataUrl
+          ? "cropped_image"
+          : hasConstruction
+            ? "geometric_construction"
+            : "none";
+
+        const compiledHtml = buildRealPaperHtml({
+          paperTitle,
+          questionNumber,
+          questionTitle,
+          questionText,
+          paperStyle,
+          penStyle,
+          aspectRatio,
+          isRtl: isRtlScript,
+          figureMode,
+          croppedImageDataUrl: croppedImageDataUrl || undefined,
+          beats: cleanBeats,
+        });
+
+        const narrationBeats = cleanBeats.map((b) => b.spoken_narration);
+        const joinedNarration = narrationBeats.join(" ");
+
+        res.json({
+          title:
+            typeof parsed.title === "string" && parsed.title.trim()
+              ? parsed.title.trim()
+              : `${questionNumber}: ${questionTitle}`,
+          role: "derivation",
+          engine: "motion_html",
+          scene_type: "2d",
+          visual_engine: "manim_2d",
+          visual_plan:
+            typeof parsed.visual_plan === "string" && parsed.visual_plan.trim()
+              ? parsed.visual_plan.trim()
+              : `Beat-synced real handwriting solution on ${paperStyle} for ${questionNumber}.`,
+          answer_summary:
+            typeof parsed.answer_summary === "string" ? parsed.answer_summary.trim() : "",
+          narration: joinedNarration,
+          narration_beats: narrationBeats,
+          manim_code: compiledHtml,
+        });
+        return;
+      }
+
+      // === PATH B: CLASSIC MANIM PAPER & PEN ENGINE ===
       const interaction = await runWithRetry(() =>
         ai.interactions.create({
           model: MODEL_ID,
@@ -2027,7 +2618,7 @@ async function createServer() {
             `Aspect Ratio: ${aspectRatio}`,
             `Narration Language: ${narrationLanguage}`,
             ``,
-            `Remember: use MovingCameraScene, setup_paper(...), build_writing_pen(...), paper_text(...), scroll_paper_if_needed(...), pen_write(...), pen_draw(...), and pen_box_answer(...).`,
+            `Remember: first verify all math privately in verification_scratchpad, then use MovingCameraScene, setup_paper(...), build_writing_pen(...), paper_text(...), scroll_paper_if_needed(...), pen_write(...), pen_draw(...), and pen_box_answer(...).`,
             `Return strictly valid JSON matching the schema.`,
           ]
             .filter(Boolean)
@@ -2039,6 +2630,10 @@ async function createServer() {
             schema: {
               type: "object",
               properties: {
+                verification_scratchpad: {
+                  type: "string",
+                  description: "Private double-checked math working before generating narration and code.",
+                },
                 title: {
                   type: "string",
                   description: "Scene title (e.g. 'Q1: Solve Quadratic Equation').",
@@ -2062,7 +2657,14 @@ async function createServer() {
                     "Complete Manim CE Python script defining class GeneratedScene(MovingCameraScene) using the Paper & Pen helpers.",
                 },
               },
-              required: ["title", "visual_plan", "answer_summary", "narration", "manim_code"],
+              required: [
+                "verification_scratchpad",
+                "title",
+                "visual_plan",
+                "answer_summary",
+                "narration",
+                "manim_code",
+              ],
             },
           },
         })
@@ -2096,6 +2698,7 @@ async function createServer() {
             ? parsed.title.trim()
             : `${questionNumber}: ${questionTitle}`,
         role: "derivation",
+        engine: "manim",
         scene_type: "2d",
         visual_engine: "manim_2d",
         visual_plan:

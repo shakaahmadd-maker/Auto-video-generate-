@@ -21,6 +21,11 @@ import {
   saveVideoToLibrary,
 } from "./utils/videoLibrary";
 import {
+  cropRegionFromPageImage,
+  isValidBoundingBox,
+  renderPaperFileToPageImages,
+} from "./utils/pdfPageRenderer";
+import {
   VOICE_OPTIONS,
   type AspectRatio,
   type BatchQueueItem,
@@ -30,6 +35,8 @@ import {
   type GeminiVoiceId,
   type HistoryItem,
   type LessonScene,
+  type PaperBoundingBox,
+  type PaperSolverEngine,
   type PaperStyle,
   type ParsedPaperData,
   type PenStyle,
@@ -158,6 +165,9 @@ function normalizeScene(raw: Partial<LessonScene>, idx: number): LessonScene {
     visualEngine,
     visualPlan: typeof raw?.visualPlan === "string" ? raw.visualPlan : "",
     narration: typeof raw?.narration === "string" ? raw.narration : "",
+    narrationBeats: Array.isArray(raw?.narrationBeats)
+      ? raw.narrationBeats.map((b) => String(b)).filter(Boolean)
+      : undefined,
     manimCode: typeof raw?.manimCode === "string" ? raw.manimCode : "",
     svgDiagram: typeof raw?.svgDiagram === "string" ? raw.svgDiagram : undefined,
     scene3DSpec: raw?.scene3DSpec,
@@ -442,8 +452,9 @@ export default function App() {
 
   // PDF Exam Paper Solver + Writing Pen State
   const [parsedPaper, setParsedPaper] = useState<ParsedPaperData | null>(null);
+  const [paperSolverEngine, setPaperSolverEngine] = useState<PaperSolverEngine>("paper_html");
   const [paperStyle, setPaperStyle] = useState<PaperStyle>("lined_paper");
-  const [penStyle, setPenStyle] = useState<PenStyle>("stylus");
+  const [penStyle, setPenStyle] = useState<PenStyle>("hand_pen");
   const [paperOutputMode, setPaperOutputMode] = useState<"combined_lesson" | "separate_queue">(
     "combined_lesson"
   );
@@ -640,11 +651,17 @@ export default function App() {
           supportsMulti = caps.includes("multi_scene");
           supportsPhase2 = caps.includes("phase2_science_packs");
           const supportsHybrid = caps.includes("hybrid_motion_html");
+          const supportsPaperTutor = caps.includes("beat_synced_paper_tutor");
 
-          if (supportsHybrid) {
+          if (supportsPaperTutor) {
             const hasPlaywright = info?.tools?.playwright !== false;
             capsMessage = hasPlaywright
-              ? "Connected — v4.0 Hybrid Engine ready (Manim + Motion HTML)"
+              ? "Connected — v4.1 Hybrid & Real Paper Engine ready (Beat-Synced)"
+              : "Connected — v4.1 API (redeploy Dockerfile with Playwright)";
+          } else if (supportsHybrid) {
+            const hasPlaywright = info?.tools?.playwright !== false;
+            capsMessage = hasPlaywright
+              ? "Connected — v4.0 Hybrid Engine ready (update to v4.1 for beat-synced paper audio)"
               : "Connected — v4.0 Hybrid API (redeploy Dockerfile with Playwright for Motion HTML)";
           } else if (supportsPhase2) {
             const packs: string[] = [];
@@ -1660,7 +1677,8 @@ export default function App() {
     clipCode: string,
     sceneIdxForError: number | null,
     svgDiagram?: string,
-    clipEngine: RenderEngine = "manim"
+    clipEngine: RenderEngine = "manim",
+    narrationBeats?: string[]
   ) => {
     const base = normalizeUrl(backendUrl);
     if (!base) {
@@ -1696,8 +1714,14 @@ export default function App() {
         controller.signal
       );
 
+      const cleanedBeats =
+        Array.isArray(narrationBeats) && narrationBeats.length >= 2
+          ? narrationBeats.map((b) => sanitizeNarrationForTts(b) || b)
+          : null;
+
       const payload = {
         narration: cleanedNarration || clipNarration,
+        narration_beats: cleanedBeats,
         manim_code: clipCode,
         engine: clipEngine,
         html_code: clipEngine === "motion_html" ? clipCode : null,
@@ -1911,11 +1935,17 @@ export default function App() {
           }
 
           const sceneEngine: RenderEngine = workingScenes[i].engine ?? "manim";
+          const sceneBeats =
+            Array.isArray(workingScenes[i].narrationBeats) &&
+            workingScenes[i].narrationBeats!.length >= 2
+              ? workingScenes[i].narrationBeats!.map((b) => sanitizeNarrationForTts(b) || b)
+              : null;
 
           const outcome = await renderSceneClipOnBackend(
             base,
             {
               narration: cleanedNarration || workingScenes[i].narration,
+              narration_beats: sceneBeats,
               manim_code: currentCode,
               engine: sceneEngine,
               html_code: sceneEngine === "motion_html" ? currentCode : null,
@@ -2317,11 +2347,17 @@ export default function App() {
             }
 
             const sceneEngine: RenderEngine = workingScenes[sIdx].engine ?? "manim";
+            const batchSceneBeats =
+              Array.isArray(workingScenes[sIdx].narrationBeats) &&
+              workingScenes[sIdx].narrationBeats!.length >= 2
+                ? workingScenes[sIdx].narrationBeats!.map((b) => sanitizeNarrationForTts(b) || b)
+                : null;
 
             const outcome = await renderSceneClipOnBackend(
               base,
               {
                 narration: cleanedSceneNar || workingScenes[sIdx].narration,
+                narration_beats: batchSceneBeats,
                 manim_code: currentCode,
                 engine: sceneEngine,
                 html_code: sceneEngine === "motion_html" ? currentCode : null,
@@ -2657,7 +2693,8 @@ export default function App() {
       active.manimCode,
       activeSceneIndex,
       active.svgDiagram,
-      active.engine ?? "manim"
+      active.engine ?? "manim",
+      active.narrationBeats
     );
   };
 
@@ -2888,23 +2925,60 @@ export default function App() {
   };
 
   // PDF / Exam Paper Upload & Extraction Handlers
-  const applyParsedPaperPayload = (data: Record<string, unknown>, fallbackName: string) => {
+  const applyParsedPaperPayload = async (
+    data: Record<string, unknown>,
+    fallbackName: string,
+    pageImages: string[] = []
+  ) => {
     const rawList = Array.isArray(data.questions) ? data.questions : [];
-    const questions: ExtractedPaperQuestion[] = rawList.map((q: unknown, idx: number) => {
-      const rec = (q && typeof q === "object" ? q : {}) as Record<string, unknown>;
-      return {
-        id: createId("pq"),
-        number: typeof rec.number === "string" && rec.number.trim() ? rec.number.trim() : `Q${idx + 1}`,
-        title: typeof rec.title === "string" && rec.title.trim() ? rec.title.trim() : `Question ${idx + 1}`,
-        questionText: typeof rec.question_text === "string" ? rec.question_text.trim() : "",
-        difficulty:
-          rec.difficulty === "easy" || rec.difficulty === "hard" ? rec.difficulty : "medium",
-        hasDiagram: Boolean(rec.has_diagram),
-        diagramDescription:
-          typeof rec.diagram_description === "string" ? rec.diagram_description.trim() : "",
-        selected: true,
-      };
-    });
+    const questions: ExtractedPaperQuestion[] = await Promise.all(
+      rawList.map(async (q: unknown, idx: number) => {
+        const rec = (q && typeof q === "object" ? q : {}) as Record<string, unknown>;
+        const pageNumRaw = Number(rec.page_number);
+        const pageNumber =
+          Number.isFinite(pageNumRaw) && pageNumRaw >= 1
+            ? Math.min(Math.max(1, Math.floor(pageNumRaw)), Math.max(1, pageImages.length || 1))
+            : 1;
+        const figureBox: PaperBoundingBox | undefined = isValidBoundingBox(rec.figure_box)
+          ? rec.figure_box
+          : undefined;
+        const questionBox: PaperBoundingBox | undefined = isValidBoundingBox(rec.question_box)
+          ? rec.question_box
+          : undefined;
+
+        let croppedImageDataUrl: string | undefined;
+        const targetPageImg = pageImages[pageNumber - 1];
+        if (targetPageImg && figureBox) {
+          try {
+            croppedImageDataUrl = await cropRegionFromPageImage(targetPageImg, figureBox);
+          } catch {
+            // Non-fatal: user can still manually crop with Adjust Crop
+          }
+        }
+
+        return {
+          id: createId("pq"),
+          number:
+            typeof rec.number === "string" && rec.number.trim() ? rec.number.trim() : `Q${idx + 1}`,
+          title:
+            typeof rec.title === "string" && rec.title.trim()
+              ? rec.title.trim()
+              : `Question ${idx + 1}`,
+          questionText: typeof rec.question_text === "string" ? rec.question_text.trim() : "",
+          difficulty:
+            rec.difficulty === "easy" || rec.difficulty === "hard" ? rec.difficulty : "medium",
+          hasDiagram: Boolean(rec.has_diagram || figureBox),
+          diagramDescription:
+            typeof rec.diagram_description === "string" ? rec.diagram_description.trim() : "",
+          pageNumber,
+          figureBox,
+          questionBox,
+          croppedImageDataUrl,
+          includeCroppedImage: Boolean(croppedImageDataUrl),
+          selected: true,
+        };
+      })
+    );
 
     const detectedSubj = (typeof data.detected_subject === "string"
       ? data.detected_subject
@@ -2926,6 +3000,7 @@ export default function App() {
           ? data.summary.trim()
           : `Extracted ${questions.length} question(s) ready for step-by-step solving.`,
       questions,
+      pageImages: pageImages.length > 0 ? pageImages : undefined,
     });
     if (detectedSubj !== "auto") {
       setSubject(detectedSubj);
@@ -2958,6 +3033,9 @@ export default function App() {
     setSolvePaperError(null);
 
     try {
+      // Rasterize PDF/image pages locally in parallel with Gemini paper analysis for instant figure cropping
+      const pageImagesPromise = renderPaperFileToPageImages(file).catch(() => [] as string[]);
+
       const dataUrl = await new Promise<string>((resolve, reject) => {
         const reader = new FileReader();
         reader.onload = () => resolve(String(reader.result ?? ""));
@@ -2965,15 +3043,18 @@ export default function App() {
         reader.readAsDataURL(file);
       });
 
-      const resp = await fetch("/api/parse-paper", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          file_base64: dataUrl,
-          mime_type: mime,
-          file_name: file.name,
+      const [resp, pageImages] = await Promise.all([
+        fetch("/api/parse-paper", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            file_base64: dataUrl,
+            mime_type: mime,
+            file_name: file.name,
+          }),
         }),
-      });
+        pageImagesPromise,
+      ]);
       const data = await resp.json().catch(() => ({}));
       if (!resp.ok) {
         throw new Error(
@@ -2982,7 +3063,7 @@ export default function App() {
             : `Paper analysis failed with HTTP ${resp.status}.`
         );
       }
-      applyParsedPaperPayload(data, file.name);
+      await applyParsedPaperPayload(data, file.name, pageImages);
     } catch (err) {
       setParsePaperError(
         err instanceof Error ? err.message : "Could not analyze the uploaded paper."
@@ -3015,7 +3096,7 @@ export default function App() {
             : `Question extraction failed with HTTP ${resp.status}.`
         );
       }
-      applyParsedPaperPayload(data, "Pasted Exam Paper");
+      await applyParsedPaperPayload(data, "Pasted Exam Paper", []);
     } catch (err) {
       setParsePaperError(
         err instanceof Error ? err.message : "Could not extract questions from the pasted text."
@@ -3061,6 +3142,13 @@ export default function App() {
           completedAnswers: [...completedAnswers],
         });
 
+        const croppedImgForSolve =
+          paperSolverEngine === "paper_html" &&
+          q.includeCroppedImage !== false &&
+          q.croppedImageDataUrl
+            ? q.croppedImageDataUrl
+            : undefined;
+
         const resp = await fetch("/api/solve-paper-question", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -3072,10 +3160,12 @@ export default function App() {
             diagram_description: q.hasDiagram ? q.diagramDescription ?? "" : "",
             paper_title: parsedPaper.paperTitle,
             subject: activeSubj,
+            solver_engine: paperSolverEngine,
             paper_style: paperStyle,
             pen_style: penStyle,
             aspect_ratio: aspectRatio,
             narration_language: narrationLanguage,
+            cropped_image_data_url: croppedImgForSolve,
           }),
         });
 
@@ -3088,6 +3178,12 @@ export default function App() {
           );
         }
 
+        const resolvedEngine: RenderEngine =
+          data.engine === "motion_html" ? "motion_html" : "manim";
+        const resolvedBeats = Array.isArray(data.narration_beats)
+          ? data.narration_beats.map((b: unknown) => String(b)).filter(Boolean)
+          : undefined;
+
         const sceneObj: LessonScene = {
           id: createId("scene"),
           title:
@@ -3095,6 +3191,7 @@ export default function App() {
               ? data.title.trim()
               : `${q.number}: ${q.title}`,
           role: "derivation",
+          engine: resolvedEngine,
           sceneType: "2d",
           visualEngine: "manim_2d",
           visualPlan:
@@ -3102,6 +3199,7 @@ export default function App() {
               ? data.visual_plan.trim()
               : `Step-by-step writing-pen solution for ${q.number}.`,
           narration: String(data.narration ?? "").trim(),
+          narrationBeats: resolvedBeats,
           manimCode: String(data.manim_code ?? "").trim(),
         };
 
@@ -3133,7 +3231,7 @@ export default function App() {
           const itemTitle = `${parsedPaper.paperTitle} — ${sc.title}`;
           newHistoryItems.push({
             id: projId,
-            mode: "single",
+            mode: "lesson",
             topic: q.questionText,
             lessonTitle: itemTitle,
             subject: activeSubj,
@@ -3149,16 +3247,17 @@ export default function App() {
             enable3D: false,
             enableSciencePacks: false,
             subtitles,
+            singleEngine: sc.engine,
             narration: sc.narration,
             manimCode: sc.manimCode,
-            scenes: [],
+            scenes: [sc],
             createdAt: now,
             updatedAt: now,
           });
           newQueueItems.push({
             id: createId("batch"),
             projectId: projId,
-            mode: "single",
+            mode: "lesson",
             topic: q.questionText,
             lessonTitle: itemTitle,
             subject: activeSubj,
@@ -3172,8 +3271,10 @@ export default function App() {
             quality,
             aspectRatio,
             subtitles,
+            singleEngine: sc.engine,
             status: "pending",
             sceneCount: 1,
+            scenes: [sc],
             narration: sc.narration,
             manimCode: sc.manimCode,
             createdAt: now,
@@ -3205,6 +3306,7 @@ export default function App() {
           enable3D: false,
           enableSciencePacks: false,
           subtitles,
+          singleEngine: solvedScenes[0].engine,
           narration: solvedScenes[0].narration,
           manimCode: solvedScenes[0].manimCode,
           scenes: solvedScenes,
@@ -3217,13 +3319,16 @@ export default function App() {
         setSubject(activeSubj);
         setScenes(solvedScenes);
         setActiveSceneIndex(0);
+        setSingleEngine(solvedScenes[0].engine ?? "manim");
         setNarration(solvedScenes[0].narration);
         setManimCode(solvedScenes[0].manimCode);
         setActiveProjectId(newId);
         setHistory((prev) => [newItem, ...prev].slice(0, 50));
         replaceBlobUrl(null);
         setFixSummary(
-          `Solved ${solvedScenes.length} paper question(s) with Writing Pen animation! Review any step below or click Render Full Lesson.`
+          paperSolverEngine === "paper_html"
+            ? `Solved ${solvedScenes.length} question(s) with Real Handwriting Paper & Beat-Sync! Preview the live animated paper below or click Render Full Lesson.`
+            : `Solved ${solvedScenes.length} paper question(s) with Classic Manim Writing Pen! Review any step below or click Render Full Lesson.`
         );
         setActiveTab("editor");
         setMobileView("workspace");
@@ -3674,6 +3779,8 @@ export default function App() {
             {activeTab === "paper" && (
               <PdfPaperSolverTab
                 parsedPaper={parsedPaper}
+                solverEngine={paperSolverEngine}
+                onSolverEngineChange={setPaperSolverEngine}
                 paperStyle={paperStyle}
                 onPaperStyleChange={setPaperStyle}
                 penStyle={penStyle}

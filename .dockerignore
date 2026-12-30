@@ -1,6 +1,7 @@
 node_modules
 dist
-renderer
+renderer/__pycache__
+renderer/*.pyc
 .git
 .env
 .env.local

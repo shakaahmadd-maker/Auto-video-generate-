@@ -9,6 +9,7 @@ import asyncio
 import base64
 import glob
 import importlib.util
+import json
 import os
 import re
 import shutil
@@ -25,7 +26,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel
 
-app = FastAPI(title="ManimStudio Hybrid Free Render Engine", version="4.0.0")
+app = FastAPI(title="ManimStudio Hybrid Free Render Engine", version="4.1.0")
 
 cors_raw = os.getenv("CORS_ORIGINS", "*").strip()
 allow_origins = ["*"] if cors_raw == "*" else [o.strip() for o in cors_raw.split(",") if o.strip()]
@@ -60,6 +61,7 @@ JOBS: dict[str, dict] = {}
 
 class RenderRequest(BaseModel):
     narration: str
+    narration_beats: Optional[List[str]] = None
     manim_code: str = ""
     engine: Literal["manim", "motion_html"] = "manim"
     html_code: Optional[str] = None
@@ -366,6 +368,194 @@ async def _generate_edge_tts_with_srt(
     return _probe_duration(audio_out)
 
 
+async def _generate_edge_tts_beats_with_srt(
+    beats: List[str],
+    voice: str,
+    audio_out: Path,
+    srt_out: Path,
+    work_dir: Path,
+    rate: str = "+0%",
+    pitch: str = "+0Hz",
+) -> tuple[float, List[int]]:
+    """Synthesizes Edge-TTS beat-by-beat with natural pauses and exact millisecond timing for synced paper writing."""
+    safe_rate = _normalize_edge_rate(rate)
+    safe_pitch = _normalize_edge_pitch(pitch)
+    wav_segments: List[Path] = []
+    beat_durations_ms: List[int] = []
+    srt_lines: List[str] = []
+    srt_idx = 1
+    cumulative_sec = 0.0
+
+    for b_idx, raw_beat in enumerate(beats):
+        cleaned = _sanitize_tts_text(raw_beat)
+        pause_sec = 0.55 if b_idx == len(beats) - 1 else 0.38
+        seg_wav = work_dir / f"beat_{b_idx:03d}.wav"
+
+        if not cleaned or not re.search(r"[\w\u0600-\u06FF\u0900-\u097F\u3040-\u30FF\u4E00-\u9FFF]", cleaned):
+            # Generate brief silent pause for empty/visual-only beat
+            sil_dur = 2.0
+            sil_cmd = [
+                "ffmpeg",
+                "-y",
+                "-f",
+                "lavfi",
+                "-i",
+                "anullsrc=r=44100:cl=stereo",
+                "-t",
+                f"{sil_dur:.2f}",
+                "-c:a",
+                "pcm_s16le",
+                str(seg_wav),
+            ]
+            await asyncio.to_thread(_run_cmd, sil_cmd, str(work_dir), 30)
+            wav_segments.append(seg_wav)
+            beat_durations_ms.append(int(round(sil_dur * 1000)))
+            cumulative_sec += sil_dur
+            continue
+
+        raw_mp3 = work_dir / f"beat_{b_idx:03d}.mp3"
+        candidates = _build_tts_voice_candidates(cleaned, voice)
+        last_error: Optional[Exception] = None
+        words: List[tuple[float, float, str]] = []
+        sentences: List[tuple[float, float, str]] = []
+
+        for idx_candidate, candidate_voice in enumerate(candidates):
+            try:
+                communicate = edge_tts.Communicate(
+                    text=cleaned,
+                    voice=candidate_voice,
+                    rate=safe_rate,
+                    pitch=safe_pitch,
+                )
+                words = []
+                sentences = []
+                audio_bytes = 0
+
+                with open(raw_mp3, "wb") as f_mp3:
+                    async for chunk in communicate.stream():
+                        ctype = chunk.get("type")
+                        if ctype == "audio":
+                            data = chunk.get("data", b"")
+                            if data:
+                                f_mp3.write(data)
+                                audio_bytes += len(data)
+                        elif ctype == "WordBoundary":
+                            s_sec = chunk["offset"] / 10_000_000
+                            d_sec = chunk["duration"] / 10_000_000
+                            words.append((s_sec, s_sec + d_sec, chunk["text"]))
+                        elif ctype == "SentenceBoundary":
+                            s_sec = chunk["offset"] / 10_000_000
+                            d_sec = chunk["duration"] / 10_000_000
+                            sentences.append((s_sec, s_sec + d_sec, chunk["text"]))
+
+                if audio_bytes > 0:
+                    last_error = None
+                    break
+                last_error = RuntimeError(f"Voice '{candidate_voice}' returned 0 audio bytes.")
+            except Exception as exc:
+                last_error = exc
+                if idx_candidate < len(candidates) - 1:
+                    await asyncio.sleep(0.3)
+
+        if last_error is not None or not raw_mp3.exists() or raw_mp3.stat().st_size == 0:
+            raise HTTPException(
+                status_code=422,
+                detail=(
+                    f"Voiceover (Edge-TTS) failed on beat {b_idx + 1} for voice '{voice}': "
+                    f"{type(last_error).__name__ if last_error else 'NoAudioReceived'}: "
+                    f"{str(last_error) if last_error else 'No audio returned'}."
+                ),
+            )
+
+        # Decode beat MP3 to uniform 44.1kHz stereo WAV + clean natural breath pause
+        pad_cmd = [
+            "ffmpeg",
+            "-y",
+            "-i",
+            str(raw_mp3),
+            "-af",
+            f"apad=pad_dur={pause_sec:.2f}",
+            "-ar",
+            "44100",
+            "-ac",
+            "2",
+            "-c:a",
+            "pcm_s16le",
+            str(seg_wav),
+        ]
+        pad_res = await asyncio.to_thread(_run_cmd, pad_cmd, str(work_dir), 60)
+        if pad_res.returncode != 0 or not seg_wav.exists():
+            raise HTTPException(
+                status_code=500,
+                detail=f"FFmpeg beat audio prep failed on beat {b_idx + 1}: {(pad_res.stderr or '')[-800:]}",
+            )
+
+        seg_dur = _probe_duration(seg_wav)
+        beat_durations_ms.append(max(900, int(round(seg_dur * 1000))))
+        wav_segments.append(seg_wav)
+
+        # Append time-shifted SRT cues for this beat
+        if words:
+            chunk_size = 6
+            for i in range(0, len(words), chunk_size):
+                group = words[i : i + chunk_size]
+                if not group:
+                    continue
+                start_t = cumulative_sec + group[0][0]
+                end_t = cumulative_sec + group[-1][1]
+                caption = " ".join(w[2] for w in group)
+                srt_lines.append(
+                    f"{srt_idx}\n{_format_srt_time(start_t)} --> {_format_srt_time(end_t)}\n{caption}\n"
+                )
+                srt_idx += 1
+        elif sentences:
+            for start_t, end_t, caption in sentences:
+                srt_lines.append(
+                    f"{srt_idx}\n{_format_srt_time(cumulative_sec + start_t)} --> {_format_srt_time(cumulative_sec + end_t)}\n{caption}\n"
+                )
+                srt_idx += 1
+        else:
+            srt_lines.append(
+                f"{srt_idx}\n{_format_srt_time(cumulative_sec)} --> {_format_srt_time(cumulative_sec + max(0.4, seg_dur - pause_sec))}\n{cleaned}\n"
+            )
+            srt_idx += 1
+
+        cumulative_sec += seg_dur
+
+    if not wav_segments:
+        raise HTTPException(status_code=422, detail="No valid narration beats to synthesize.")
+
+    concat_list = work_dir / "beats_concat.txt"
+    concat_lines = [
+        f"file '{str(p).replace(chr(39), chr(39) + chr(92) + chr(39) + chr(39))}'"
+        for p in wav_segments
+    ]
+    concat_list.write_text("\n".join(concat_lines), encoding="utf-8")
+
+    concat_cmd = [
+        "ffmpeg",
+        "-y",
+        "-f",
+        "concat",
+        "-safe",
+        "0",
+        "-i",
+        str(concat_list),
+        "-c:a",
+        "pcm_s16le",
+        str(audio_out),
+    ]
+    c_res = await asyncio.to_thread(_run_cmd, concat_cmd, str(work_dir), 120)
+    if c_res.returncode != 0 or not audio_out.exists():
+        raise HTTPException(
+            status_code=500,
+            detail=f"FFmpeg beat audio concat failed: {(c_res.stderr or '')[-1200:]}",
+        )
+
+    srt_out.write_text("\n".join(srt_lines), encoding="utf-8")
+    return (_probe_duration(audio_out), beat_durations_ms)
+
+
 def _resolution_for(quality: str, aspect_ratio: str) -> tuple[int, int, int]:
     if aspect_ratio == "9:16":
         return (480, 854, 15) if quality == "l" else (720, 1280, 30)
@@ -403,8 +593,8 @@ def _preflight_validate_html_code(html_code: str) -> str:
     cleaned = (html_code or "").strip()
     if not cleaned:
         raise HTTPException(status_code=422, detail="Motion HTML scene code is empty.")
-    if len(cleaned.encode("utf-8")) > 250_000:
-        raise HTTPException(status_code=413, detail="Motion HTML document exceeds 250 KB limit.")
+    if len(cleaned.encode("utf-8")) > 2_500_000:
+        raise HTTPException(status_code=413, detail="Motion HTML document exceeds 2.5 MB limit.")
     if not re.search(r"<!doctype\s+html|<html|<body|<div|<style", cleaned, re.IGNORECASE):
         raise HTTPException(
             status_code=422,
@@ -430,6 +620,17 @@ def _inject_offline_csp(html_code: str) -> str:
     return f"<!DOCTYPE html><html><head><meta charset=\"UTF-8\">{OFFLINE_HTML_CSP}</head><body>{html_code}</body></html>"
 
 
+def _inject_beat_durations(html_code: str, beat_durations_ms: Optional[List[int]]) -> str:
+    """Inject measured millisecond beat durations so Real Paper Tutor syncs writing 1:1 with voiceover."""
+    if not beat_durations_ms:
+        return html_code
+    safe_ints = [max(500, min(60_000, int(v))) for v in beat_durations_ms]
+    script_tag = f"<script>window.__BEAT_DURATIONS_MS__ = {json.dumps(safe_ints)};</script>"
+    if re.search(r"<head[^>]*>", html_code, re.IGNORECASE):
+        return re.sub(r"(<head[^>]*>)", rf"\1\n{script_tag}", html_code, count=1, flags=re.IGNORECASE)
+    return f"{script_tag}\n{html_code}"
+
+
 def _preflight_validate_request(req: RenderRequest) -> None:
     if req.engine == "motion_html":
         _preflight_validate_html_code(req.html_code or req.manim_code)
@@ -443,6 +644,7 @@ async def _render_motion_html_with_playwright(
     height: int,
     duration_sec: float,
     work_dir: Path,
+    beat_durations_ms: Optional[List[int]] = None,
 ) -> Path:
     """Renders a self-contained Motion HTML5/CSS3/JS scene via offline Playwright Chromium."""
     try:
@@ -452,14 +654,16 @@ async def _render_motion_html_with_playwright(
             status_code=501,
             detail=(
                 "Playwright is not installed on this renderer server yet. "
-                "Redeploy your Dokploy renderer using the updated v4.0.0 Hybrid Dockerfile & requirements.txt."
+                "Redeploy your Dokploy renderer using the updated v4.1.0 Hybrid Dockerfile & requirements.txt."
             ),
         ) from exc
 
-    safe_html = _inject_offline_csp(_preflight_validate_html_code(html_code))
+    validated_html = _preflight_validate_html_code(html_code)
+    synced_html = _inject_beat_durations(validated_html, beat_durations_ms)
+    safe_html = _inject_offline_csp(synced_html)
     record_dir = work_dir / "pw_video"
     record_dir.mkdir(parents=True, exist_ok=True)
-    clamped_duration = max(1.5, min(120.0, float(duration_sec)))
+    clamped_duration = max(1.5, min(240.0, float(duration_sec)))
     page_errors: List[str] = []
 
     async with async_playwright() as pw:
@@ -534,6 +738,9 @@ async def _render_single_clip(req: RenderRequest, output_mp4: Path) -> float:
             if req.svg_diagram and req.svg_diagram.strip():
                 (work_dir / "diagram.svg").write_text(req.svg_diagram.strip(), encoding="utf-8")
 
+            beat_durations_ms: Optional[List[int]] = None
+            clean_beats = [b.strip() for b in (req.narration_beats or []) if isinstance(b, str) and b.strip()]
+
             if req.audio_base64 and req.audio_base64.strip():
                 mime = (req.audio_mime_type or "audio/wav").lower()
                 audio_ext = ".wav" if "wav" in mime else ".mp3"
@@ -551,6 +758,24 @@ async def _render_single_clip(req: RenderRequest, output_mp4: Path) -> float:
                 audio_duration = _probe_duration(audio_path)
                 if req.subtitles:
                     _write_paced_srt_from_text(req.narration, audio_duration, srt_path)
+                if req.engine == "motion_html" and len(clean_beats) >= 2:
+                    weights = [max(4, len(b.split())) for b in clean_beats]
+                    total_w = float(sum(weights))
+                    beat_durations_ms = [
+                        max(1000, int(round((w / total_w) * audio_duration * 1000.0)))
+                        for w in weights
+                    ]
+            elif req.engine == "motion_html" and len(clean_beats) >= 2:
+                audio_path = work_dir / "voiceover_beats.wav"
+                audio_duration, beat_durations_ms = await _generate_edge_tts_beats_with_srt(
+                    clean_beats,
+                    req.voice,
+                    audio_path,
+                    srt_path,
+                    work_dir,
+                    rate=req.voice_rate,
+                    pitch=req.voice_pitch,
+                )
             else:
                 audio_duration = await _generate_edge_tts_with_srt(
                     req.narration,
@@ -569,8 +794,9 @@ async def _render_single_clip(req: RenderRequest, output_mp4: Path) -> float:
                     req.html_code or req.manim_code,
                     width,
                     height,
-                    target_dur + 0.25,
+                    target_dur + 0.35,
                     work_dir,
+                    beat_durations_ms=beat_durations_ms,
                 )
             else:
                 scene_py.write_text(req.manim_code, encoding="utf-8")
@@ -669,7 +895,7 @@ def root():
     return {
         "service": "ManimStudio Hybrid Free Render Engine",
         "status": "ok",
-        "version": "4.0.0",
+        "version": "4.1.0",
         "health": "/health",
     }
 
@@ -678,11 +904,12 @@ def root():
 def health():
     return {
         "status": "ok",
-        "version": "4.0.0",
+        "version": "4.1.0",
         "capabilities": [
             "single_scene",
             "multi_scene",
             "hybrid_motion_html",
+            "beat_synced_paper_tutor",
             "async_jobs",
             "auto_voice_fallback",
             "voice_rate_pitch",

@@ -160,6 +160,11 @@ export type PaperStyle = "lined_paper" | "whiteboard" | "chalkboard";
 
 export type PenStyle = "stylus" | "hand_pen";
 
+export type PaperSolverEngine = "paper_html" | "manim";
+
+/** Normalized [ymin, xmin, ymax, xmax] bounding box in 0..1000 page coordinates */
+export type PaperBoundingBox = [number, number, number, number];
+
 export interface ExtractedPaperQuestion {
   id: string;
   number: string;
@@ -168,6 +173,11 @@ export interface ExtractedPaperQuestion {
   difficulty: "easy" | "medium" | "hard";
   hasDiagram: boolean;
   diagramDescription?: string;
+  pageNumber?: number;
+  figureBox?: PaperBoundingBox;
+  questionBox?: PaperBoundingBox;
+  croppedImageDataUrl?: string;
+  includeCroppedImage?: boolean;
   selected: boolean;
 }
 
@@ -177,6 +187,7 @@ export interface ParsedPaperData {
   detectedSubject: ScienceSubject;
   detectedLanguage: string;
   summary: string;
+  pageImages?: string[];
   questions: ExtractedPaperQuestion[];
 }
 
@@ -559,6 +570,7 @@ export interface LessonScene {
   visualEngine: VisualEngine;
   visualPlan: string;
   narration: string;
+  narrationBeats?: string[];
   manimCode: string;
   svgDiagram?: string;
   scene3DSpec?: Science3DSpec;

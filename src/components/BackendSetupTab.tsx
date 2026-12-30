@@ -33,7 +33,7 @@ const FILE_META: Record<
 > = {
   dockerfile: {
     filename: "Dockerfile",
-    subtitle: "Python 3.11 + FFmpeg + Manim CE + Playwright Chromium (Motion HTML) + Noto RTL/CJK Fonts",
+    subtitle: "Python 3.11 + FFmpeg + Manim CE + Playwright Chromium + Caveat/Kalam/Amiri Handwriting & Noto Fonts",
     content: DOKPLOY_DOCKERFILE,
   },
   compose: {
@@ -43,7 +43,7 @@ const FILE_META: Record<
   },
   main: {
     filename: "main.py",
-    subtitle: "FastAPI v4.0 Hybrid Engine — Manim + Playwright Motion HTML + Edge-TTS + FFmpeg Stitch & Editor",
+    subtitle: "FastAPI v4.1 Hybrid & Beat-Synced Paper Engine — Manim + Playwright Chromium + Per-Beat Edge-TTS + FFmpeg",
     content: FASTAPI_MAIN_PY,
   },
   requirements: {
@@ -59,7 +59,7 @@ export function BackendSetupTab({ backendUrl, onTestConnection }: BackendSetupTa
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
   const localCommands = `pip install -r requirements.txt\nplaywright install chromium\nuvicorn main:app --host 0.0.0.0 --port 8000 --reload`;
-  const gitCommands = `git init && git add Dockerfile docker-compose.yml main.py requirements.txt\ngit commit -m "Deploy ManimStudio v4.0 Hybrid renderer"`;
+  const gitCommands = `git init && git add Dockerfile docker-compose.yml main.py requirements.txt\ngit commit -m "Deploy ManimStudio v4.1 Hybrid & Beat-Synced Paper renderer"`;
 
   const copyText = async (key: string, text: string) => {
     try {
@@ -87,14 +87,14 @@ export function BackendSetupTab({ backendUrl, onTestConnection }: BackendSetupTa
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div className="space-y-1.5 max-w-2xl">
             <h2 className="text-lg font-semibold text-white tracking-tight">
-              Self-Hosted Hybrid Render Server v4.0 (Dokploy VPS &amp; Local)
+              Self-Hosted Hybrid &amp; Paper Tutor Render Server v4.1 (Dokploy VPS &amp; Local)
             </h2>
             <p className="text-sm text-slate-400 leading-relaxed">
-              Deploy this 100% free open-source Hybrid Engine on your Dokploy VPS to render 2D/3D{" "}
-              <span className="font-mono text-slate-300">Manim CE</span> math &amp; science scenes,{" "}
-              <span className="font-mono text-cyan-300">Playwright Chromium</span> Motion HTML/CSS/JS
-              flashcards &amp; timelines, Edge-TTS voiceovers, burnt-in subtitles, and seamless FFmpeg
-              stitching automatically.
+              Deploy this 100% free open-source engine on your Dokploy VPS to render 2D/3D{" "}
+              <span className="font-mono text-slate-300">Manim CE</span> scenes,{" "}
+              <span className="font-mono text-cyan-300">Playwright Chromium</span> Motion HTML &amp;
+              beat-synced Real Handwriting Paper solutions (with bundled Caveat/Kalam/Amiri fonts),
+              per-beat Edge-TTS voiceovers, burnt-in subtitles, and seamless FFmpeg stitching.
             </p>
           </div>
 

@@ -1,0 +1,135 @@
+import * as pdfjsLib from "pdfjs-dist";
+import pdfWorkerUrl from "pdfjs-dist/build/pdf.worker.min.mjs?url";
+import type { PaperBoundingBox } from "../types";
+
+pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
+
+const MAX_RENDERED_PAGES = 16;
+const MAX_CROP_WIDTH = 920;
+
+/**
+ * Renders an uploaded PDF (up to 16 pages) or single image file into crisp JPEG data URLs
+ * so figures/graphs/tables can be automatically or manually cropped onto the solved exam sheet.
+ */
+export async function renderPaperFileToPageImages(file: File): Promise<string[]> {
+  const mime = file.type.toLowerCase();
+
+  if (mime.startsWith("image/")) {
+    const dataUrl = await new Promise<string>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result ?? ""));
+      reader.onerror = () => reject(new Error("Could not read image file."));
+      reader.readAsDataURL(file);
+    });
+    return dataUrl ? [dataUrl] : [];
+  }
+
+  if (mime !== "application/pdf") {
+    return [];
+  }
+
+  const arrayBuffer = await file.arrayBuffer();
+  const loadingTask = pdfjsLib.getDocument({
+    data: new Uint8Array(arrayBuffer),
+  });
+  const pdf = await loadingTask.promise;
+  const pageCount = Math.min(pdf.numPages, MAX_RENDERED_PAGES);
+  const pageImages: string[] = [];
+
+  for (let pageNum = 1; pageNum <= pageCount; pageNum++) {
+    const page = await pdf.getPage(pageNum);
+    const baseViewport = page.getViewport({ scale: 1 });
+    // Target ~1400px width for crisp graphs, axis labels, and diagrams
+    const targetScale = Math.min(2.2, Math.max(1.2, 1400 / Math.max(1, baseViewport.width)));
+    const viewport = page.getViewport({ scale: targetScale });
+
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.round(viewport.width);
+    canvas.height = Math.round(viewport.height);
+    const ctx = canvas.getContext("2d");
+    if (!ctx) continue;
+
+    ctx.fillStyle = "#FFFFFF";
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+    await page.render({
+      canvasContext: ctx,
+      viewport,
+      canvas,
+    }).promise;
+
+    pageImages.push(canvas.toDataURL("image/jpeg", 0.9));
+  }
+
+  return pageImages;
+}
+
+export function isValidBoundingBox(box: unknown): box is PaperBoundingBox {
+  if (!Array.isArray(box) || box.length !== 4) return false;
+  const nums = box.map((v) => Number(v));
+  if (nums.some((n) => !Number.isFinite(n))) return false;
+  const [ymin, xmin, ymax, xmax] = nums;
+  return (
+    ymin >= 0 &&
+    xmin >= 0 &&
+    ymax <= 1000 &&
+    xmax <= 1000 &&
+    ymax - ymin >= 25 &&
+    xmax - xmin >= 35
+  );
+}
+
+/**
+ * Crops a normalized [ymin, xmin, ymax, xmax] (0..1000) rectangle from a rendered page image
+ * with slight generous padding so labels/axes aren't clipped.
+ */
+export async function cropRegionFromPageImage(
+  pageImageDataUrl: string,
+  box: PaperBoundingBox,
+  padNorm = 14
+): Promise<string | undefined> {
+  if (!pageImageDataUrl || !isValidBoundingBox(box)) return undefined;
+
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.onload = () => {
+      const w = img.naturalWidth || img.width;
+      const h = img.naturalHeight || img.height;
+      if (w < 10 || h < 10) {
+        resolve(undefined);
+        return;
+      }
+
+      const ymin = Math.max(0, box[0] - padNorm);
+      const xmin = Math.max(0, box[1] - padNorm);
+      const ymax = Math.min(1000, box[2] + padNorm);
+      const xmax = Math.min(1000, box[3] + padNorm);
+
+      const sx = Math.round((xmin / 1000) * w);
+      const sy = Math.round((ymin / 1000) * h);
+      const sw = Math.max(24, Math.round(((xmax - xmin) / 1000) * w));
+      const sh = Math.max(24, Math.round(((ymax - ymin) / 1000) * h));
+
+      const scaleDown = sw > MAX_CROP_WIDTH ? MAX_CROP_WIDTH / sw : 1;
+      const outW = Math.max(24, Math.round(sw * scaleDown));
+      const outH = Math.max(24, Math.round(sh * scaleDown));
+
+      const canvas = document.createElement("canvas");
+      canvas.width = outW;
+      canvas.height = outH;
+      const ctx = canvas.getContext("2d");
+      if (!ctx) {
+        resolve(undefined);
+        return;
+      }
+
+      ctx.fillStyle = "#FFFFFF";
+      ctx.fillRect(0, 0, outW, outH);
+      ctx.drawImage(img, sx, sy, sw, sh, 0, 0, outW, outH);
+
+      resolve(canvas.toDataURL("image/jpeg", 0.9));
+    };
+    img.onerror = () => resolve(undefined);
+    img.src = pageImageDataUrl;
+  });
+}

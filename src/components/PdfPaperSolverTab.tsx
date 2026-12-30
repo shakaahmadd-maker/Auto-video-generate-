@@ -4,6 +4,7 @@ import {
   Check,
   CheckCircle2,
   ClipboardType,
+  Crop,
   FileText,
   FileUp,
   Image as ImageIcon,
@@ -16,17 +17,21 @@ import {
   Square,
   Trash2,
   Upload,
+  X,
 } from "lucide-react";
 import {
   PAPER_STYLE_OPTIONS,
   PEN_STYLE_OPTIONS,
   type AspectRatio,
   type ExtractedPaperQuestion,
+  type PaperBoundingBox,
+  type PaperSolverEngine,
   type PaperStyle,
   type ParsedPaperData,
   type PenStyle,
   type VoiceId,
 } from "../types";
+import { cropRegionFromPageImage } from "../utils/pdfPageRenderer";
 
 export interface SolvedPaperProgress {
   total: number;
@@ -41,6 +46,8 @@ interface PdfPaperSolverTabProps {
   onPaperStyleChange: (style: PaperStyle) => void;
   penStyle: PenStyle;
   onPenStyleChange: (style: PenStyle) => void;
+  solverEngine: PaperSolverEngine;
+  onSolverEngineChange: (engine: PaperSolverEngine) => void;
   outputMode: "combined_lesson" | "separate_queue";
   onOutputModeChange: (mode: "combined_lesson" | "separate_queue") => void;
   aspectRatio: AspectRatio;
@@ -60,7 +67,15 @@ interface PdfPaperSolverTabProps {
     updates: Partial<
       Pick<
         ExtractedPaperQuestion,
-        "number" | "title" | "questionText" | "diagramDescription" | "hasDiagram"
+        | "number"
+        | "title"
+        | "questionText"
+        | "diagramDescription"
+        | "hasDiagram"
+        | "pageNumber"
+        | "figureBox"
+        | "croppedImageDataUrl"
+        | "includeCroppedImage"
       >
     >
   ) => void;
@@ -79,6 +94,8 @@ export function PdfPaperSolverTab({
   onPaperStyleChange,
   penStyle,
   onPenStyleChange,
+  solverEngine,
+  onSolverEngineChange,
   outputMode,
   onOutputModeChange,
   aspectRatio,
@@ -104,9 +121,21 @@ export function PdfPaperSolverTab({
   const [isDragging, setIsDragging] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
+  // Interactive Figure Cropper modal state
+  const [cropQuestionId, setCropQuestionId] = useState<string | null>(null);
+  const [cropPageIndex, setCropPageIndex] = useState(0);
+  const [dragStart, setDragStart] = useState<{ x: number; y: number } | null>(null);
+  const [dragCurrent, setDragCurrent] = useState<{ x: number; y: number } | null>(null);
+  const cropImgRef = useRef<HTMLImageElement | null>(null);
+
   const selectedCount = parsedPaper
     ? parsedPaper.questions.filter((q) => q.selected && q.questionText.trim()).length
     : 0;
+
+  const pageImages = parsedPaper?.pageImages ?? [];
+  const croppingQuestion = cropQuestionId
+    ? parsedPaper?.questions.find((q) => q.id === cropQuestionId) ?? null
+    : null;
 
   const handleFileSelected = (file: File | undefined | null) => {
     if (!file || isParsingPaper || isSolvingPaper) return;
@@ -118,6 +147,53 @@ export function PdfPaperSolverTab({
     setIsDragging(false);
     const file = e.dataTransfer.files?.[0];
     handleFileSelected(file);
+  };
+
+  const openCropModal = (q: ExtractedPaperQuestion) => {
+    const initialPage = Math.max(0, Math.min(pageImages.length - 1, (q.pageNumber ?? 1) - 1));
+    setCropPageIndex(initialPage);
+    setDragStart(null);
+    setDragCurrent(null);
+    setCropQuestionId(q.id);
+  };
+
+  const getNormalizedPointerPos = (e: React.MouseEvent<HTMLDivElement>) => {
+    const el = cropImgRef.current;
+    if (!el) return null;
+    const rect = el.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return null;
+    const x = Math.max(0, Math.min(1000, Math.round(((e.clientX - rect.left) / rect.width) * 1000)));
+    const y = Math.max(0, Math.min(1000, Math.round(((e.clientY - rect.top) / rect.height) * 1000)));
+    return { x, y };
+  };
+
+  const activeSelectionBox: PaperBoundingBox | null =
+    dragStart && dragCurrent
+      ? [
+          Math.min(dragStart.y, dragCurrent.y),
+          Math.min(dragStart.x, dragCurrent.x),
+          Math.max(dragStart.y, dragCurrent.y),
+          Math.max(dragStart.x, dragCurrent.x),
+        ]
+      : null;
+
+  const handleConfirmManualCrop = async () => {
+    if (!croppingQuestion || !activeSelectionBox) return;
+    const pageDataUrl = pageImages[cropPageIndex];
+    if (!pageDataUrl) return;
+    const cropped = await cropRegionFromPageImage(pageDataUrl, activeSelectionBox, 6);
+    if (cropped) {
+      onUpdateQuestion(croppingQuestion.id, {
+        hasDiagram: true,
+        pageNumber: cropPageIndex + 1,
+        figureBox: activeSelectionBox,
+        croppedImageDataUrl: cropped,
+        includeCroppedImage: true,
+      });
+    }
+    setCropQuestionId(null);
+    setDragStart(null);
+    setDragCurrent(null);
   };
 
   const renderPaperSwatch = (styleId: PaperStyle) => {
@@ -156,13 +232,13 @@ export function PdfPaperSolverTab({
           <div className="flex items-center gap-2">
             <PenTool className="w-5 h-5 text-[#FF6B00]" aria-hidden="true" />
             <h2 className="text-lg font-semibold text-white">
-              PDF Exam Paper Solver &amp; Writing Pen
+              PDF Exam Paper Solver &amp; Real Handwriting Pen
             </h2>
           </div>
           <p className="text-xs text-slate-400 leading-relaxed max-w-2xl">
-            Upload a PDF worksheet, exam paper, or photo scan. Gemini extracts every question and
-            animates step-by-step solutions on paper with a live moving writing pen, synced teacher
-            voiceover, and automatic page scrolling.
+            Upload a PDF exam paper or photo. Automatically crops real figures &amp; graphs from the
+            paper, annotates directly on them, writes in natural handwriting synced beat-by-beat to
+            the teacher&apos;s voice, and smoothly scrolls downward like a real tutor on paper.
           </p>
         </div>
 
@@ -178,11 +254,62 @@ export function PdfPaperSolverTab({
         )}
       </div>
 
-      {/* Paper Surface, Pen Style & Output Mode Configuration */}
+      {/* Paper Surface, Pen Style, Solver Engine & Output Mode Configuration */}
       <section className="rounded-xl border border-slate-800/90 bg-[#0E1420] p-4 sm:p-5 space-y-4">
+        {/* Solver Engine Selector */}
         <div className="space-y-2">
           <span className="block text-xs font-semibold uppercase tracking-wider text-slate-400">
-            1. Paper Surface Style
+            1. Paper Animation Engine
+          </span>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            <button
+              type="button"
+              disabled={isSolvingPaper}
+              onClick={() => onSolverEngineChange("paper_html")}
+              className={`p-3 rounded-lg border text-left transition-all cursor-pointer disabled:opacity-60 ${
+                solverEngine === "paper_html"
+                  ? "border-cyan-400 bg-cyan-500/10 ring-1 ring-cyan-400/40 text-white"
+                  : "border-slate-800 bg-[#090D14] text-slate-300 hover:border-slate-700"
+              }`}
+            >
+              <div className="text-xs font-semibold flex items-center justify-between gap-2">
+                <span>Real Handwriting Paper (Beat-Synced — Recommended)</span>
+                {solverEngine === "paper_html" && (
+                  <Check className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+                )}
+              </div>
+              <p className="text-[11px] text-slate-400 mt-1 leading-snug">
+                Handwritten font, cropped PDF figures with live ink annotations, compass/ruler
+                drawings, natural downward scrolling, instant browser preview &amp; exact beat sync.
+              </p>
+            </button>
+
+            <button
+              type="button"
+              disabled={isSolvingPaper}
+              onClick={() => onSolverEngineChange("manim")}
+              className={`p-3 rounded-lg border text-left transition-all cursor-pointer disabled:opacity-60 ${
+                solverEngine === "manim"
+                  ? "border-[#FF6B00] bg-[#FF6B00]/10 ring-1 ring-[#FF6B00]/40 text-white"
+                  : "border-slate-800 bg-[#090D14] text-slate-300 hover:border-slate-700"
+              }`}
+            >
+              <div className="text-xs font-semibold flex items-center justify-between gap-2">
+                <span>Classic Manim Paper (Python)</span>
+                {solverEngine === "manim" && (
+                  <Check className="w-3.5 h-3.5 text-[#FF6B00] shrink-0" />
+                )}
+              </div>
+              <p className="text-[11px] text-slate-400 mt-1 leading-snug">
+                Generates editable Python Manim CE scenes rendered via Manim on your Dokploy server.
+              </p>
+            </button>
+          </div>
+        </div>
+
+        <div className="space-y-2 pt-2 border-t border-slate-800/80">
+          <span className="block text-xs font-semibold uppercase tracking-wider text-slate-400">
+            2. Paper Surface Style
           </span>
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
             {PAPER_STYLE_OPTIONS.map((opt) => {
@@ -212,11 +339,11 @@ export function PdfPaperSolverTab({
           </div>
         </div>
 
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-1 border-t border-slate-800/80">
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-2 border-t border-slate-800/80">
           {/* Pen Style */}
           <div className="space-y-2">
             <span className="block text-xs font-semibold uppercase tracking-wider text-slate-400">
-              2. Writing Pen Animation
+              3. Writing Pen Animation
             </span>
             <div className="grid grid-cols-2 gap-2">
               {PEN_STYLE_OPTIONS.map((opt) => {
@@ -249,7 +376,7 @@ export function PdfPaperSolverTab({
           {/* Output Mode */}
           <div className="space-y-2">
             <span className="block text-xs font-semibold uppercase tracking-wider text-slate-400">
-              3. Video Output Format
+              4. Video Output Format
             </span>
             <div className="grid grid-cols-2 gap-2">
               <button
@@ -357,10 +484,10 @@ export function PdfPaperSolverTab({
                     aria-hidden="true"
                   />
                   <div className="text-sm font-semibold text-white">
-                    Reading paper &amp; extracting all questions...
+                    Reading paper, rendering pages &amp; cropping figures...
                   </div>
                   <p className="text-xs text-slate-400">
-                    Detecting equations, sub-parts, diagrams, and language automatically.
+                    Detecting equations, sub-parts, graph/diagram boxes, and language automatically.
                   </p>
                 </div>
               ) : (
@@ -373,8 +500,8 @@ export function PdfPaperSolverTab({
                       Drop your PDF exam paper or worksheet photo here
                     </p>
                     <p className="text-xs text-slate-400">
-                      Supports PDF, PNG, JPG, and WebP up to 12 MB (Math, Physics, Chemistry,
-                      Arabic, Urdu, English)
+                      Supports PDF, PNG, JPG, and WebP up to 12 MB · Auto-crops real exam diagrams,
+                      graphs &amp; tables
                     </p>
                   </div>
                   <div className="pt-1">
@@ -461,6 +588,11 @@ export function PdfPaperSolverTab({
                 <span className="px-2.5 py-1 rounded-md bg-slate-800/90 border border-slate-700/80 text-slate-200">
                   {parsedPaper.fileName}
                 </span>
+                {pageImages.length > 0 && (
+                  <span className="px-2.5 py-1 rounded-md bg-cyan-950/60 border border-cyan-800/70 text-cyan-200 tabular-nums">
+                    {pageImages.length} {pageImages.length === 1 ? "page" : "pages"} captured
+                  </span>
+                )}
                 <span className="px-2.5 py-1 rounded-md bg-slate-800/90 border border-slate-700/80 text-slate-300">
                   {parsedPaper.detectedLanguage}
                 </span>
@@ -518,8 +650,8 @@ export function PdfPaperSolverTab({
                   <Loader2 className="w-4 h-4 text-[#FF6B00] animate-spin shrink-0" />
                   <div>
                     <div className="text-sm font-semibold text-white">
-                      Designing Writing-Pen Solution {solveProgress.currentIndex + 1} of{" "}
-                      {solveProgress.total}
+                      Solving &amp; Verifying Beat-Synced Paper Solution{" "}
+                      {solveProgress.currentIndex + 1} of {solveProgress.total}
                     </div>
                     <div className="text-xs text-slate-300">{solveProgress.currentLabel}</div>
                   </div>
@@ -540,7 +672,10 @@ export function PdfPaperSolverTab({
                   style={{
                     width: `${Math.max(
                       8,
-                      Math.round((solveProgress.completedAnswers.length / Math.max(1, solveProgress.total)) * 100)
+                      Math.round(
+                        (solveProgress.completedAnswers.length / Math.max(1, solveProgress.total)) *
+                          100
+                      )
                     )}%`,
                   }}
                 />
@@ -556,7 +691,7 @@ export function PdfPaperSolverTab({
                       <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
                       <span className="font-semibold">{done.number}:</span>
                       <span className="text-slate-200 truncate">
-                        {done.answerSummary || "Step-by-step pen animation ready"}
+                        {done.answerSummary || "Beat-synced handwriting solution ready"}
                       </span>
                     </div>
                   ))}
@@ -627,10 +762,15 @@ export function PdfPaperSolverTab({
                         >
                           {q.difficulty}
                         </span>
+                        {q.pageNumber && (
+                          <span className="px-1.5 py-0.5 rounded text-[10px] font-mono bg-slate-800/80 text-slate-400">
+                            p.{q.pageNumber}
+                          </span>
+                        )}
                         {q.hasDiagram && (
                           <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-medium bg-sky-950/60 text-sky-300 border border-sky-900/60">
                             <ImageIcon className="w-3 h-3" />
-                            Diagram
+                            Figure
                           </span>
                         )}
                         {solvedBadge && (
@@ -650,6 +790,82 @@ export function PdfPaperSolverTab({
                         className="w-full rounded-lg bg-[#090D14] border border-slate-800 px-3 py-2 text-xs leading-relaxed text-slate-200 focus:outline-none focus:border-[#FF6B00] resize-y"
                       />
 
+                      {/* Cropped Paper Figure Preview & Crop Adjuster */}
+                      {(q.croppedImageDataUrl || pageImages.length > 0) && (
+                        <div className="flex flex-wrap items-center gap-3 rounded-lg border border-slate-800/90 bg-[#090D14] p-2.5">
+                          {q.croppedImageDataUrl ? (
+                            <>
+                              <img
+                                src={q.croppedImageDataUrl}
+                                alt={`Cropped figure for ${q.number}`}
+                                className="h-20 max-w-[180px] object-contain rounded border border-slate-700/80 bg-white p-1 shrink-0"
+                              />
+                              <div className="flex-1 min-w-[180px] space-y-1.5">
+                                <label className="inline-flex items-center gap-2 text-xs text-slate-200 cursor-pointer">
+                                  <input
+                                    type="checkbox"
+                                    checked={q.includeCroppedImage !== false}
+                                    disabled={isSolvingPaper}
+                                    onChange={(e) =>
+                                      onUpdateQuestion(q.id, {
+                                        includeCroppedImage: e.target.checked,
+                                      })
+                                    }
+                                    className="rounded border-slate-700 accent-cyan-400 cursor-pointer"
+                                  />
+                                  <span>
+                                    Keep paper screenshot on solved sheet &amp; annotate on it
+                                  </span>
+                                </label>
+                                <div className="flex flex-wrap items-center gap-2">
+                                  {pageImages.length > 0 && (
+                                    <button
+                                      type="button"
+                                      disabled={isSolvingPaper}
+                                      onClick={() => openCropModal(q)}
+                                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded text-[11px] font-medium text-cyan-200 bg-cyan-950/60 hover:bg-cyan-900/60 border border-cyan-800/70 transition-colors cursor-pointer"
+                                    >
+                                      <Crop className="w-3 h-3" />
+                                      <span>Adjust Crop</span>
+                                    </button>
+                                  )}
+                                  <button
+                                    type="button"
+                                    disabled={isSolvingPaper}
+                                    onClick={() =>
+                                      onUpdateQuestion(q.id, {
+                                        croppedImageDataUrl: undefined,
+                                        includeCroppedImage: false,
+                                      })
+                                    }
+                                    className="inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] text-slate-400 hover:text-red-300 transition-colors cursor-pointer"
+                                  >
+                                    Remove Screenshot
+                                  </button>
+                                </div>
+                              </div>
+                            </>
+                          ) : (
+                            <div className="flex items-center justify-between w-full gap-2">
+                              <span className="text-[11px] text-slate-400">
+                                {q.hasDiagram
+                                  ? "No auto-crop matched this figure — drag a box on the PDF page to attach it."
+                                  : "Optional: crop a figure, table, or printed question block from the uploaded PDF."}
+                              </span>
+                              <button
+                                type="button"
+                                disabled={isSolvingPaper}
+                                onClick={() => openCropModal(q)}
+                                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded text-[11px] font-medium text-cyan-200 bg-cyan-950/60 hover:bg-cyan-900/60 border border-cyan-800/70 transition-colors shrink-0 cursor-pointer"
+                              >
+                                <Crop className="w-3 h-3" />
+                                <span>Crop from Paper</span>
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                      )}
+
                       {q.hasDiagram && (
                         <input
                           type="text"
@@ -658,7 +874,7 @@ export function PdfPaperSolverTab({
                           onChange={(e) =>
                             onUpdateQuestion(q.id, { diagramDescription: e.target.value })
                           }
-                          placeholder="Diagram details (e.g. Right triangle ABC with base 6 cm, height 8 cm)"
+                          placeholder="Diagram details (e.g. Distance-time graph stage BC from 12 km to 30 km in 45 min)"
                           className="w-full rounded-lg bg-[#090D14] border border-slate-800 px-3 py-1.5 text-[11px] text-sky-200 placeholder:text-slate-500 focus:outline-none focus:border-[#FF6B00]"
                         />
                       )}
@@ -685,8 +901,8 @@ export function PdfPaperSolverTab({
               <span className="font-semibold text-white">{selectedCount}</span>{" "}
               {selectedCount === 1 ? "question" : "questions"} ready ·{" "}
               <span className="text-slate-400">
-                {PAPER_STYLE_OPTIONS.find((p) => p.id === paperStyle)?.label} +{" "}
-                {PEN_STYLE_OPTIONS.find((p) => p.id === penStyle)?.label}
+                {solverEngine === "paper_html" ? "Real Handwriting Paper" : "Manim Paper"} ·{" "}
+                {PAPER_STYLE_OPTIONS.find((p) => p.id === paperStyle)?.label}
               </span>
             </div>
 
@@ -700,7 +916,7 @@ export function PdfPaperSolverTab({
                 {isSolvingPaper ? (
                   <>
                     <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
-                    <span>Solving with Writing Pen...</span>
+                    <span>Solving with Real Handwriting...</span>
                   </>
                 ) : (
                   <>
@@ -708,7 +924,7 @@ export function PdfPaperSolverTab({
                     <span>
                       {outputMode === "separate_queue"
                         ? `Solve & Send ${selectedCount} to Project Queue`
-                        : `Solve ${selectedCount} ${selectedCount === 1 ? "Question" : "Questions"} with Writing Pen`}
+                        : `Solve ${selectedCount} ${selectedCount === 1 ? "Question" : "Questions"} on Paper`}
                     </span>
                   </>
                 )}
@@ -716,6 +932,130 @@ export function PdfPaperSolverTab({
             </div>
           </div>
         </section>
+      )}
+
+      {/* Interactive Paper Screenshot Cropper Modal */}
+      {croppingQuestion && pageImages.length > 0 && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label={`Crop figure for ${croppingQuestion.number}`}
+          className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4"
+        >
+          <div className="bg-[#0E1420] border border-slate-700 rounded-xl w-full max-w-4xl max-h-[90vh] flex flex-col overflow-hidden shadow-2xl">
+            <div className="px-4 py-3 border-b border-slate-800 flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h3 className="text-sm font-semibold text-white">
+                  Crop Screenshot from Paper — {croppingQuestion.number}: {croppingQuestion.title}
+                </h3>
+                <p className="text-[11px] text-slate-400">
+                  Click and drag over the diagram, graph, table, or question block you want kept on
+                  the solved sheet.
+                </p>
+              </div>
+
+              <div className="flex items-center gap-2">
+                {pageImages.length > 1 && (
+                  <div className="flex items-center gap-1.5 text-xs">
+                    <span className="text-slate-400">Page:</span>
+                    <select
+                      value={cropPageIndex}
+                      onChange={(e) => {
+                        setCropPageIndex(Number(e.target.value));
+                        setDragStart(null);
+                        setDragCurrent(null);
+                      }}
+                      className="rounded bg-[#090D14] border border-slate-700 px-2 py-1 text-xs text-slate-200"
+                    >
+                      {pageImages.map((_, idx) => (
+                        <option key={idx} value={idx}>
+                          Page {idx + 1} of {pageImages.length}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setCropQuestionId(null)}
+                  className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+
+            <div className="flex-1 overflow-auto p-4 bg-[#070B12] flex justify-center">
+              <div
+                className="relative inline-block select-none cursor-crosshair"
+                onMouseDown={(e) => {
+                  const pos = getNormalizedPointerPos(e);
+                  if (!pos) return;
+                  setDragStart(pos);
+                  setDragCurrent(pos);
+                }}
+                onMouseMove={(e) => {
+                  if (!dragStart) return;
+                  const pos = getNormalizedPointerPos(e);
+                  if (pos) setDragCurrent(pos);
+                }}
+                onMouseUp={() => {
+                  // Keep selection box visible for confirmation
+                }}
+              >
+                <img
+                  ref={cropImgRef}
+                  src={pageImages[cropPageIndex]}
+                  alt={`Paper page ${cropPageIndex + 1}`}
+                  draggable={false}
+                  className="max-h-[65vh] w-auto rounded border border-slate-700 bg-white block"
+                />
+
+                {activeSelectionBox && (
+                  <div
+                    className="absolute border-2 border-cyan-400 bg-cyan-400/20 pointer-events-none"
+                    style={{
+                      top: `${activeSelectionBox[0] / 10}%`,
+                      left: `${activeSelectionBox[1] / 10}%`,
+                      height: `${(activeSelectionBox[2] - activeSelectionBox[0]) / 10}%`,
+                      width: `${(activeSelectionBox[3] - activeSelectionBox[1]) / 10}%`,
+                    }}
+                  />
+                )}
+              </div>
+            </div>
+
+            <div className="px-4 py-3 border-t border-slate-800 flex items-center justify-between gap-3">
+              <span className="text-xs text-slate-400">
+                {activeSelectionBox
+                  ? "Selection ready — click Save Crop to attach this figure."
+                  : "Drag a rectangle across any diagram or question area above."}
+              </span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setCropQuestionId(null)}
+                  className="px-3 py-1.5 rounded-lg text-xs text-slate-300 bg-slate-800 hover:bg-slate-700 cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  disabled={
+                    !activeSelectionBox ||
+                    activeSelectionBox[2] - activeSelectionBox[0] < 25 ||
+                    activeSelectionBox[3] - activeSelectionBox[1] < 35
+                  }
+                  onClick={() => void handleConfirmManualCrop()}
+                  className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-lg text-xs font-semibold text-white bg-cyan-600 hover:bg-cyan-500 disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer"
+                >
+                  <Crop className="w-3.5 h-3.5" />
+                  <span>Save Crop</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );
