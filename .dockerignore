@@ -1,0 +1,7 @@
+node_modules
+dist
+renderer
+.git
+.env
+.env.local
+bun.lock

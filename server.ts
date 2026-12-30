@@ -836,6 +836,60 @@ async function createServer() {
     }
   });
 
+  // Built-in Reverse Proxy for bundled Docker Compose renderer (RENDERER_URL=http://renderer:8000)
+  const ALLOWED_RENDERER_ENDPOINTS = new Set(["health", "render", "render-scene", "stitch"]);
+  app.all("/api/renderer/:endpoint", async (req: Request, res: Response) => {
+    const rendererBase = (process.env.RENDERER_URL || "").trim().replace(/\/+$/, "");
+    if (!rendererBase) {
+      res.status(503).json({
+        error:
+          "Built-in Docker renderer is not active (RENDERER_URL not set). Deploy with docker-compose.yml or enter your external renderer URL.",
+      });
+      return;
+    }
+
+    const endpoint = String(req.params.endpoint || "");
+    if (!ALLOWED_RENDERER_ENDPOINTS.has(endpoint)) {
+      res.status(404).json({ error: "Unknown renderer endpoint." });
+      return;
+    }
+
+    const isGet = req.method === "GET";
+    if (endpoint === "health" && !isGet) {
+      res.status(405).json({ error: "Method not allowed." });
+      return;
+    }
+    if (endpoint !== "health" && req.method !== "POST") {
+      res.status(405).json({ error: "Method not allowed." });
+      return;
+    }
+
+    try {
+      const upstream = await fetch(`${rendererBase}/${endpoint}`, {
+        method: req.method,
+        headers: isGet ? undefined : { "Content-Type": "application/json" },
+        body: isGet ? undefined : JSON.stringify(req.body ?? {}),
+        signal: AbortSignal.timeout(isGet ? 8000 : 10 * 60 * 1000),
+      });
+
+      const contentType = upstream.headers.get("content-type") || "application/octet-stream";
+      const contentDisposition = upstream.headers.get("content-disposition");
+      res.status(upstream.status);
+      res.setHeader("Content-Type", contentType);
+      if (contentDisposition) {
+        res.setHeader("Content-Disposition", contentDisposition);
+      }
+
+      const buf = Buffer.from(await upstream.arrayBuffer());
+      res.send(buf);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Failed to reach bundled renderer container.";
+      res.status(502).json({
+        error: `Bundled renderer unreachable (${msg}). Wait a moment if the container is still starting.`,
+      });
+    }
+  });
+
   // Mount Vite middleware in development, or serve static dist/ in production
   const isProd = process.env.NODE_ENV === "production";
   if (!isProd) {

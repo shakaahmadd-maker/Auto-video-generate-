@@ -1,0 +1,507 @@
+Initializing deployment
+Cloning Repo github.com/shakaahmadd-maker/Auto-video-generate-.git to /etc/dokploy/applications/manimstudio-manimstudioweb-lzyc6p/code: ✅
+Cloning into '/etc/dokploy/applications/manimstudio-manimstudioweb-lzyc6p/code'...
+remote: Enumerating objects: 28, done.
+remote: Counting objects:   3% (1/28)        
+remote: Counting objects:   7% (2/28)        
+remote: Counting objects:  10% (3/28)        
+remote: Counting objects:  14% (4/28)        
+remote: Counting objects:  17% (5/28)        
+remote: Counting objects:  21% (6/28)        
+remote: Counting objects:  25% (7/28)        
+remote: Counting objects:  28% (8/28)        
+remote: Counting objects:  32% (9/28)        
+remote: Counting objects:  35% (10/28)        
+remote: Counting objects:  39% (11/28)        
+remote: Counting objects:  42% (12/28)        
+remote: Counting objects:  46% (13/28)        
+remote: Counting objects:  50% (14/28)        
+remote: Counting objects:  53% (15/28)        
+remote: Counting objects:  57% (16/28)        
+remote: Counting objects:  60% (17/28)        
+remote: Counting objects:  64% (18/28)        
+remote: Counting objects:  67% (19/28)        
+remote: Counting objects:  71% (20/28)        
+remote: Counting objects:  75% (21/28)        
+remote: Counting objects:  78% (22/28)        
+remote: Counting objects:  82% (23/28)        
+remote: Counting objects:  85% (24/28)        
+remote: Counting objects:  89% (25/28)        
+remote: Counting objects:  92% (26/28)        
+remote: Counting objects:  96% (27/28)        
+remote: Counting objects: 100% (28/28)        
+remote: Counting objects: 100% (28/28), done.
+remote: Compressing objects:   3% (1/28)        
+remote: Compressing objects:   7% (2/28)        
+remote: Compressing objects:  10% (3/28)        
+remote: Compressing objects:  14% (4/28)        
+remote: Compressing objects:  17% (5/28)        
+remote: Compressing objects:  21% (6/28)        
+remote: Compressing objects:  25% (7/28)        
+remote: Compressing objects:  28% (8/28)        
+remote: Compressing objects:  32% (9/28)        
+remote: Compressing objects:  35% (10/28)        
+remote: Compressing objects:  39% (11/28)        
+remote: Compressing objects:  42% (12/28)        
+remote: Compressing objects:  46% (13/28)        
+remote: Compressing objects:  50% (14/28)        
+remote: Compressing objects:  53% (15/28)        
+remote: Compressing objects:  57% (16/28)        
+remote: Compressing objects:  60% (17/28)        
+remote: Compressing objects:  64% (18/28)        
+remote: Compressing objects:  67% (19/28)        
+remote: Compressing objects:  71% (20/28)        
+remote: Compressing objects:  75% (21/28)        
+remote: Compressing objects:  78% (22/28)        
+remote: Compressing objects:  82% (23/28)        
+remote: Compressing objects:  85% (24/28)        
+remote: Compressing objects:  89% (25/28)        
+remote: Compressing objects:  92% (26/28)        
+remote: Compressing objects:  96% (27/28)        
+remote: Compressing objects: 100% (28/28)        
+remote: Compressing objects: 100% (28/28), done.
+Receiving objects:   3% (1/28)
+Receiving objects:   7% (2/28)
+Receiving objects:  10% (3/28)
+Receiving objects:  14% (4/28)
+Receiving objects:  17% (5/28)
+Receiving objects:  21% (6/28)
+Receiving objects:  25% (7/28)
+Receiving objects:  28% (8/28)
+Receiving objects:  32% (9/28)
+Receiving objects:  35% (10/28)
+Receiving objects:  39% (11/28)
+Receiving objects:  42% (12/28)
+Receiving objects:  46% (13/28)
+Receiving objects:  50% (14/28)
+Receiving objects:  53% (15/28)
+Receiving objects:  57% (16/28)
+remote: Total 28 (delta 0), reused 0 (delta 0), pack-reused 0 (from 0)
+Receiving objects:  60% (17/28)
+Receiving objects:  64% (18/28)
+Receiving objects:  67% (19/28)
+Receiving objects:  71% (20/28)
+Receiving objects:  75% (21/28)
+Receiving objects:  78% (22/28)
+Receiving objects:  82% (23/28)
+Receiving objects:  85% (24/28)
+Receiving objects:  89% (25/28)
+Receiving objects:  92% (26/28)
+Receiving objects:  96% (27/28)
+Receiving objects: 100% (28/28)
+Receiving objects: 100% (28/28), 99.22 KiB | 3.01 MiB/s, done.
+Starting nixpacks build...
+╔══════════════════════════════ Nixpacks v1.39.0 ══════════════════════════════╗
+║ setup      │ nodejs_18, bun                                                  ║
+║──────────────────────────────────────────────────────────────────────────────║
+║ caddy      │ pkgs: caddy                                                     ║
+║            │ cmds: caddy fmt --overwrite /assets/Caddyfile                   ║
+║──────────────────────────────────────────────────────────────────────────────║
+║ install    │ bun i --no-save                                                 ║
+║──────────────────────────────────────────────────────────────────────────────║
+║ build      │ bun run build                                                   ║
+║──────────────────────────────────────────────────────────────────────────────║
+║ start      │ exec caddy run --config /assets/Caddyfile --adapter caddyfile   ║
+║            │ 2>&1                                                            ║
+╚══════════════════════════════════════════════════════════════════════════════╝
+#0 building with "default" instance using docker driver
+#1 [internal] load build definition from Dockerfile
+#1 transferring dockerfile: 1.52kB 0.0s done
+#1 DONE 0.0s
+#2 [internal] load metadata for ghcr.io/railwayapp/nixpacks:ubuntu-1745885067
+#2 DONE 0.7s
+#3 [internal] load .dockerignore
+#3 transferring context: 2B done
+#3 DONE 0.0s
+#4 [internal] load build context
+#4 transferring context: 495.39kB 0.0s done
+#4 DONE 0.1s
+#5 [stage-0  1/15] FROM ghcr.io/railwayapp/nixpacks:ubuntu-1745885067@sha256:d45c89d80e13d7ad0fd555b5130f22a866d9dd10e861f589932303ef2314c7de
+#5 resolve ghcr.io/railwayapp/nixpacks:ubuntu-1745885067@sha256:d45c89d80e13d7ad0fd555b5130f22a866d9dd10e861f589932303ef2314c7de 0.0s done
+#5 DONE 0.1s
+#6 [stage-0  2/15] WORKDIR /app/
+#6 DONE 0.0s
+#7 [stage-0  3/15] COPY .nixpacks/nixpkgs-ba913eda2df8eb72147259189d55932012df6301.nix .nixpacks/nixpkgs-ba913eda2df8eb72147259189d55932012df6301.nix
+#7 DONE 0.0s
+#8 [stage-0  4/15] RUN nix-env -if .nixpacks/nixpkgs-ba913eda2df8eb72147259189d55932012df6301.nix && nix-collect-garbage -d
+#8 0.841 unpacking 'https://github.com/NixOS/nixpkgs/archive/ba913eda2df8eb72147259189d55932012df6301.tar.gz' into the Git cache...
+#8 49.55 installing 'ba913eda2df8eb72147259189d55932012df6301-env'
+#8 52.87 these 3 derivations will be built:
+#8 52.87   /nix/store/x9qrr2jb0d9d7gjg77imaric1nr9wl3s-libraries.drv
+#8 52.87   /nix/store/4vjgp6bh2gja20gkg167x66kgk10c24j-ba913eda2df8eb72147259189d55932012df6301-env.drv
+#8 52.87   /nix/store/llvngay9gncvs8l6dw01c6wlbh35zzf0-ba913eda2df8eb72147259189d55932012df6301-env.drv
+#8 52.87 these 39 paths will be fetched (32.50 MiB download, 164.57 MiB unpacked):
+#8 52.87   /nix/store/mjgi65m3hgzqqvqcix848gskkw5zzwi9-acl-2.3.2
+#8 52.87   /nix/store/5nk2ga7i2f030am4qpcdsd8qlk6i3z83-attr-2.5.2
+#8 52.87   /nix/store/306znyj77fv49kwnkpxmb0j2znqpa8bj-bash-5.2p26
+#8 52.87   /nix/store/4vkw8ifh2naxmxl323vzq0scm0l36c1v-builder.pl
+#8 52.87   /nix/store/xwcf1rw3ackqp2vxms9myf9jq2ny6ynv-bzip2-1.0.8
+#8 52.87   /nix/store/mxcq77rlan82dzpv3cgj0fh6qvv8ncil-bzip2-1.0.8-bin
+#8 52.87   /nix/store/1iz89fy5fi998g43z1m4j7s5f095di68-caddy-2.8.4
+#8 52.87   /nix/store/php4qidg2bxzmm79vpri025bqi0fa889-coreutils-9.5
+#8 52.87   /nix/store/i34mknsjgrfyy71k2h79gda0bvagzc2j-diffutils-3.10
+#8 52.87   /nix/store/1sffjkg6c6ff16fz5yr0pnz3j7vja42h-ed-1.20.2
+#8 52.87   /nix/store/xx7x1dwybpssfhq8yikvzz38bh3yrq97-file-5.45
+#8 52.87   /nix/store/jjcsr5gs4qanf7ln5c6wgcq4sn75a978-findutils-4.9.0
+#8 52.87   /nix/store/8vvkbgmnin1x2jkp7wcb2zg1p0vc4ks9-gawk-5.2.2
+#8 52.87   /nix/store/xvzz97yk73hw03v5dhhz3j47ggwf1yq1-gcc-13.2.0-lib
+#8 52.87   /nix/store/0rxb3ixzk4zaqivc9s795m0a3679wbw2-gcc-13.2.0-libgcc
+#8 52.87   /nix/store/k7zgvzp2r31zkg9xqgjim7mbknryv6bs-glibc-2.39-52
+#8 52.87   /nix/store/7ivacs3m2fm19hyxdmrs05xisj82v6y5-gmp-with-cxx-6.3.0
+#8 52.87   /nix/store/4i0j14zymvlngyyhq2254f4g9m9my98y-gnu-config-2024-01-01
+#8 52.87   /nix/store/28gpmx3z6ss3znd7fhmrzmvk3x5lnfbk-gnugrep-3.11
+#8 52.87   /nix/store/cdzpn0rdq810aknww3w9fy3wmw9ixr66-gnumake-4.4.1
+#8 52.87   /nix/store/5zjms21vpxlkbc0qyl5pmj2sidfmzmd7-gnused-4.9
+#8 52.87   /nix/store/rik7p68cq7yzlj5pmfpf4yv6jnrpvlgf-gnutar-1.35
+#8 52.87   /nix/store/j5chw7v1x3vlmf3wmdpdb5gwh9hl0b80-gzip-1.13
+#8 52.87   /nix/store/dzsby2vk02jcn0s43fkna2qqqix6ccy1-iana-etc-20240318
+#8 52.87   /nix/store/ic63ay0py10fyryaw7345k4ps32da33w-libidn2-2.3.7
+#8 52.87   /nix/store/yfp7dr8m7zi7kxk49wd714gwvhb105hf-libunistring-1.1
+#8 52.87   /nix/store/5xynf9c9ml7d97q70kpq9rpqqmx13xl8-libxcrypt-4.4.36
+#8 52.87   /nix/store/zk9ybjjixdwyv3jmpg2i7s8p7iqi5vhh-mailcap-2.1.53
+#8 52.87   /nix/store/0lfxbmchigx9vs9qmrlbahcy6nxwfnj1-patch-2.7.6
+#8 52.87   /nix/store/nbad47q0m0m9c5xid7zh05hiknwircbp-patchelf-0.15.0
+#8 52.87   /nix/store/g3vi60zgyjsvij7xkk6dxky1hkwh0ynd-pcre2-10.43
+#8 52.87   /nix/store/1iscdpbd3x9x3s3s25jd5ppl7yra0b77-perl-5.38.2
+#8 52.87   /nix/store/rg6agzlb4gcl4w2126m16qm4mgr8jgi6-stdenv-linux
+#8 52.87   /nix/store/y6hmqbmbwq0rmx1fzix5c5jszla2pzmp-tzdata-2024a
+#8 52.87   /nix/store/bq6xbl9cq6hkcn65mz2fzc2k38xiv87h-update-autotools-gnu-config-scripts-hook
+#8 52.87   /nix/store/1q9vc0lq7qjlfjz47mfmlzdf86c543jy-xgcc-13.2.0-libgcc
+#8 52.87   /nix/store/lphbn1va4i43fj7f3m9xskf9y86khzf3-xz-5.4.6
+#8 52.87   /nix/store/6i4xxaa812vsbli9jkq4mksdddrk27lw-xz-5.4.6-bin
+#8 52.87   /nix/store/lv6nackqis28gg7l2ic43f6nk52hb39g-zlib-1.3.1
+#8 52.89 copying path '/nix/store/4vkw8ifh2naxmxl323vzq0scm0l36c1v-builder.pl' from 'https://cache.nixos.org'...
+#8 52.90 copying path '/nix/store/dzsby2vk02jcn0s43fkna2qqqix6ccy1-iana-etc-20240318' from 'https://cache.nixos.org'...
+#8 52.90 copying path '/nix/store/zk9ybjjixdwyv3jmpg2i7s8p7iqi5vhh-mailcap-2.1.53' from 'https://cache.nixos.org'...
+#8 52.90 copying path '/nix/store/y6hmqbmbwq0rmx1fzix5c5jszla2pzmp-tzdata-2024a' from 'https://cache.nixos.org'...
+#8 52.91 copying path '/nix/store/4i0j14zymvlngyyhq2254f4g9m9my98y-gnu-config-2024-01-01' from 'https://cache.nixos.org'...
+#8 52.91 copying path '/nix/store/1q9vc0lq7qjlfjz47mfmlzdf86c543jy-xgcc-13.2.0-libgcc' from 'https://cache.nixos.org'...
+#8 52.91 copying path '/nix/store/0rxb3ixzk4zaqivc9s795m0a3679wbw2-gcc-13.2.0-libgcc' from 'https://cache.nixos.org'...
+#8 52.91 copying path '/nix/store/yfp7dr8m7zi7kxk49wd714gwvhb105hf-libunistring-1.1' from 'https://cache.nixos.org'...
+#8 52.95 copying path '/nix/store/bq6xbl9cq6hkcn65mz2fzc2k38xiv87h-update-autotools-gnu-config-scripts-hook' from 'https://cache.nixos.org'...
+#8 52.98 copying path '/nix/store/ic63ay0py10fyryaw7345k4ps32da33w-libidn2-2.3.7' from 'https://cache.nixos.org'...
+#8 53.01 copying path '/nix/store/k7zgvzp2r31zkg9xqgjim7mbknryv6bs-glibc-2.39-52' from 'https://cache.nixos.org'...
+#8 53.91 copying path '/nix/store/5nk2ga7i2f030am4qpcdsd8qlk6i3z83-attr-2.5.2' from 'https://cache.nixos.org'...
+#8 53.91 copying path '/nix/store/1sffjkg6c6ff16fz5yr0pnz3j7vja42h-ed-1.20.2' from 'https://cache.nixos.org'...
+#8 53.91 copying path '/nix/store/8vvkbgmnin1x2jkp7wcb2zg1p0vc4ks9-gawk-5.2.2' from 'https://cache.nixos.org'...
+#8 53.91 copying path '/nix/store/306znyj77fv49kwnkpxmb0j2znqpa8bj-bash-5.2p26' from 'https://cache.nixos.org'...
+#8 53.91 copying path '/nix/store/xwcf1rw3ackqp2vxms9myf9jq2ny6ynv-bzip2-1.0.8' from 'https://cache.nixos.org'...
+#8 53.91 copying path '/nix/store/1iz89fy5fi998g43z1m4j7s5f095di68-caddy-2.8.4' from 'https://cache.nixos.org'...
+#8 53.92 copying path '/nix/store/cdzpn0rdq810aknww3w9fy3wmw9ixr66-gnumake-4.4.1' from 'https://cache.nixos.org'...
+#8 53.92 copying path '/nix/store/5zjms21vpxlkbc0qyl5pmj2sidfmzmd7-gnused-4.9' from 'https://cache.nixos.org'...
+#8 53.92 copying path '/nix/store/g3vi60zgyjsvij7xkk6dxky1hkwh0ynd-pcre2-10.43' from 'https://cache.nixos.org'...
+#8 53.92 copying path '/nix/store/xvzz97yk73hw03v5dhhz3j47ggwf1yq1-gcc-13.2.0-lib' from 'https://cache.nixos.org'...
+#8 53.92 copying path '/nix/store/5xynf9c9ml7d97q70kpq9rpqqmx13xl8-libxcrypt-4.4.36' from 'https://cache.nixos.org'...
+#8 53.92 copying path '/nix/store/lphbn1va4i43fj7f3m9xskf9y86khzf3-xz-5.4.6' from 'https://cache.nixos.org'...
+#8 53.92 copying path '/nix/store/lv6nackqis28gg7l2ic43f6nk52hb39g-zlib-1.3.1' from 'https://cache.nixos.org'...
+#8 54.00 copying path '/nix/store/xx7x1dwybpssfhq8yikvzz38bh3yrq97-file-5.45' from 'https://cache.nixos.org'...
+#8 54.00 copying path '/nix/store/mxcq77rlan82dzpv3cgj0fh6qvv8ncil-bzip2-1.0.8-bin' from 'https://cache.nixos.org'...
+#8 54.01 copying path '/nix/store/mjgi65m3hgzqqvqcix848gskkw5zzwi9-acl-2.3.2' from 'https://cache.nixos.org'...
+#8 54.04 copying path '/nix/store/0lfxbmchigx9vs9qmrlbahcy6nxwfnj1-patch-2.7.6' from 'https://cache.nixos.org'...
+#8 54.11 copying path '/nix/store/6i4xxaa812vsbli9jkq4mksdddrk27lw-xz-5.4.6-bin' from 'https://cache.nixos.org'...
+#8 54.13 copying path '/nix/store/28gpmx3z6ss3znd7fhmrzmvk3x5lnfbk-gnugrep-3.11' from 'https://cache.nixos.org'...
+#8 54.14 copying path '/nix/store/j5chw7v1x3vlmf3wmdpdb5gwh9hl0b80-gzip-1.13' from 'https://cache.nixos.org'...
+#8 54.20 copying path '/nix/store/rik7p68cq7yzlj5pmfpf4yv6jnrpvlgf-gnutar-1.35' from 'https://cache.nixos.org'...
+#8 54.47 copying path '/nix/store/7ivacs3m2fm19hyxdmrs05xisj82v6y5-gmp-with-cxx-6.3.0' from 'https://cache.nixos.org'...
+#8 54.47 copying path '/nix/store/nbad47q0m0m9c5xid7zh05hiknwircbp-patchelf-0.15.0' from 'https://cache.nixos.org'...
+#8 54.49 copying path '/nix/store/php4qidg2bxzmm79vpri025bqi0fa889-coreutils-9.5' from 'https://cache.nixos.org'...
+#8 54.54 copying path '/nix/store/jjcsr5gs4qanf7ln5c6wgcq4sn75a978-findutils-4.9.0' from 'https://cache.nixos.org'...
+#8 54.54 copying path '/nix/store/i34mknsjgrfyy71k2h79gda0bvagzc2j-diffutils-3.10' from 'https://cache.nixos.org'...
+#8 54.55 copying path '/nix/store/1iscdpbd3x9x3s3s25jd5ppl7yra0b77-perl-5.38.2' from 'https://cache.nixos.org'...
+#8 54.71 copying path '/nix/store/rg6agzlb4gcl4w2126m16qm4mgr8jgi6-stdenv-linux' from 'https://cache.nixos.org'...
+#8 54.78 building '/nix/store/x9qrr2jb0d9d7gjg77imaric1nr9wl3s-libraries.drv'...
+#8 55.07 building '/nix/store/4vjgp6bh2gja20gkg167x66kgk10c24j-ba913eda2df8eb72147259189d55932012df6301-env.drv'...
+#8 56.02 building '/nix/store/llvngay9gncvs8l6dw01c6wlbh35zzf0-ba913eda2df8eb72147259189d55932012df6301-env.drv'...
+#8 56.10 created 4 symlinks in user environment
+#8 56.18 building '/nix/store/5q154c0kqyja8hjj5iqvrflg2znnawb0-user-environment.drv'...
+#8 56.39 removing old generations of profile /nix/var/nix/profiles/per-user/root/channels
+#8 56.39 removing old generations of profile /nix/var/nix/profiles/per-user/root/profile
+#8 56.39 removing profile version 1
+#8 56.39 removing old generations of profile /nix/var/nix/profiles/per-user/root/channels
+#8 56.39 removing old generations of profile /nix/var/nix/profiles/per-user/root/profile
+#8 56.39 finding garbage collector roots...
+#8 56.39 removing stale link from '/nix/var/nix/gcroots/auto/lzjbmb2ry0z7lma2fvpqprb12921pnb5' to '/nix/var/nix/profiles/per-user/root/profile-1-link'
+#8 56.40 deleting garbage...
+#8 56.40 deleting '/nix/store/a9qf4wwhympzs35ncp80r185j6a21w07-user-environment'
+#8 56.40 deleting '/nix/store/253kwn1730vnay87xkjgxa2v97w3y079-user-environment.drv'
+#8 56.40 deleting '/nix/store/hn5mrh362n52x8wwab9s1v6bgn4n5c94-env-manifest.nix'
+#8 56.43 deleting '/nix/store/rg6agzlb4gcl4w2126m16qm4mgr8jgi6-stdenv-linux'
+#8 56.43 deleting '/nix/store/jjcsr5gs4qanf7ln5c6wgcq4sn75a978-findutils-4.9.0'
+#8 56.44 deleting '/nix/store/i34mknsjgrfyy71k2h79gda0bvagzc2j-diffutils-3.10'
+#8 56.44 deleting '/nix/store/1iscdpbd3x9x3s3s25jd5ppl7yra0b77-perl-5.38.2'
+#8 56.49 deleting '/nix/store/php4qidg2bxzmm79vpri025bqi0fa889-coreutils-9.5'
+#8 56.49 deleting '/nix/store/xx7x1dwybpssfhq8yikvzz38bh3yrq97-file-5.45'
+#8 56.49 deleting '/nix/store/7ivacs3m2fm19hyxdmrs05xisj82v6y5-gmp-with-cxx-6.3.0'
+#8 56.49 deleting '/nix/store/jdxlsyfxs63rxxhrzgc3mnhx0mz6s595-libraries'
+#8 56.50 deleting '/nix/store/8vvkbgmnin1x2jkp7wcb2zg1p0vc4ks9-gawk-5.2.2'
+#8 56.50 deleting '/nix/store/nbad47q0m0m9c5xid7zh05hiknwircbp-patchelf-0.15.0'
+#8 56.50 deleting '/nix/store/28gpmx3z6ss3znd7fhmrzmvk3x5lnfbk-gnugrep-3.11'
+#8 56.51 deleting '/nix/store/g3vi60zgyjsvij7xkk6dxky1hkwh0ynd-pcre2-10.43'
+#8 56.51 deleting '/nix/store/4vkw8ifh2naxmxl323vzq0scm0l36c1v-builder.pl'
+#8 56.51 deleting '/nix/store/j5chw7v1x3vlmf3wmdpdb5gwh9hl0b80-gzip-1.13'
+#8 56.51 deleting '/nix/store/mxcq77rlan82dzpv3cgj0fh6qvv8ncil-bzip2-1.0.8-bin'
+#8 56.51 deleting '/nix/store/rik7p68cq7yzlj5pmfpf4yv6jnrpvlgf-gnutar-1.35'
+#8 56.51 deleting '/nix/store/mjgi65m3hgzqqvqcix848gskkw5zzwi9-acl-2.3.2'
+#8 56.52 deleting '/nix/store/5nk2ga7i2f030am4qpcdsd8qlk6i3z83-attr-2.5.2'
+#8 56.52 deleting '/nix/store/p5l041qdj83dg93parxblr0q0al3hhsc-source'
+#8 59.19 deleting '/nix/store/6i4xxaa812vsbli9jkq4mksdddrk27lw-xz-5.4.6-bin'
+#8 59.19 deleting '/nix/store/xwcf1rw3ackqp2vxms9myf9jq2ny6ynv-bzip2-1.0.8'
+#8 59.19 deleting '/nix/store/xvzz97yk73hw03v5dhhz3j47ggwf1yq1-gcc-13.2.0-lib'
+#8 59.19 deleting '/nix/store/lv6nackqis28gg7l2ic43f6nk52hb39g-zlib-1.3.1'
+#8 59.19 deleting '/nix/store/0rxb3ixzk4zaqivc9s795m0a3679wbw2-gcc-13.2.0-libgcc'
+#8 59.19 deleting '/nix/store/0lfxbmchigx9vs9qmrlbahcy6nxwfnj1-patch-2.7.6'
+#8 59.19 deleting '/nix/store/5xynf9c9ml7d97q70kpq9rpqqmx13xl8-libxcrypt-4.4.36'
+#8 59.19 deleting '/nix/store/bq6xbl9cq6hkcn65mz2fzc2k38xiv87h-update-autotools-gnu-config-scripts-hook'
+#8 59.19 deleting '/nix/store/4i0j14zymvlngyyhq2254f4g9m9my98y-gnu-config-2024-01-01'
+#8 59.19 deleting '/nix/store/5zjms21vpxlkbc0qyl5pmj2sidfmzmd7-gnused-4.9'
+#8 59.20 deleting '/nix/store/1sffjkg6c6ff16fz5yr0pnz3j7vja42h-ed-1.20.2'
+#8 59.20 deleting '/nix/store/306znyj77fv49kwnkpxmb0j2znqpa8bj-bash-5.2p26'
+#8 59.20 deleting '/nix/store/lphbn1va4i43fj7f3m9xskf9y86khzf3-xz-5.4.6'
+#8 59.20 deleting '/nix/store/cdzpn0rdq810aknww3w9fy3wmw9ixr66-gnumake-4.4.1'
+#8 59.21 deleting unused links...
+#8 62.32 note: currently hard linking saves -3.09 MiB
+#8 62.34 36 store paths deleted, 243.63 MiB freed
+#8 DONE 62.5s
+#9 [stage-0  5/15] COPY .nixpacks/nixpkgs-f69ae4816bc1b501460ad2c0c63ed0cc4a9b876e.nix .nixpacks/nixpkgs-f69ae4816bc1b501460ad2c0c63ed0cc4a9b876e.nix
+#9 DONE 0.1s
+#10 [stage-0  6/15] RUN nix-env -if .nixpacks/nixpkgs-f69ae4816bc1b501460ad2c0c63ed0cc4a9b876e.nix && nix-collect-garbage -d
+#10 0.281 unpacking 'https://github.com/NixOS/nixpkgs/archive/f69ae4816bc1b501460ad2c0c63ed0cc4a9b876e.tar.gz' into the Git cache...
+#10 55.45 unpacking 'https://github.com/railwayapp/nix-npm-overlay/archive/main.tar.gz' into the Git cache...
+#10 56.71 installing 'f69ae4816bc1b501460ad2c0c63ed0cc4a9b876e-env'
+#10 57.95 these 3 derivations will be built:
+#10 57.95   /nix/store/96as1mx40r95mqnvxswnmkag61cy9zq1-libraries.drv
+#10 57.95   /nix/store/93qcmylbr4dk5igqpb34jzfcprni59lq-f69ae4816bc1b501460ad2c0c63ed0cc4a9b876e-env.drv
+#10 57.95   /nix/store/qnnqbz8fp5z68i3j1s2z889q4xwi4m9s-f69ae4816bc1b501460ad2c0c63ed0cc4a9b876e-env.drv
+#10 57.95 these 48 paths will be fetched (73.86 MiB download, 350.05 MiB unpacked):
+#10 57.95   /nix/store/zlhxfnpm04w3gyv4v4dvd9x4aj4nghfw-acl-2.3.2
+#10 57.95   /nix/store/gki9d8dw4r9ri6zx44vsj90dnn9zji48-attr-2.5.2
+#10 57.95   /nix/store/9nw8b61s8lfdn8fkabxhbz0s775gjhbr-bash-5.2p37
+#10 57.95   /nix/store/m3hnxdlz6v6650ggqz29nsqbvzvdvnsy-bash-interactive-5.2p37
+#10 57.95   /nix/store/yz9c4nln4hc8v860r6vrwy3w250ig8wc-builder.pl
+#10 57.95   /nix/store/86cjc3drywmhb3mhzy9kp4nknmrp8pvi-bun-1.2.10
+#10 57.95   /nix/store/xy82mag0b0r7fxhb2j9k33igvam8vpln-bzip2-1.0.8
+#10 57.95   /nix/store/ssy7nai103s1q459qir4nsb8xj7abppn-bzip2-1.0.8-bin
+#10 57.95   /nix/store/h5rn37dd6vfvr9xb0jq85sq8hf6xchry-coreutils-9.6
+#10 57.95   /nix/store/9q848nyysljzqgi1wd8hzj8yr7psh9xm-diffutils-3.10
+#10 57.95   /nix/store/mijhzb5dlvjb8krj9lq90cia9zsl6p2x-ed-1.21
+#10 57.95   /nix/store/zggxy4h431z5r0qi75gwllbyywk2y8xv-file-5.46
+#10 57.95   /nix/store/7l0lfmx3pp9xs9i5q285vdjqy9hc0giv-findutils-4.10.0
+#10 57.95   /nix/store/qi25cvn9j1xyvl9p7lp8nw9wqk5k648r-gawk-5.3.1
+#10 57.95   /nix/store/7n3q3rgy5382di7ccrh3r6gk2xp51dh7-gcc-14.2.1.20250322-lib
+#10 57.95   /nix/store/fzng86iv5f6gws4cdv97s7va7kxnd43q-gcc-14.2.1.20250322-libgcc
+#10 57.95   /nix/store/vbrdc5wgzn0w1zdp10xd2favkjn5fk7y-glibc-2.40-66
+#10 57.95   /nix/store/aqyb52i14zfswbawqlr8212pmagsrnzs-gmp-with-cxx-6.3.0
+#10 57.95   /nix/store/wzw74hvr3c17j0pg09c499c934n3b5n9-gnu-config-2024-01-01
+#10 57.95   /nix/store/8i12gp78n1m9z794miwbsclgyyp5nm5s-gnugrep-3.11
+#10 57.95   /nix/store/70d32kg7b61450yjdgkbfi6jdn3am65v-gnumake-4.4.1
+#10 57.95   /nix/store/bz6z6c26ajk870qxipxkkp8a6cympj3l-gnused-4.9
+#10 57.95   /nix/store/x0yrczlkrid080mrgw4xrcq5r903djnf-gnutar-1.35
+#10 57.95   /nix/store/0d3d2c8rk0qn1q9frxfsgzw6yp4cddph-gzip-1.13
+#10 57.95   /nix/store/cyjk6kybxlw1ghm3w9nlb114lr3s6221-icu4c-75.1
+#10 57.95   /nix/store/0b7527wzaq9xv2bscq8f8skvc2b68r7i-icu4c-75.1-dev
+#10 57.95   /nix/store/k9bxzr1l92r5y6mihrkbpbr3fmc8qszx-libidn2-2.3.8
+#10 57.95   /nix/store/mbx9ii53lzjlrsnlrfmzpwm33ynljwdn-libunistring-1.3
+#10 57.95   /nix/store/vfw8hhr46ih7gj2gfzh3m977cz0zbchs-libuv-1.50.0
+#10 57.95   /nix/store/7sgyvwfbb5ffy8gf2qds3bqccif73cby-libuv-1.50.0-dev
+#10 57.95   /nix/store/2lp9bfjs73idka3p2s6v0zdwmfasmm8m-libxcrypt-4.4.38
+#10 57.95   /nix/store/mpm9k64xr5vyc2kq3jyrinjwxsgq9g6z-ncurses-6.5
+#10 57.95   /nix/store/0110yhlgniwfpy4iarjgnfqcvn6zhs37-nodejs-18.20.8
+#10 57.95   /nix/store/yss7dszbr0pz3zqym0kf167rh71l870m-openssl-3.4.1
+#10 57.95   /nix/store/1jp5h5gfnvjc1gkks7lwb3lxfyklm4rk-openssl-3.4.1-bin
+#10 57.95   /nix/store/nc9ff8vycyr77dwdk3vh2972f73dnqlq-openssl-3.4.1-dev
+#10 57.95   /nix/store/mk5kbj9vrzkwbxshy5v3r206fidky0f5-patch-2.7.6
+#10 57.95   /nix/store/s2bpzn6i8v4873a7jp9m8jwwj99ylq0h-patchelf-0.15.0
+#10 57.95   /nix/store/nalqwq0dpzqnp4nfv25370cb17q3wx4j-pcre2-10.44
+#10 57.95   /nix/store/nkn5ylz22hb1069w8q7n76dacm6jkw4k-perl-5.40.0
+#10 57.95   /nix/store/wbrp2s6xyxijlm281959l2n43mskd8sn-readline-8.2p13
+#10 57.95   /nix/store/npp9k9062ny7w0k1i03ij6xvqb7vhvjh-stdenv-linux
+#10 57.95   /nix/store/pkf68vwilcyja8wq4y7ygv3qn4dfgcri-update-autotools-gnu-config-scripts-hook
+#10 57.95   /nix/store/rf8hcy6bldxdqc0g6q1dcka1vh47x69s-xgcc-14.2.1.20250322-libgcc
+#10 57.95   /nix/store/f1y260hq4xprz783bqwilirmnc8nlpvr-xz-5.8.1
+#10 57.95   /nix/store/b3jrsidhy02p43aprq4393d8lm9vz1k6-xz-5.8.1-bin
+#10 57.95   /nix/store/jk27jlxfsljcmz4jgxkxkmrc1hjgmq1p-zlib-1.3.1
+#10 57.95   /nix/store/p7mdvqshvv4lihh2lhchhjcjrij6mir0-zlib-1.3.1-dev
+#10 57.96 copying path '/nix/store/yz9c4nln4hc8v860r6vrwy3w250ig8wc-builder.pl' from 'https://cache.nixos.org'...
+#10 57.96 copying path '/nix/store/mbx9ii53lzjlrsnlrfmzpwm33ynljwdn-libunistring-1.3' from 'https://cache.nixos.org'...
+#10 57.96 copying path '/nix/store/rf8hcy6bldxdqc0g6q1dcka1vh47x69s-xgcc-14.2.1.20250322-libgcc' from 'https://cache.nixos.org'...
+#10 57.96 copying path '/nix/store/fzng86iv5f6gws4cdv97s7va7kxnd43q-gcc-14.2.1.20250322-libgcc' from 'https://cache.nixos.org'...
+#10 57.96 copying path '/nix/store/wzw74hvr3c17j0pg09c499c934n3b5n9-gnu-config-2024-01-01' from 'https://cache.nixos.org'...
+#10 57.98 copying path '/nix/store/pkf68vwilcyja8wq4y7ygv3qn4dfgcri-update-autotools-gnu-config-scripts-hook' from 'https://cache.nixos.org'...
+#10 58.06 copying path '/nix/store/k9bxzr1l92r5y6mihrkbpbr3fmc8qszx-libidn2-2.3.8' from 'https://cache.nixos.org'...
+#10 58.14 copying path '/nix/store/vbrdc5wgzn0w1zdp10xd2favkjn5fk7y-glibc-2.40-66' from 'https://cache.nixos.org'...
+#10 60.54 copying path '/nix/store/gki9d8dw4r9ri6zx44vsj90dnn9zji48-attr-2.5.2' from 'https://cache.nixos.org'...
+#10 60.54 copying path '/nix/store/9nw8b61s8lfdn8fkabxhbz0s775gjhbr-bash-5.2p37' from 'https://cache.nixos.org'...
+#10 60.54 copying path '/nix/store/86cjc3drywmhb3mhzy9kp4nknmrp8pvi-bun-1.2.10' from 'https://cache.nixos.org'...
+#10 60.54 copying path '/nix/store/mijhzb5dlvjb8krj9lq90cia9zsl6p2x-ed-1.21' from 'https://cache.nixos.org'...
+#10 60.54 copying path '/nix/store/bz6z6c26ajk870qxipxkkp8a6cympj3l-gnused-4.9' from 'https://cache.nixos.org'...
+#10 60.54 copying path '/nix/store/qi25cvn9j1xyvl9p7lp8nw9wqk5k648r-gawk-5.3.1' from 'https://cache.nixos.org'...
+#10 60.54 copying path '/nix/store/jk27jlxfsljcmz4jgxkxkmrc1hjgmq1p-zlib-1.3.1' from 'https://cache.nixos.org'...
+#10 60.54 copying path '/nix/store/xy82mag0b0r7fxhb2j9k33igvam8vpln-bzip2-1.0.8' from 'https://cache.nixos.org'...
+#10 60.54 copying path '/nix/store/7n3q3rgy5382di7ccrh3r6gk2xp51dh7-gcc-14.2.1.20250322-lib' from 'https://cache.nixos.org'...
+#10 60.54 copying path '/nix/store/70d32kg7b61450yjdgkbfi6jdn3am65v-gnumake-4.4.1' from 'https://cache.nixos.org'...
+#10 60.54 copying path '/nix/store/vfw8hhr46ih7gj2gfzh3m977cz0zbchs-libuv-1.50.0' from 'https://cache.nixos.org'...
+#10 60.54 copying path '/nix/store/2lp9bfjs73idka3p2s6v0zdwmfasmm8m-libxcrypt-4.4.38' from 'https://cache.nixos.org'...
+#10 60.54 copying path '/nix/store/mpm9k64xr5vyc2kq3jyrinjwxsgq9g6z-ncurses-6.5' from 'https://cache.nixos.org'...
+#10 60.54 copying path '/nix/store/yss7dszbr0pz3zqym0kf167rh71l870m-openssl-3.4.1' from 'https://cache.nixos.org'...
+#10 60.54 copying path '/nix/store/f1y260hq4xprz783bqwilirmnc8nlpvr-xz-5.8.1' from 'https://cache.nixos.org'...
+#10 60.54 copying path '/nix/store/nalqwq0dpzqnp4nfv25370cb17q3wx4j-pcre2-10.44' from 'https://cache.nixos.org'...
+#10 60.65 copying path '/nix/store/zlhxfnpm04w3gyv4v4dvd9x4aj4nghfw-acl-2.3.2' from 'https://cache.nixos.org'...
+#10 60.65 copying path '/nix/store/zggxy4h431z5r0qi75gwllbyywk2y8xv-file-5.46' from 'https://cache.nixos.org'...
+#10 60.65 copying path '/nix/store/p7mdvqshvv4lihh2lhchhjcjrij6mir0-zlib-1.3.1-dev' from 'https://cache.nixos.org'...
+#10 60.66 copying path '/nix/store/7sgyvwfbb5ffy8gf2qds3bqccif73cby-libuv-1.50.0-dev' from 'https://cache.nixos.org'...
+#10 60.66 copying path '/nix/store/ssy7nai103s1q459qir4nsb8xj7abppn-bzip2-1.0.8-bin' from 'https://cache.nixos.org'...
+#10 60.71 copying path '/nix/store/mk5kbj9vrzkwbxshy5v3r206fidky0f5-patch-2.7.6' from 'https://cache.nixos.org'...
+#10 60.86 copying path '/nix/store/x0yrczlkrid080mrgw4xrcq5r903djnf-gnutar-1.35' from 'https://cache.nixos.org'...
+#10 60.99 copying path '/nix/store/0d3d2c8rk0qn1q9frxfsgzw6yp4cddph-gzip-1.13' from 'https://cache.nixos.org'...
+#10 61.04 copying path '/nix/store/b3jrsidhy02p43aprq4393d8lm9vz1k6-xz-5.8.1-bin' from 'https://cache.nixos.org'...
+#10 61.06 copying path '/nix/store/8i12gp78n1m9z794miwbsclgyyp5nm5s-gnugrep-3.11' from 'https://cache.nixos.org'...
+#10 61.99 copying path '/nix/store/aqyb52i14zfswbawqlr8212pmagsrnzs-gmp-with-cxx-6.3.0' from 'https://cache.nixos.org'...
+#10 61.99 copying path '/nix/store/cyjk6kybxlw1ghm3w9nlb114lr3s6221-icu4c-75.1' from 'https://cache.nixos.org'...
+#10 61.99 copying path '/nix/store/s2bpzn6i8v4873a7jp9m8jwwj99ylq0h-patchelf-0.15.0' from 'https://cache.nixos.org'...
+#10 62.06 copying path '/nix/store/1jp5h5gfnvjc1gkks7lwb3lxfyklm4rk-openssl-3.4.1-bin' from 'https://cache.nixos.org'...
+#10 62.22 copying path '/nix/store/h5rn37dd6vfvr9xb0jq85sq8hf6xchry-coreutils-9.6' from 'https://cache.nixos.org'...
+#10 62.22 copying path '/nix/store/nc9ff8vycyr77dwdk3vh2972f73dnqlq-openssl-3.4.1-dev' from 'https://cache.nixos.org'...
+#10 62.69 copying path '/nix/store/9q848nyysljzqgi1wd8hzj8yr7psh9xm-diffutils-3.10' from 'https://cache.nixos.org'...
+#10 62.70 copying path '/nix/store/7l0lfmx3pp9xs9i5q285vdjqy9hc0giv-findutils-4.10.0' from 'https://cache.nixos.org'...
+#10 62.70 copying path '/nix/store/nkn5ylz22hb1069w8q7n76dacm6jkw4k-perl-5.40.0' from 'https://cache.nixos.org'...
+#10 63.38 copying path '/nix/store/npp9k9062ny7w0k1i03ij6xvqb7vhvjh-stdenv-linux' from 'https://cache.nixos.org'...
+#10 63.54 building '/nix/store/96as1mx40r95mqnvxswnmkag61cy9zq1-libraries.drv'...
+#10 64.69 building '/nix/store/93qcmylbr4dk5igqpb34jzfcprni59lq-f69ae4816bc1b501460ad2c0c63ed0cc4a9b876e-env.drv'...
+#10 64.71 copying path '/nix/store/wbrp2s6xyxijlm281959l2n43mskd8sn-readline-8.2p13' from 'https://cache.nixos.org'...
+#10 64.78 copying path '/nix/store/m3hnxdlz6v6650ggqz29nsqbvzvdvnsy-bash-interactive-5.2p37' from 'https://cache.nixos.org'...
+#10 65.68 copying path '/nix/store/0b7527wzaq9xv2bscq8f8skvc2b68r7i-icu4c-75.1-dev' from 'https://cache.nixos.org'...
+#10 66.16 copying path '/nix/store/0110yhlgniwfpy4iarjgnfqcvn6zhs37-nodejs-18.20.8' from 'https://cache.nixos.org'...
+#10 69.92 building '/nix/store/qnnqbz8fp5z68i3j1s2z889q4xwi4m9s-f69ae4816bc1b501460ad2c0c63ed0cc4a9b876e-env.drv'...
+#10 70.14 created 17 symlinks in user environment
+#10 70.24 building '/nix/store/7aijsfxcl01np75gngfq0rhz5b6b1c8f-user-environment.drv'...
+#10 70.55 removing old generations of profile /nix/var/nix/profiles/per-user/root/channels
+#10 70.55 removing old generations of profile /nix/var/nix/profiles/per-user/root/profile
+#10 70.55 removing profile version 2
+#10 70.55 removing old generations of profile /nix/var/nix/profiles/per-user/root/channels
+#10 70.55 removing old generations of profile /nix/var/nix/profiles/per-user/root/profile
+#10 70.56 finding garbage collector roots...
+#10 70.57 removing stale link from '/nix/var/nix/gcroots/auto/v73nmmh5d8van4ja5c8jn0gjlwhxbz3a' to '/nix/var/nix/profiles/per-user/root/profile-2-link'
+#10 70.59 deleting garbage...
+#10 70.82 deleting '/nix/store/npp9k9062ny7w0k1i03ij6xvqb7vhvjh-stdenv-linux'
+#10 70.82 deleting '/nix/store/b3jrsidhy02p43aprq4393d8lm9vz1k6-xz-5.8.1-bin'
+#10 70.82 deleting '/nix/store/f1y260hq4xprz783bqwilirmnc8nlpvr-xz-5.8.1'
+#10 70.83 deleting '/nix/store/qi25cvn9j1xyvl9p7lp8nw9wqk5k648r-gawk-5.3.1'
+#10 70.83 deleting '/nix/store/pkf68vwilcyja8wq4y7ygv3qn4dfgcri-update-autotools-gnu-config-scripts-hook'
+#10 70.83 deleting '/nix/store/wzw74hvr3c17j0pg09c499c934n3b5n9-gnu-config-2024-01-01'
+#10 70.83 deleting '/nix/store/s2bpzn6i8v4873a7jp9m8jwwj99ylq0h-patchelf-0.15.0'
+#10 70.84 deleting '/nix/store/0d3d2c8rk0qn1q9frxfsgzw6yp4cddph-gzip-1.13'
+#10 70.84 deleting '/nix/store/70d32kg7b61450yjdgkbfi6jdn3am65v-gnumake-4.4.1'
+#10 70.84 deleting '/nix/store/8i12gp78n1m9z794miwbsclgyyp5nm5s-gnugrep-3.11'
+#10 70.85 deleting '/nix/store/nkn5ylz22hb1069w8q7n76dacm6jkw4k-perl-5.40.0'
+#10 70.90 deleting '/nix/store/2lp9bfjs73idka3p2s6v0zdwmfasmm8m-libxcrypt-4.4.38'
+#10 70.90 deleting '/nix/store/4h70gqhnzfg22ig2z2s4qd5xxcbf3mg0-source'
+#10 74.16 deleting '/nix/store/9q848nyysljzqgi1wd8hzj8yr7psh9xm-diffutils-3.10'
+#10 74.17 deleting '/nix/store/bz6z6c26ajk870qxipxkkp8a6cympj3l-gnused-4.9'
+#10 74.17 deleting '/nix/store/ssy7nai103s1q459qir4nsb8xj7abppn-bzip2-1.0.8-bin'
+#10 74.17 deleting '/nix/store/p9wgp8bdxlk4sg80lc8rwdbdcqcxc3cz-source'
+#10 74.17 deleting '/nix/store/zggxy4h431z5r0qi75gwllbyywk2y8xv-file-5.46'
+#10 74.17 deleting '/nix/store/5h8yf2pcjh7xd24wls82bmca0aavaia5-libraries'
+#10 74.18 deleting '/nix/store/mk5kbj9vrzkwbxshy5v3r206fidky0f5-patch-2.7.6'
+#10 74.18 deleting '/nix/store/mijhzb5dlvjb8krj9lq90cia9zsl6p2x-ed-1.21'
+#10 74.18 deleting '/nix/store/yz9c4nln4hc8v860r6vrwy3w250ig8wc-builder.pl'
+#10 74.18 deleting '/nix/store/7l0lfmx3pp9xs9i5q285vdjqy9hc0giv-findutils-4.10.0'
+#10 74.18 deleting '/nix/store/xy82mag0b0r7fxhb2j9k33igvam8vpln-bzip2-1.0.8'
+#10 74.18 deleting '/nix/store/nalqwq0dpzqnp4nfv25370cb17q3wx4j-pcre2-10.44'
+#10 74.18 deleting '/nix/store/x0yrczlkrid080mrgw4xrcq5r903djnf-gnutar-1.35'
+#10 74.19 deleting '/nix/store/glgmsfcj4cf3s0wnah7j1x931qn04yk3-exec.drv'
+#10 74.19 deleting '/nix/store/5q154c0kqyja8hjj5iqvrflg2znnawb0-user-environment.drv'
+#10 74.19 deleting '/nix/store/3jjimb9v9hc78vyp8g6mj86xwz4qqwxm-user-environment'
+#10 74.20 deleting '/nix/store/9virg6mk4pgjf5j8k9p9ibby40x8qvfr-env-manifest.nix'
+#10 74.20 deleting unused links...
+#10 78.35 note: currently hard linking saves -1.16 MiB
+#10 78.39 30 store paths deleted, 240.05 MiB freed
+#10 DONE 78.7s
+#11 [stage-0  7/15] COPY .nixpacks/assets /assets/
+#11 DONE 0.1s
+#12 [stage-0  8/15] COPY . /app/.
+#12 DONE 0.1s
+#13 [stage-0  9/15] RUN  caddy fmt --overwrite /assets/Caddyfile
+#13 DONE 0.5s
+#14 [stage-0 10/15] COPY . /app/.
+#14 DONE 0.1s
+#15 [stage-0 11/15] RUN --mount=type=cache,id=ogsotzOdYgQ-/root/bun,target=/root/.bun bun i --no-save
+#15 0.215 bun install v1.2.10 (db2e7d7f)
+#15 0.218 2 |   "lockfileVersion": 2,
+#15 0.219                          ^
+#15 0.219 error: Unknown lockfile version
+#15 0.219     at bun.lock:2:22
+#15 0.219 UnknownLockfileVersion: failed to parse lockfile: 'bun.lock'
+#15 0.219
+#15 0.219 warn: Ignoring lockfile
+#15 0.221 Resolving dependencies
+#15 2.411 Resolved, downloaded and extracted [928]
+#15 3.977
+#15 3.977 + @types/express@4.17.25 (v5.0.6 available)
+#15 3.977 + @types/node@22.20.8 (v26.6.12 available)
+#15 3.977 + @types/react@19.3.4
+#15 3.977 + @types/react-dom@19.3.0
+#15 3.977 + autoprefixer@10.7.1
+#15 3.977 + esbuild@0.25.12 (v0.28.2 available)
+#15 3.977 + tailwindcss@4.3.5
+#15 3.977 + tsx@4.23.18
+#15 3.977 + typescript@7.1.2
+#15 3.977 + @google/genai@2.32.0 (v3.12.0 available)
+#15 3.978 + @tailwindcss/vite@4.3.5
+#15 3.978 + @types/three@0.188.0
+#15 3.978 + @vitejs/plugin-react@6.4.0
+#15 3.978 + dotenv@17.4.2 (v18.0.10 available)
+#15 3.978 + express@4.22.3 (v5.3.0 available)
+#15 3.978 + lucide-react@0.546.0 (v1.97.0 available)
+#15 3.978 + react@19.3.1
+#15 3.978 + react-dom@19.3.1
+#15 3.978 + three@0.188.0
+#15 3.978 + vite@8.4.6
+#15 3.978
+#15 3.978 188 packages installed [3.77s]
+#15 3.978
+#15 3.978 Blocked 2 postinstalls. Run `bun pm untrusted` for details.
+#15 DONE 4.4s
+#16 [stage-0 12/15] COPY . /app/.
+#16 DONE 0.1s
+#17 [stage-0 13/15] RUN --mount=type=cache,id=ogsotzOdYgQ-node_modules/cache,target=/app/node_modules/.cache bun run build
+#17 0.228 $ vite build
+#17 0.383 file:///app/node_modules/rolldown/dist/shared/style-text-D6_ENg0D.mjs:1
+#17 0.383 import { styleText as styleText$1 } from "node:util";
+#17 0.383          ^^^^^^^^^
+#17 0.383 SyntaxError: The requested module 'node:util' does not provide an export named 'styleText'
+#17 0.383     at ModuleJob._instantiate (node:internal/modules/esm/module_job:123:21)
+#17 0.383     at async ModuleJob.run (node:internal/modules/esm/module_job:191:5)
+#17 0.383     at async ModuleLoader.import (node:internal/modules/esm/loader:337:24)
+#17 0.383
+#17 0.383 Node.js v18.20.8
+#17 0.390 error: script "build" exited with code 1
+#17 ERROR: process "/bin/bash -ol pipefail -c bun run build" did not complete successfully: exit code: 1
+------
+> [stage-0 13/15] RUN --mount=type=cache,id=ogsotzOdYgQ-node_modules/cache,target=/app/node_modules/.cache bun run build:
+0.383 file:///app/node_modules/rolldown/dist/shared/style-text-D6_ENg0D.mjs:1
+0.383 import { styleText as styleText$1 } from "node:util";
+0.383          ^^^^^^^^^
+0.383 SyntaxError: The requested module 'node:util' does not provide an export named 'styleText'
+0.383     at ModuleJob._instantiate (node:internal/modules/esm/module_job:123:21)
+0.383     at async ModuleJob.run (node:internal/modules/esm/module_job:191:5)
+0.383     at async ModuleLoader.import (node:internal/modules/esm/loader:337:24)
+0.383
+0.383 Node.js v18.20.8
+0.390 error: script "build" exited with code 1
+------
+[33m3 warnings found (use docker --debug to expand):
+[0m - SecretsUsedInArgOrEnv: Do not use ARG or ENV instructions for sensitive data (ARG "GEMINI_API_KEY") (line 13)
+- SecretsUsedInArgOrEnv: Do not use ARG or ENV instructions for sensitive data (ENV "GEMINI_API_KEY") (line 14)
+- UndefinedVar: Usage of undefined variable '$NIXPACKS_PATH' (line 24)
+Dockerfile:30
+--------------------
+|     # build phase
+|     COPY . /app/.
+| >>> RUN --mount=type=cache,id=ogsotzOdYgQ-node_modules/cache,target=/app/node_modules/.cache bun run build
+|
+|
+--------------------
+ERROR: failed to build: failed to solve: process "/bin/bash -ol pipefail -c bun run build" did not complete successfully: exit code: 1
+Error: Docker build failed
+❌ Nixpacks build failed
+Error occurred ❌, check the logs for details.

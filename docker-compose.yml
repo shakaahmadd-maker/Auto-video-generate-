@@ -1,0 +1,48 @@
+# ManimStudio All-in-One Stack for Dokploy Compose
+# Deploys BOTH the Web App (port 3000) and the Python Manim/Edge-TTS Renderer (internal port 8000)
+# in 1 click from a single GitHub repository!
+#
+# Dokploy Setup:
+#   1. Create Service -> Compose -> connect your GitHub repo -> Compose Path: docker-compose.yml
+#   2. In Environment tab, add:  GEMINI_API_KEY=your_gemini_key_here
+#   3. In Domains tab, add your domain pointing to service "web" on Container Port 3000 (HTTPS ON)
+#   4. Click Deploy — ManimStudio automatically connects to the built-in renderer at /api/renderer!
+
+services:
+  web:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    expose:
+      - "3000"
+    environment:
+      - NODE_ENV=production
+      - PORT=3000
+      - GEMINI_API_KEY=${GEMINI_API_KEY}
+      - RENDERER_URL=http://renderer:8000
+    depends_on:
+      - renderer
+
+  renderer:
+    build:
+      context: ./renderer
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    expose:
+      - "8000"
+    environment:
+      - MAX_CONCURRENT_RENDERS=${MAX_CONCURRENT_RENDERS:-2}
+      - CLIP_TTL_SECONDS=${CLIP_TTL_SECONDS:-7200}
+      - CORS_ORIGINS=*
+    volumes:
+      - manim_clips:/tmp/manimstudio_clips
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 25s
+
+volumes:
+  manim_clips:

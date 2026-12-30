@@ -225,6 +225,46 @@ export default function App() {
     }
   }, [backendUrl]);
 
+  // Auto-detect bundled Docker Compose renderer (/api/renderer) when using default URL
+  useEffect(() => {
+    if (backendUrl !== DEFAULT_BACKEND_URL && backendUrl !== "/api/renderer") return;
+    let cancelled = false;
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), 3500);
+
+    fetch("/api/renderer/health", { method: "GET", signal: controller.signal })
+      .then(async (res) => {
+        window.clearTimeout(timer);
+        if (!res.ok || cancelled) return;
+        const info = await res.json().catch(() => ({}));
+        if (cancelled || info?.status !== "ok") return;
+        setBackendUrl("/api/renderer");
+        const packs: string[] = [];
+        if (info?.science_packs?.manim_physics) packs.push("Physics");
+        if (info?.science_packs?.rdkit) packs.push("RDKit");
+        if (info?.science_packs?.scipy) packs.push("SciPy");
+        setConnectionStatus({
+          state: "connected",
+          message:
+            packs.length > 0
+              ? `Connected — Built-in Docker Renderer ready (${packs.join(", ")} + SVG)`
+              : "Connected — Built-in Docker Renderer ready",
+          supportsMultiScene: true,
+          supportsPhase2: true,
+          checkedAt: new Date().toISOString(),
+        });
+      })
+      .catch(() => {
+        window.clearTimeout(timer);
+      });
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, []);
+
   // Persist history
   useEffect(() => {
     try {
