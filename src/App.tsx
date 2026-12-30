@@ -30,6 +30,7 @@ import {
   type AspectRatio,
   type BatchQueueItem,
   type ConnectionStatus,
+  type DirectPdfCameraMode,
   type EngineMode,
   type ExtractedPaperQuestion,
   type GeminiVoiceId,
@@ -452,8 +453,9 @@ export default function App() {
 
   // PDF Exam Paper Solver + Writing Pen State
   const [parsedPaper, setParsedPaper] = useState<ParsedPaperData | null>(null);
-  const [paperSolverEngine, setPaperSolverEngine] = useState<PaperSolverEngine>("paper_html");
-  const [paperStyle, setPaperStyle] = useState<PaperStyle>("lined_paper");
+  const [paperSolverEngine, setPaperSolverEngine] = useState<PaperSolverEngine>("direct_pdf");
+  const [paperCameraMode, setPaperCameraMode] = useState<DirectPdfCameraMode | null>("zoomed_question");
+  const [paperStyle, setPaperStyle] = useState<PaperStyle | null>("lined_paper");
   const [penStyle, setPenStyle] = useState<PenStyle>("hand_pen");
   const [paperOutputMode, setPaperOutputMode] = useState<"combined_lesson" | "separate_queue">(
     "combined_lesson"
@@ -549,12 +551,16 @@ export default function App() {
     };
   }, []);
 
-  // Persist history
+  // Persist history (with quota fallback for large multi-page Direct-on-PDF lessons)
   useEffect(() => {
     try {
       localStorage.setItem(HISTORY_STORAGE_KEY, JSON.stringify(history));
     } catch {
-      // Ignore
+      try {
+        localStorage.setItem(HISTORY_STORAGE_KEY, JSON.stringify(history.slice(0, 8)));
+      } catch {
+        // Ignore storage quota errors
+      }
     }
   }, [history]);
 
@@ -3149,6 +3155,18 @@ export default function App() {
             ? q.croppedImageDataUrl
             : undefined;
 
+        const pageImgForSolve =
+          paperSolverEngine === "direct_pdf" &&
+          parsedPaper.pageImages &&
+          parsedPaper.pageImages.length > 0
+            ? parsedPaper.pageImages[
+                Math.min(
+                  parsedPaper.pageImages.length - 1,
+                  Math.max(0, (q.pageNumber ?? 1) - 1)
+                )
+              ]
+            : undefined;
+
         const resp = await fetch("/api/solve-paper-question", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -3161,11 +3179,15 @@ export default function App() {
             paper_title: parsedPaper.paperTitle,
             subject: activeSubj,
             solver_engine: paperSolverEngine,
+            camera_mode: paperCameraMode,
             paper_style: paperStyle,
             pen_style: penStyle,
             aspect_ratio: aspectRatio,
             narration_language: narrationLanguage,
+            page_number: q.pageNumber ?? 1,
+            question_box: q.questionBox,
             cropped_image_data_url: croppedImgForSolve,
+            page_image_data_url: pageImgForSolve,
           }),
         });
 
@@ -3326,9 +3348,11 @@ export default function App() {
         setHistory((prev) => [newItem, ...prev].slice(0, 50));
         replaceBlobUrl(null);
         setFixSummary(
-          paperSolverEngine === "paper_html"
-            ? `Solved ${solvedScenes.length} question(s) with Real Handwriting Paper & Beat-Sync! Preview the live animated paper below or click Render Full Lesson.`
-            : `Solved ${solvedScenes.length} paper question(s) with Classic Manim Writing Pen! Review any step below or click Render Full Lesson.`
+          paperSolverEngine === "direct_pdf"
+            ? `Solved ${solvedScenes.length} question(s) directly on the original PDF exam paper with beat-synced handwriting! Preview the live annotated pages below or click Render Full Lesson.`
+            : paperSolverEngine === "paper_html"
+              ? `Solved ${solvedScenes.length} question(s) with Real Handwriting Paper & Beat-Sync! Preview the live animated paper below or click Render Full Lesson.`
+              : `Solved ${solvedScenes.length} paper question(s) with Classic Manim Writing Pen! Review any step below or click Render Full Lesson.`
         );
         setActiveTab("editor");
         setMobileView("workspace");
@@ -3781,6 +3805,8 @@ export default function App() {
                 parsedPaper={parsedPaper}
                 solverEngine={paperSolverEngine}
                 onSolverEngineChange={setPaperSolverEngine}
+                cameraMode={paperCameraMode}
+                onCameraModeChange={setPaperCameraMode}
                 paperStyle={paperStyle}
                 onPaperStyleChange={setPaperStyle}
                 penStyle={penStyle}

@@ -4,12 +4,12 @@ import type { PaperBoundingBox } from "../types";
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
 
-const MAX_RENDERED_PAGES = 16;
+const MAX_RENDERED_PAGES = 24;
 const MAX_CROP_WIDTH = 920;
 
 /**
- * Renders an uploaded PDF (up to 16 pages) or single image file into crisp JPEG data URLs
- * so figures/graphs/tables can be automatically or manually cropped onto the solved exam sheet.
+ * Renders an uploaded PDF (up to 24 pages) or single image file into crisp JPEG data URLs
+ * so either full original exam pages (Direct-on-PDF mode) or cropped figures can be solved live.
  */
 export async function renderPaperFileToPageImages(file: File): Promise<string[]> {
   const mime = file.type.toLowerCase();
@@ -39,8 +39,8 @@ export async function renderPaperFileToPageImages(file: File): Promise<string[]>
   for (let pageNum = 1; pageNum <= pageCount; pageNum++) {
     const page = await pdf.getPage(pageNum);
     const baseViewport = page.getViewport({ scale: 1 });
-    // Target ~1400px width for crisp graphs, axis labels, and diagrams
-    const targetScale = Math.min(2.2, Math.max(1.2, 1400 / Math.max(1, baseViewport.width)));
+    // Target ~1240px width: razor-sharp exam text & grid lines while keeping each JPEG compact (~150-260 KB)
+    const targetScale = Math.min(2.1, Math.max(1.15, 1240 / Math.max(1, baseViewport.width)));
     const viewport = page.getViewport({ scale: targetScale });
 
     const canvas = document.createElement("canvas");
@@ -58,7 +58,7 @@ export async function renderPaperFileToPageImages(file: File): Promise<string[]>
       canvas,
     }).promise;
 
-    pageImages.push(canvas.toDataURL("image/jpeg", 0.9));
+    pageImages.push(canvas.toDataURL("image/jpeg", 0.84));
   }
 
   return pageImages;

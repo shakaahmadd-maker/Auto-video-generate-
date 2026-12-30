@@ -143,7 +143,7 @@ export interface BuildRealPaperHtmlOptions {
   questionTitle: string;
   questionText: string;
   paperStyle: "lined_paper" | "whiteboard" | "chalkboard";
-  penStyle: "stylus" | "hand_pen";
+  penStyle: "stylus" | "hand_pen" | "none";
   aspectRatio: "16:9" | "9:16" | "1:1";
   isRtl: boolean;
   figureMode: "cropped_image" | "geometric_construction" | "none";
@@ -317,8 +317,10 @@ export function buildRealPaperHtml(opts: BuildRealPaperHtmlOptions): string {
   };
 
   const handPenSvg =
-    opts.penStyle === "hand_pen"
-      ? `<svg id="pen-svg" width="128" height="128" viewBox="0 0 128 128" fill="none" xmlns="http://www.w3.org/2000/svg">
+    opts.penStyle === "none"
+      ? ""
+      : opts.penStyle === "hand_pen"
+        ? `<svg id="pen-svg" width="128" height="128" viewBox="0 0 128 128" fill="none" xmlns="http://www.w3.org/2000/svg">
           <defs>
             <filter id="penShadow" x="-10%" y="-10%" width="140%" height="140%">
               <feDropShadow dx="2" dy="5" stdDeviation="3" flood-color="#000000" flood-opacity="0.22"/>

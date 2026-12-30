@@ -23,6 +23,7 @@ import {
   PAPER_STYLE_OPTIONS,
   PEN_STYLE_OPTIONS,
   type AspectRatio,
+  type DirectPdfCameraMode,
   type ExtractedPaperQuestion,
   type PaperBoundingBox,
   type PaperSolverEngine,
@@ -42,12 +43,14 @@ export interface SolvedPaperProgress {
 
 interface PdfPaperSolverTabProps {
   parsedPaper: ParsedPaperData | null;
-  paperStyle: PaperStyle;
-  onPaperStyleChange: (style: PaperStyle) => void;
+  paperStyle: PaperStyle | null;
+  onPaperStyleChange: (style: PaperStyle | null) => void;
   penStyle: PenStyle;
   onPenStyleChange: (style: PenStyle) => void;
   solverEngine: PaperSolverEngine;
   onSolverEngineChange: (engine: PaperSolverEngine) => void;
+  cameraMode: DirectPdfCameraMode | null;
+  onCameraModeChange: (mode: DirectPdfCameraMode | null) => void;
   outputMode: "combined_lesson" | "separate_queue";
   onOutputModeChange: (mode: "combined_lesson" | "separate_queue") => void;
   aspectRatio: AspectRatio;
@@ -96,6 +99,8 @@ export function PdfPaperSolverTab({
   onPenStyleChange,
   solverEngine,
   onSolverEngineChange,
+  cameraMode,
+  onCameraModeChange,
   outputMode,
   onOutputModeChange,
   aspectRatio,
@@ -256,12 +261,69 @@ export function PdfPaperSolverTab({
 
       {/* Paper Surface, Pen Style, Solver Engine & Output Mode Configuration */}
       <section className="rounded-xl border border-slate-800/90 bg-[#0E1420] p-4 sm:p-5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-800/80">
+          <div className="text-xs font-semibold text-slate-200">
+            Paper Solver Options{" "}
+            <span className="font-normal text-slate-400">
+              — click any active optional card or use Select / Deselect to turn it on or off
+            </span>
+          </div>
+          <div className="flex items-center gap-2 text-xs">
+            <button
+              type="button"
+              disabled={isSolvingPaper}
+              onClick={() => {
+                if (!paperStyle) onPaperStyleChange("lined_paper");
+                if (!cameraMode) onCameraModeChange("zoomed_question");
+                if (penStyle === "none") onPenStyleChange("hand_pen");
+              }}
+              className="px-2.5 py-1 rounded-md border border-slate-700/90 bg-[#090D14] text-slate-200 hover:border-emerald-400 hover:text-emerald-300 transition-colors cursor-pointer disabled:opacity-50"
+            >
+              Select All
+            </button>
+            <button
+              type="button"
+              disabled={isSolvingPaper}
+              onClick={() => {
+                onPaperStyleChange(null);
+                onCameraModeChange(null);
+                onPenStyleChange("none");
+              }}
+              className="px-2.5 py-1 rounded-md border border-slate-700/90 bg-[#090D14] text-slate-300 hover:border-amber-400 hover:text-amber-300 transition-colors cursor-pointer disabled:opacity-50"
+            >
+              Deselect Optional
+            </button>
+          </div>
+        </div>
+
         {/* Solver Engine Selector */}
         <div className="space-y-2">
           <span className="block text-xs font-semibold uppercase tracking-wider text-slate-400">
-            1. Paper Animation Engine
+            1. Full Paper Solution Mode
           </span>
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5">
+            <button
+              type="button"
+              disabled={isSolvingPaper}
+              onClick={() => onSolverEngineChange("direct_pdf")}
+              className={`p-3 rounded-lg border text-left transition-all cursor-pointer disabled:opacity-60 ${
+                solverEngine === "direct_pdf"
+                  ? "border-emerald-400 bg-emerald-500/10 ring-1 ring-emerald-400/40 text-white"
+                  : "border-slate-800 bg-[#090D14] text-slate-300 hover:border-slate-700"
+              }`}
+            >
+              <div className="text-xs font-semibold flex items-center justify-between gap-2">
+                <span>Direct on Original PDF (iPad Style)</span>
+                {solverEngine === "direct_pdf" && (
+                  <Check className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                )}
+              </div>
+              <p className="text-[11px] text-slate-400 mt-1 leading-snug">
+                Writes directly in the real exam paper&apos;s blank spaces, dotted answer lines,
+                tables, diagrams &amp; graph grids — full paper solution synced beat-by-beat.
+              </p>
+            </button>
+
             <button
               type="button"
               disabled={isSolvingPaper}
@@ -273,14 +335,14 @@ export function PdfPaperSolverTab({
               }`}
             >
               <div className="text-xs font-semibold flex items-center justify-between gap-2">
-                <span>Real Handwriting Paper (Beat-Synced — Recommended)</span>
+                <span>Lined Notebook Sheet (Beat-Synced)</span>
                 {solverEngine === "paper_html" && (
                   <Check className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
                 )}
               </div>
               <p className="text-[11px] text-slate-400 mt-1 leading-snug">
-                Handwritten font, cropped PDF figures with live ink annotations, compass/ruler
-                drawings, natural downward scrolling, instant browser preview &amp; exact beat sync.
+                Handwritten sheet with cropped PDF figures + live ink annotations, compass/ruler
+                drawings, and smooth downward scrolling.
               </p>
             </button>
 
@@ -307,10 +369,32 @@ export function PdfPaperSolverTab({
           </div>
         </div>
 
+        {/* 2. Paper Surface Style (Always Retained — Selectable / Deselectable) */}
         <div className="space-y-2 pt-2 border-t border-slate-800/80">
-          <span className="block text-xs font-semibold uppercase tracking-wider text-slate-400">
-            2. Paper Surface Style
-          </span>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <span className="block text-xs font-semibold uppercase tracking-wider text-slate-400">
+                2. Paper Surface Style
+              </span>
+              {!paperStyle && (
+                <span className="text-[11px] text-amber-300/90">
+                  Deselected (default backdrop)
+                </span>
+              )}
+            </div>
+            <button
+              type="button"
+              disabled={isSolvingPaper}
+              onClick={() => onPaperStyleChange(paperStyle ? null : "lined_paper")}
+              className={`px-2 py-0.5 rounded text-[11px] font-medium border transition-colors cursor-pointer disabled:opacity-50 ${
+                paperStyle
+                  ? "border-slate-700 bg-[#090D14] text-slate-300 hover:border-amber-400 hover:text-amber-300"
+                  : "border-emerald-500/50 bg-emerald-500/10 text-emerald-300 hover:bg-emerald-500/20"
+              }`}
+            >
+              {paperStyle ? "Deselect" : "Select"}
+            </button>
+          </div>
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
             {PAPER_STYLE_OPTIONS.map((opt) => {
               const active = paperStyle === opt.id;
@@ -319,16 +403,20 @@ export function PdfPaperSolverTab({
                   key={opt.id}
                   type="button"
                   disabled={isSolvingPaper}
-                  onClick={() => onPaperStyleChange(opt.id)}
+                  aria-pressed={active}
+                  onClick={() => onPaperStyleChange(active ? null : opt.id)}
                   className={`flex items-center gap-3 p-3 rounded-lg border text-left transition-all cursor-pointer disabled:opacity-60 ${
                     active
                       ? "border-[#FF6B00] bg-[#FF6B00]/10 ring-1 ring-[#FF6B00]/40"
-                      : "border-slate-800 bg-[#090D14] hover:border-slate-700"
+                      : "border-slate-800 bg-[#090D14] hover:border-slate-700 opacity-85 hover:opacity-100"
                   }`}
                 >
                   {renderPaperSwatch(opt.id)}
-                  <div className="min-w-0">
-                    <div className="text-xs font-semibold text-slate-100 truncate">{opt.label}</div>
+                  <div className="min-w-0 flex-1">
+                    <div className="text-xs font-semibold text-slate-100 flex items-center justify-between gap-1">
+                      <span className="truncate">{opt.label}</span>
+                      {active && <Check className="w-3.5 h-3.5 text-[#FF6B00] shrink-0" />}
+                    </div>
                     <div className="text-[11px] text-slate-400 leading-snug line-clamp-2 mt-0.5">
                       {opt.description}
                     </div>
@@ -339,12 +427,110 @@ export function PdfPaperSolverTab({
           </div>
         </div>
 
+        {/* 3. Original PDF Camera Framing (Extra Option — Selectable / Deselectable) */}
+        <div className="space-y-2 pt-2 border-t border-slate-800/80">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="block text-xs font-semibold uppercase tracking-wider text-slate-400">
+                3. Original PDF Camera Framing
+              </span>
+              <span className="text-[11px] text-slate-500">
+                {!cameraMode
+                  ? "Deselected (uses default auto framing)"
+                  : solverEngine === "direct_pdf"
+                    ? "Active for Direct on Original PDF mode"
+                    : "Used when Direct on Original PDF (iPad Style) mode is selected"}
+              </span>
+            </div>
+            <button
+              type="button"
+              disabled={isSolvingPaper}
+              onClick={() => onCameraModeChange(cameraMode ? null : "zoomed_question")}
+              className={`px-2 py-0.5 rounded text-[11px] font-medium border transition-colors cursor-pointer disabled:opacity-50 ${
+                cameraMode
+                  ? "border-slate-700 bg-[#090D14] text-slate-300 hover:border-amber-400 hover:text-amber-300"
+                  : "border-emerald-500/50 bg-emerald-500/10 text-emerald-300 hover:bg-emerald-500/20"
+              }`}
+            >
+              {cameraMode ? "Deselect" : "Select"}
+            </button>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            <button
+              type="button"
+              disabled={isSolvingPaper}
+              aria-pressed={cameraMode === "zoomed_question"}
+              onClick={() =>
+                onCameraModeChange(cameraMode === "zoomed_question" ? null : "zoomed_question")
+              }
+              className={`p-3 rounded-lg border text-left transition-all cursor-pointer disabled:opacity-60 ${
+                cameraMode === "zoomed_question"
+                  ? "border-emerald-400 bg-emerald-500/10 ring-1 ring-emerald-400/40 text-white"
+                  : "border-slate-800 bg-[#090D14] text-slate-300 hover:border-slate-700 opacity-85 hover:opacity-100"
+              }`}
+            >
+              <div className="text-xs font-semibold flex items-center justify-between gap-2">
+                <span>Zoomed Question Pan (Recommended)</span>
+                {cameraMode === "zoomed_question" && (
+                  <Check className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                )}
+              </div>
+              <p className="text-[11px] text-slate-400 mt-1 leading-snug">
+                YouTube-readable framing zoomed comfortably to page width, smoothly gliding down
+                from printed question to diagram, working space, and dotted answer line.
+              </p>
+            </button>
+
+            <button
+              type="button"
+              disabled={isSolvingPaper}
+              aria-pressed={cameraMode === "full_page"}
+              onClick={() => onCameraModeChange(cameraMode === "full_page" ? null : "full_page")}
+              className={`p-3 rounded-lg border text-left transition-all cursor-pointer disabled:opacity-60 ${
+                cameraMode === "full_page"
+                  ? "border-emerald-400 bg-emerald-500/10 ring-1 ring-emerald-400/40 text-white"
+                  : "border-slate-800 bg-[#090D14] text-slate-300 hover:border-slate-700 opacity-85 hover:opacity-100"
+              }`}
+            >
+              <div className="text-xs font-semibold flex items-center justify-between gap-2">
+                <span>Full A4 Page View</span>
+                {cameraMode === "full_page" && (
+                  <Check className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                )}
+              </div>
+              <p className="text-[11px] text-slate-400 mt-1 leading-snug">
+                Keeps the entire original exam PDF page visible on screen while the pen writes
+                directly into each blank working area and answer box.
+              </p>
+            </button>
+          </div>
+        </div>
+
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-2 border-t border-slate-800/80">
-          {/* Pen Style */}
+          {/* Pen Style (Selectable / Deselectable) */}
           <div className="space-y-2">
-            <span className="block text-xs font-semibold uppercase tracking-wider text-slate-400">
-              3. Writing Pen Animation
-            </span>
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <span className="block text-xs font-semibold uppercase tracking-wider text-slate-400">
+                  4. Writing Pen Animation
+                </span>
+                {penStyle === "none" && (
+                  <span className="text-[11px] text-amber-300/90">Deselected (no pen overlay)</span>
+                )}
+              </div>
+              <button
+                type="button"
+                disabled={isSolvingPaper}
+                onClick={() => onPenStyleChange(penStyle === "none" ? "hand_pen" : "none")}
+                className={`px-2 py-0.5 rounded text-[11px] font-medium border transition-colors cursor-pointer disabled:opacity-50 ${
+                  penStyle !== "none"
+                    ? "border-slate-700 bg-[#090D14] text-slate-300 hover:border-amber-400 hover:text-amber-300"
+                    : "border-emerald-500/50 bg-emerald-500/10 text-emerald-300 hover:bg-emerald-500/20"
+                }`}
+              >
+                {penStyle !== "none" ? "Deselect" : "Select"}
+              </button>
+            </div>
             <div className="grid grid-cols-2 gap-2">
               {PEN_STYLE_OPTIONS.map((opt) => {
                 const active = penStyle === opt.id;
@@ -353,11 +539,12 @@ export function PdfPaperSolverTab({
                     key={opt.id}
                     type="button"
                     disabled={isSolvingPaper}
-                    onClick={() => onPenStyleChange(opt.id)}
+                    aria-pressed={active}
+                    onClick={() => onPenStyleChange(active ? "none" : opt.id)}
                     className={`p-2.5 rounded-lg border text-left transition-colors cursor-pointer disabled:opacity-60 ${
                       active
                         ? "border-[#FF6B00] bg-[#FF6B00]/10 text-white"
-                        : "border-slate-800 bg-[#090D14] text-slate-300 hover:border-slate-700"
+                        : "border-slate-800 bg-[#090D14] text-slate-300 hover:border-slate-700 opacity-85 hover:opacity-100"
                     }`}
                   >
                     <div className="text-xs font-semibold flex items-center justify-between gap-1">
@@ -376,7 +563,7 @@ export function PdfPaperSolverTab({
           {/* Output Mode */}
           <div className="space-y-2">
             <span className="block text-xs font-semibold uppercase tracking-wider text-slate-400">
-              4. Video Output Format
+              5. Video Output Format
             </span>
             <div className="grid grid-cols-2 gap-2">
               <button
@@ -762,11 +949,27 @@ export function PdfPaperSolverTab({
                         >
                           {q.difficulty}
                         </span>
-                        {q.pageNumber && (
+                        {pageImages.length > 0 ? (
+                          <select
+                            value={Math.min(pageImages.length, Math.max(1, q.pageNumber ?? 1))}
+                            disabled={isSolvingPaper}
+                            aria-label={`PDF page for ${q.number}`}
+                            onChange={(e) =>
+                              onUpdateQuestion(q.id, { pageNumber: Number(e.target.value) })
+                            }
+                            className="px-1.5 py-0.5 rounded text-[10px] font-mono bg-slate-800/90 text-slate-200 border border-slate-700/80 focus:outline-none focus:border-emerald-400 cursor-pointer"
+                          >
+                            {pageImages.map((_, pIdx) => (
+                              <option key={pIdx} value={pIdx + 1}>
+                                Page {pIdx + 1}
+                              </option>
+                            ))}
+                          </select>
+                        ) : q.pageNumber ? (
                           <span className="px-1.5 py-0.5 rounded text-[10px] font-mono bg-slate-800/80 text-slate-400">
                             p.{q.pageNumber}
                           </span>
-                        )}
+                        ) : null}
                         {q.hasDiagram && (
                           <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-medium bg-sky-950/60 text-sky-300 border border-sky-900/60">
                             <ImageIcon className="w-3 h-3" />
@@ -790,8 +993,39 @@ export function PdfPaperSolverTab({
                         className="w-full rounded-lg bg-[#090D14] border border-slate-800 px-3 py-2 text-xs leading-relaxed text-slate-200 focus:outline-none focus:border-[#FF6B00] resize-y"
                       />
 
-                      {/* Cropped Paper Figure Preview & Crop Adjuster */}
-                      {(q.croppedImageDataUrl || pageImages.length > 0) && (
+                      {/* Direct-on-PDF Original Page Preview OR Notebook Cropped Figure Adjuster */}
+                      {solverEngine === "direct_pdf" && pageImages.length > 0 ? (
+                        <div className="flex flex-wrap items-center gap-3 rounded-lg border border-emerald-900/50 bg-emerald-950/15 p-2.5">
+                          <img
+                            src={
+                              pageImages[
+                                Math.min(pageImages.length - 1, Math.max(0, (q.pageNumber ?? 1) - 1))
+                              ]
+                            }
+                            alt={`Original PDF page ${q.pageNumber ?? 1} for ${q.number}`}
+                            className="h-20 w-14 object-cover object-top rounded border border-slate-700/80 bg-white shrink-0"
+                          />
+                          <div className="flex-1 min-w-[180px] space-y-1">
+                            <div className="text-xs font-medium text-emerald-200">
+                              Solves directly on Original PDF Page{" "}
+                              {Math.min(pageImages.length, Math.max(1, q.pageNumber ?? 1))}
+                            </div>
+                            <p className="text-[11px] text-slate-400 leading-snug">
+                              Writes blue/red/green ink straight into this page&apos;s blank working
+                              spaces, printed diagrams, tables, grids, and dotted answer lines.
+                            </p>
+                          </div>
+                          <button
+                            type="button"
+                            disabled={isSolvingPaper}
+                            onClick={() => openCropModal(q)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded text-[11px] font-medium text-cyan-200 bg-cyan-950/60 hover:bg-cyan-900/60 border border-cyan-800/70 transition-colors shrink-0 cursor-pointer"
+                          >
+                            <Crop className="w-3 h-3" />
+                            <span>{q.croppedImageDataUrl ? "Adjust Crop" : "Crop Figure"}</span>
+                          </button>
+                        </div>
+                      ) : (q.croppedImageDataUrl || pageImages.length > 0) ? (
                         <div className="flex flex-wrap items-center gap-3 rounded-lg border border-slate-800/90 bg-[#090D14] p-2.5">
                           {q.croppedImageDataUrl ? (
                             <>
@@ -864,7 +1098,7 @@ export function PdfPaperSolverTab({
                             </div>
                           )}
                         </div>
-                      )}
+                      ) : null}
 
                       {q.hasDiagram && (
                         <input
@@ -901,8 +1135,18 @@ export function PdfPaperSolverTab({
               <span className="font-semibold text-white">{selectedCount}</span>{" "}
               {selectedCount === 1 ? "question" : "questions"} ready ·{" "}
               <span className="text-slate-400">
-                {solverEngine === "paper_html" ? "Real Handwriting Paper" : "Manim Paper"} ·{" "}
-                {PAPER_STYLE_OPTIONS.find((p) => p.id === paperStyle)?.label}
+                {solverEngine === "direct_pdf"
+                  ? `Direct on Original PDF (${
+                      cameraMode === "full_page"
+                        ? "Full A4 Page"
+                        : cameraMode === "zoomed_question"
+                          ? "Zoomed Pan"
+                          : "Auto Framing"
+                    })`
+                  : solverEngine === "paper_html"
+                    ? `Lined Notebook · ${PAPER_STYLE_OPTIONS.find((p) => p.id === paperStyle)?.label ?? "Default Paper"}`
+                    : `Manim Paper · ${PAPER_STYLE_OPTIONS.find((p) => p.id === paperStyle)?.label ?? "Default Paper"}`}
+                {penStyle === "none" ? " · No Pen Overlay" : ""}
               </span>
             </div>
 
@@ -916,7 +1160,11 @@ export function PdfPaperSolverTab({
                 {isSolvingPaper ? (
                   <>
                     <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
-                    <span>Solving with Real Handwriting...</span>
+                    <span>
+                      {solverEngine === "direct_pdf"
+                        ? "Writing Directly on PDF Paper..."
+                        : "Solving with Real Handwriting..."}
+                    </span>
                   </>
                 ) : (
                   <>
@@ -924,7 +1172,11 @@ export function PdfPaperSolverTab({
                     <span>
                       {outputMode === "separate_queue"
                         ? `Solve & Send ${selectedCount} to Project Queue`
-                        : `Solve ${selectedCount} ${selectedCount === 1 ? "Question" : "Questions"} on Paper`}
+                        : solverEngine === "direct_pdf"
+                          ? selectedCount === parsedPaper.questions.length && selectedCount > 1
+                            ? `Solve Full Paper (${selectedCount} Qs) on Original PDF`
+                            : `Solve ${selectedCount} ${selectedCount === 1 ? "Question" : "Questions"} on Original PDF`
+                          : `Solve ${selectedCount} ${selectedCount === 1 ? "Question" : "Questions"} on Paper`}
                     </span>
                   </>
                 )}

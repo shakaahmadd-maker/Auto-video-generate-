@@ -12,6 +12,13 @@ import {
   type PaperHandwritingLine,
   type PaperSolutionBeat,
 } from "./paperHtmlBuilder.ts";
+import {
+  buildDirectPdfPaperHtml,
+  type DirectPdfAnnotation,
+  type DirectPdfBeat,
+  type DirectPdfGridPlot,
+  type DirectPdfHandwritingZone,
+} from "./directPdfHtmlBuilder.ts";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -402,6 +409,8 @@ def setup_paper(scene, style="lined_paper", header_text="Question 1", is_rtl=Fal
 
 
 def build_writing_pen(pen_style="stylus", ink_color="#1E3A8A"):
+    if pen_style == "none":
+        return VGroup(Dot([0.0, 0.0, 0.0], radius=0.001, fill_opacity=0, stroke_opacity=0)).set_z_index(100)
     nib = Polygon(
         [0.0, 0.0, 0.0],
         [0.14, 0.28, 0.0],
@@ -555,14 +564,59 @@ YOUR TASK:
 2. Extract EVERY individual question or problem cleanly as a structured JSON list so a tutor can solve each question step-by-step on animated paper.
 3. Preserve all numbers, formulas, units, and sub-parts accurately using crisp Unicode math notation (², ³, √, π, ÷, ×, ≤, ≥, ≠, °, θ, Δ, →) where appropriate.
 4. For PDF or image uploads, identify:
-   - "page_number": the 1-indexed page where the question appears (1 for single images or pasted text).
+   - Skip cover/instruction pages (like candidate name / exam rules pages with no numbered questions).
+   - "page_number": the exact 1-indexed PDF page number where this question appears (1 for single images or pasted text; e.g., if page 1 is cover sheet and Q1 is on page 2, return page_number: 2!).
    - "has_diagram": true whenever the question includes ANY visual element (graph, chart, table, gauge, triangle, polygon, circle, grid, map, circuit, number line, net, or printed figure).
    - "diagram_description": concise accurate description of the visual figure, or empty string if none.
    - "figure_box": when "has_diagram" is true on a PDF/image, return tight normalized bounding-box coordinates [ymin, xmin, ymax, xmax] scaled 0 to 1000 on that page covering the diagram/table/graph/figure (with a tiny ~15-unit margin so labels aren't clipped). If no visual figure exists or input is raw text, return an empty array [].
-   - "question_box": on a PDF/image, return [ymin, xmin, ymax, xmax] (0 to 1000) covering the full printed question region (text + figure if present), or [] for raw text.
+   - "question_box": on a PDF/image, return [ymin, xmin, ymax, xmax] (0 to 1000) covering the full printed question region INCLUDING its blank white working space and dotted answer lines, or [] for raw text.
 5. Detect the best matching subject from: "mathematics", "physics", "chemistry", "biology", "computer_science", "language_learning", "astronomy", "history_geography", "economics_business", or "auto".
-6. Extract up to 15 distinct questions in logical paper order. If a document has only 1 long problem, return 1 question.
+6. Extract up to 30 distinct numbered questions in logical paper order so full past papers (e.g. Q1 to Q24) are covered completely. If a document has only 1 long problem, return 1 question.
 7. Return strictly valid JSON matching the schema.`;
+
+const DIRECT_PDF_SOLVER_SYSTEM_INSTRUCTION = `You are a beloved master tutor recording an iPad / Apple Pencil walkthrough by writing DIRECTLY ON TOP OF the original exam paper PDF page!
+
+You are given an image of the ACTUAL PDF exam page and ONE specific question on that page to solve step-by-step.
+Your output drives a synchronized Direct-on-PDF video engine where EACH BEAT's ink writing and drawing is locked 1:1 to that beat's spoken audio!
+
+CRITICAL ACCURACY & VISUAL PLACEMENT RULES:
+1. PRIVATE VERIFICATION FIRST:
+   - Always fill "verification_scratchpad" FIRST with your complete double-checked math, arithmetic, units, signs, and sub-parts (a), (b), (c).
+   - "verification_scratchpad" is NEVER shown or spoken aloud.
+   - Because you verified everything first, NEVER stumble, self-correct, or say "wait, let me re-evaluate" in spoken_narration!
+
+2. EXACT PAGE COORDINATE SYSTEM (0 to 100%):
+   - Every coordinate is a percentage of the attached PDF page image:
+     * x = 0 is the far left edge, x = 100 is the far right edge.
+     * y = 0 is the very top edge, y = 100 is the very bottom edge.
+   - INSPECT THE IMAGE CAREFULLY BEFORE PLACING ANY INK!
+   - NEVER write handwriting on top of existing printed black question text!
+   - ALWAYS place handwritten working steps strictly inside the **EMPTY WHITE WORKING SPACE** below the question or below each sub-part (a), (b), (c).
+   - Space consecutive handwritten lines cleanly ~3.2% to 4.2% apart vertically (e.g., y = 26, y = 30, y = 34) so they look like neat natural exam-sheet handwriting!
+   - ALWAYS place the FINAL ANSWER of each part right ON TOP OF the printed dotted answer line (e.g., slightly above the dots on \`x = ..............\` at its exact x, y), OR directly INSIDE empty table cells / blank matrix brackets \`N = (   )\` / blank sentence gaps!
+
+3. SOLVING DIRECTLY ON PRINTED FIGURES, TABLES, COMPASS CONSTRUCTIONS & GRIDS:
+   - If the question has a **printed diagram** (circle, polygon, fuel gauge, pie chart, quadrilateral, prism, distance-time graph), include 1–2 "diagram" beats using "annotations" (\`circle\`, \`line\`, \`dashed_line\`, \`arrow\`, \`angle_arc\`, \`highlight_box\`, \`dot\`, \`curve\`, \`checkmark\`) placed accurately ON the printed diagram!
+   - If the question asks for a **ruler-and-compass geometric construction** on a pre-drawn baseline (like constructing triangle ABC on printed line AB):
+     * Locate the exact percentage coordinates of printed endpoints A and B on the page.
+     * Use \`compass_arc\` (with center \`cx, cy\` at A or B and radius \`r\` in % of page width) so the animated compass swings real arcs directly above the printed baseline, then use \`line\` to connect A→C and B→C, and \`dot\` + label C!
+   - If the question has a **printed coordinate grid / graph** where points or a curve must be plotted (like a cumulative frequency diagram or straight-line graph):
+     * Use "grid_plot" in a "plot" beat!
+     * Measure ONLY the two printed grid corners accurately: \`origin_pct: [x0, y0]\` for \`(x_min, y_min)\` and \`top_right_pct: [x1, y1]\` for \`(x_max, y_max)\`.
+     * Provide exact mathematical data \`points\` (e.g. \`[[0,0],[10,4],[40,11],[60,19],[90,43],[120,60]]\`), \`connect: "smooth"\` (or \`"straight"\`), and optional dashed reading \`guides\` (e.g. median/quartile lines)! The engine plots every dot and curve mathematically on the printed grid with pinpoint accuracy!
+
+4. BEAT-BY-BEAT STRUCTURE (4 to 9 beats total):
+   - Beat 1 ("intro"): Frame the question cleanly (\`focus_y_pct\` near the question's top), optionally circle/underline a key given number in the question using \`annotations\` (\`highlight_box\` or \`line\`), and introduce what we need to find.
+   - Optional "diagram" / "plot" beats: Mark directly on the printed figure, fill an empty table cell, draw compass arcs, or plot on the printed grid.
+   - Working beats ("working"): Write 1 to 3 crisp handwritten lines per beat inside the white working space (\`tone: "blue"\` for normal working, \`"red"\` for key formulas/highlights, \`"pencil"\` for diagram markings). Use clean Unicode math (², ³, √, π, ×, ÷, ±, ≈, ≤, ≥, ≠, °, θ, →, ½). NEVER use raw LaTeX like \\frac or $.
+   - Final answer beat ("answer"): Write the verified final answer(s) in \`tone: "green"\` or \`"blue"\` right onto the printed dotted answer line(s) (with \`underline: false\` if sitting on a dotted line, or \`box: true\` if there is no dotted line).
+
+5. SPOKEN NARRATION RULES:
+   - Each beat's \`spoken_narration\` must be 1–2 calm, clear, warm tutor sentences (~12 to 32 words) explaining ONLY what the pen is writing/drawing in THAT beat!
+   - Spell out math naturally in spoken words. If Narration Language is Arabic, include full accurate Arabic Tashkeel (حركات).
+   - NO markdown (*, #, backticks), NO stage directions ([pause]), NO speaker labels.
+
+6. Return strictly valid JSON matching the schema.`;
 
 const REAL_PAPER_TUTOR_SYSTEM_INSTRUCTION = `You are a patient, beloved master tutor solving an exam/homework paper live on real lined paper with a fountain/ballpoint pen.
 
@@ -1981,7 +2035,7 @@ async function createServer() {
       const rawQuestions = Array.isArray(parsed.questions) ? parsed.questions : [];
       const cleanedQuestions = rawQuestions
         .filter((q) => typeof q?.question_text === "string" && q.question_text.trim())
-        .slice(0, 15)
+        .slice(0, 30)
         .map((q, idx) => {
           const figBox = normalizeBox(q.figure_box);
           const qBox = normalizeBox(q.question_box);
@@ -2070,13 +2124,45 @@ async function createServer() {
         typeof req.body?.subject === "string" && req.body.subject.trim()
           ? req.body.subject.trim().slice(0, 50)
           : "mathematics";
-      const paperStyle =
-        req.body?.paper_style === "whiteboard" || req.body?.paper_style === "chalkboard"
-          ? req.body.paper_style
-          : "lined_paper";
-      const penStyle = req.body?.pen_style === "hand_pen" ? "hand_pen" : "stylus";
-      const solverEngine: "paper_html" | "manim" =
-        req.body?.solver_engine === "manim" ? "manim" : "paper_html";
+      const rawPaperStyle =
+        req.body?.paper_style === "lined_paper" ||
+        req.body?.paper_style === "whiteboard" ||
+        req.body?.paper_style === "chalkboard"
+          ? (req.body.paper_style as "lined_paper" | "whiteboard" | "chalkboard")
+          : null;
+      const paperStyle: "lined_paper" | "whiteboard" | "chalkboard" =
+        rawPaperStyle ?? "lined_paper";
+      const penStyle: "stylus" | "hand_pen" | "none" =
+        req.body?.pen_style === "none"
+          ? "none"
+          : req.body?.pen_style === "hand_pen"
+            ? "hand_pen"
+            : "stylus";
+      const requestedSolverEngine: "direct_pdf" | "paper_html" | "manim" =
+        req.body?.solver_engine === "direct_pdf"
+          ? "direct_pdf"
+          : req.body?.solver_engine === "manim"
+            ? "manim"
+            : "paper_html";
+      const cameraMode: "zoomed_question" | "full_page" =
+        req.body?.camera_mode === "full_page" ? "full_page" : "zoomed_question";
+      const pageNumberRaw = Number(req.body?.page_number);
+      const pageNumber =
+        Number.isFinite(pageNumberRaw) && pageNumberRaw >= 1 && pageNumberRaw <= 200
+          ? Math.floor(pageNumberRaw)
+          : 1;
+      const questionBoxRaw = req.body?.question_box;
+      const questionBox: [number, number, number, number] | undefined =
+        Array.isArray(questionBoxRaw) &&
+        questionBoxRaw.length === 4 &&
+        questionBoxRaw.every((v: unknown) => Number.isFinite(Number(v)))
+          ? [
+              Math.max(0, Math.min(1000, Math.round(Number(questionBoxRaw[0])))),
+              Math.max(0, Math.min(1000, Math.round(Number(questionBoxRaw[1])))),
+              Math.max(0, Math.min(1000, Math.round(Number(questionBoxRaw[2])))),
+              Math.max(0, Math.min(1000, Math.round(Number(questionBoxRaw[3])))),
+            ]
+          : undefined;
       const aspectRatio =
         req.body?.aspect_ratio === "9:16"
           ? "9:16"
@@ -2088,7 +2174,27 @@ async function createServer() {
           ? req.body.narration_language.trim().slice(0, 60)
           : "English";
 
-      // Optional cropped screenshot from the uploaded exam paper
+      // Optional full PDF page image for Direct-on-PDF solving
+      const rawPageImage =
+        typeof req.body?.page_image_data_url === "string"
+          ? req.body.page_image_data_url.trim()
+          : "";
+      let pageImageDataUrl = "";
+      let pageImageMime = "";
+      let pageImageBase64 = "";
+      const pageImgMatch = rawPageImage.match(
+        /^data:(image\/(?:png|jpeg|jpg|webp));base64,([A-Za-z0-9+/=]+)$/i
+      );
+      if (pageImgMatch && rawPageImage.length <= 2_100_000) {
+        pageImageMime =
+          pageImgMatch[1].toLowerCase() === "image/jpg"
+            ? "image/jpeg"
+            : pageImgMatch[1].toLowerCase();
+        pageImageBase64 = pageImgMatch[2];
+        pageImageDataUrl = `data:${pageImageMime};base64,${pageImageBase64}`;
+      }
+
+      // Optional cropped screenshot from the uploaded exam paper (for Notebook mode)
       const rawCroppedImage =
         typeof req.body?.cropped_image_data_url === "string"
           ? req.body.cropped_image_data_url.trim()
@@ -2110,13 +2216,502 @@ async function createServer() {
         return;
       }
 
+      // Gracefully fall back from direct_pdf to paper_html when solving raw pasted text without a PDF page image
+      const solverEngine: "direct_pdf" | "paper_html" | "manim" =
+        requestedSolverEngine === "direct_pdf" && !pageImageDataUrl
+          ? "paper_html"
+          : requestedSolverEngine;
+
       const isRtlScript =
         /arabic|urdu/i.test(narrationLanguage) ||
         /[\u0600-\u06FF]/.test(questionText);
 
       const ai = getGeminiClient();
 
-      // === PATH A: REAL HANDWRITING BEAT-SYNCED PAPER TUTOR ENGINE (Default) ===
+      // === PATH 0: DIRECT ON ORIGINAL PDF PAPER (iPad / GoodNotes Style) ===
+      if (solverEngine === "direct_pdf" && pageImageDataUrl && pageImageBase64 && pageImageMime) {
+        const qBoxHint = questionBox
+          ? `Approximate printed region of ${questionNumber} on this page (0..100%): top=${(questionBox[0] / 10).toFixed(1)}%, left=${(questionBox[1] / 10).toFixed(1)}%, bottom=${(questionBox[2] / 10).toFixed(1)}%, right=${(questionBox[3] / 10).toFixed(1)}%.`
+          : `Locate ${questionNumber} carefully on the attached PDF page image.`;
+
+        const interaction = await runWithRetry(() =>
+          ai.interactions.create({
+            model: MODEL_ID,
+            system_instruction: DIRECT_PDF_SOLVER_SYSTEM_INSTRUCTION,
+            input: [
+              {
+                type: "image",
+                mime_type: pageImageMime,
+                data: pageImageBase64,
+              },
+              {
+                type: "text",
+                text: [
+                  `Solve ONLY ${questionNumber} directly on top of the attached exam PDF page (Page ${pageNumber}) in the blank white working spaces, diagrams, tables, grids, and dotted answer lines!`,
+                  ``,
+                  `Paper Title: ${paperTitle}`,
+                  `Subject: ${subject}`,
+                  `Question Number: ${questionNumber}`,
+                  `Question Topic: ${questionTitle}`,
+                  `Full Question Text: ${questionText.slice(0, 2400)}`,
+                  diagramDescription ? `Diagram / Figure Note: ${diagramDescription}` : "",
+                  qBoxHint,
+                  `Narration Language: ${narrationLanguage}`,
+                  `RTL Mode: ${isRtlScript ? "true" : "false"}`,
+                  ``,
+                  `Remember: First double-check ALL calculations privately in "verification_scratchpad". Then place every handwritten step ONLY inside empty white space (never over printed black text), mark directly on printed figures/grids/tables where helpful, and write the final answer right on the printed dotted answer line(s)!`,
+                  `Return strictly valid JSON matching the schema.`,
+                ]
+                  .filter(Boolean)
+                  .join("\n"),
+              },
+            ],
+            store: false,
+            response_format: {
+              type: "text",
+              mime_type: "application/json",
+              schema: {
+                type: "object",
+                properties: {
+                  verification_scratchpad: {
+                    type: "string",
+                    description:
+                      "Private step-by-step math verification (double-check all numbers, units, and sub-parts before writing beats).",
+                  },
+                  title: {
+                    type: "string",
+                    description: "Scene title (e.g. 'Q7: Square & Regular Pentagon Angle').",
+                  },
+                  visual_plan: {
+                    type: "string",
+                    description: "One-sentence summary of how this question is solved directly on the PDF page.",
+                  },
+                  answer_summary: {
+                    type: "string",
+                    description: "Crisp verified final answer(s).",
+                  },
+                  beats: {
+                    type: "array",
+                    items: {
+                      type: "object",
+                      properties: {
+                        id: { type: "string" },
+                        kind: {
+                          type: "string",
+                          enum: ["intro", "diagram", "working", "plot", "answer"],
+                        },
+                        spoken_narration: {
+                          type: "string",
+                          description:
+                            "1-2 calm, clear spoken sentences (~12-32 words) in the requested narration language explaining ONLY this beat.",
+                        },
+                        focus_y_pct: {
+                          type: "number",
+                          description:
+                            "Vertical focus center on the PDF page (0..100%) for smooth downward camera tracking.",
+                        },
+                        handwriting_zones: {
+                          type: "array",
+                          description:
+                            "Handwritten text lines placed strictly inside blank white spaces, empty table cells, blank matrix brackets, or right on dotted answer lines (0..100% page coords).",
+                          items: {
+                            type: "object",
+                            properties: {
+                              x: { type: "number" },
+                              y: { type: "number" },
+                              width: { type: "number" },
+                              text: { type: "string" },
+                              size: { type: "string", enum: ["xs", "sm", "md", "lg"] },
+                              tone: { type: "string", enum: ["blue", "red", "green", "pencil"] },
+                              align: { type: "string", enum: ["left", "center", "right"] },
+                              underline: { type: "boolean" },
+                              box: { type: "boolean" },
+                            },
+                            required: ["x", "y", "text"],
+                          },
+                        },
+                        annotations: {
+                          type: "array",
+                          description:
+                            "Ink strokes drawn directly on the PDF page's printed diagrams, figures, or baselines (0..100% page coords).",
+                          items: {
+                            type: "object",
+                            properties: {
+                              type: {
+                                type: "string",
+                                enum: [
+                                  "circle",
+                                  "line",
+                                  "dashed_line",
+                                  "arrow",
+                                  "angle_arc",
+                                  "compass_arc",
+                                  "highlight_box",
+                                  "dot",
+                                  "curve",
+                                  "checkmark",
+                                ],
+                              },
+                              cx: { type: "number" },
+                              cy: { type: "number" },
+                              r: { type: "number" },
+                              x: { type: "number" },
+                              y: { type: "number" },
+                              w: { type: "number" },
+                              h: { type: "number" },
+                              x1: { type: "number" },
+                              y1: { type: "number" },
+                              x2: { type: "number" },
+                              y2: { type: "number" },
+                              start_deg: { type: "number" },
+                              end_deg: { type: "number" },
+                              style: { type: "string", enum: ["cross", "circle"] },
+                              points: {
+                                type: "array",
+                                items: { type: "array", items: { type: "number" } },
+                              },
+                              tone: { type: "string", enum: ["blue", "red", "green", "pencil"] },
+                              label: { type: "string" },
+                            },
+                            required: ["type"],
+                          },
+                        },
+                        grid_plot: {
+                          type: "object",
+                          description:
+                            "Optional math-calibrated grid plot when plotting points/curves directly onto a printed coordinate grid on the PDF page.",
+                          properties: {
+                            origin_pct: { type: "array", items: { type: "number" } },
+                            top_right_pct: { type: "array", items: { type: "number" } },
+                            x_min: { type: "number" },
+                            x_max: { type: "number" },
+                            y_min: { type: "number" },
+                            y_max: { type: "number" },
+                            points: {
+                              type: "array",
+                              items: { type: "array", items: { type: "number" } },
+                            },
+                            connect: { type: "string", enum: ["smooth", "straight", "none"] },
+                            tone: { type: "string", enum: ["blue", "red", "green", "pencil"] },
+                            guides: {
+                              type: "array",
+                              items: {
+                                type: "object",
+                                properties: {
+                                  from: { type: "array", items: { type: "number" } },
+                                  to: { type: "array", items: { type: "number" } },
+                                  label: { type: "string" },
+                                  tone: { type: "string", enum: ["blue", "red", "green", "pencil"] },
+                                },
+                                required: ["from", "to"],
+                              },
+                            },
+                          },
+                          required: ["origin_pct", "top_right_pct", "x_min", "x_max", "y_min", "y_max", "points"],
+                        },
+                      },
+                      required: ["id", "kind", "spoken_narration", "focus_y_pct"],
+                    },
+                  },
+                },
+                required: [
+                  "verification_scratchpad",
+                  "title",
+                  "visual_plan",
+                  "answer_summary",
+                  "beats",
+                ],
+              },
+            },
+          })
+        );
+
+        const parsed = parseJsonPayload<{
+          title?: unknown;
+          visual_plan?: unknown;
+          answer_summary?: unknown;
+          beats?: unknown[];
+        }>(interaction.output_text);
+
+        const clampNum = (v: unknown, min: number, max: number, fallback: number): number => {
+          const n = Number(v);
+          return Number.isFinite(n) ? Math.max(min, Math.min(max, n)) : fallback;
+        };
+        const cleanTone = (v: unknown): "blue" | "red" | "green" | "pencil" =>
+          v === "red" || v === "green" || v === "pencil" ? v : "blue";
+
+        const allowedKinds = new Set<DirectPdfBeat["kind"]>([
+          "intro",
+          "diagram",
+          "working",
+          "plot",
+          "answer",
+        ]);
+
+        const rawBeats = Array.isArray(parsed.beats) ? parsed.beats : [];
+        const cleanBeats: DirectPdfBeat[] = [];
+
+        for (let i = 0; i < rawBeats.length && cleanBeats.length < 12; i++) {
+          const b = rawBeats[i] as Record<string, unknown>;
+          if (!b || typeof b !== "object") continue;
+          const spoken =
+            typeof b.spoken_narration === "string" ? b.spoken_narration.trim().slice(0, 600) : "";
+          if (!spoken) continue;
+
+          const kindRaw = typeof b.kind === "string" ? (b.kind as DirectPdfBeat["kind"]) : "working";
+          const kind: DirectPdfBeat["kind"] = allowedKinds.has(kindRaw) ? kindRaw : "working";
+          const focusYPct = clampNum(
+            b.focus_y_pct,
+            4,
+            95,
+            questionBox ? (questionBox[0] + questionBox[2]) / 20 : 25
+          );
+
+          const zones: DirectPdfHandwritingZone[] = [];
+          if (Array.isArray(b.handwriting_zones)) {
+            for (const rz of b.handwriting_zones.slice(0, 8)) {
+              const z = rz as Record<string, unknown>;
+              const txt = typeof z?.text === "string" ? z.text.trim().slice(0, 140) : "";
+              if (!txt) continue;
+              const size =
+                z.size === "xs" || z.size === "sm" || z.size === "lg" ? z.size : "md";
+              const align =
+                z.align === "center" || z.align === "right" ? z.align : "left";
+              zones.push({
+                x: clampNum(z.x, 2, 92, 12),
+                y: clampNum(z.y, 2, 96, focusYPct),
+                width: z.width !== undefined ? clampNum(z.width, 10, 92, 74) : undefined,
+                text: txt,
+                size,
+                tone: cleanTone(z.tone),
+                align,
+                underline: Boolean(z.underline),
+                box: Boolean(z.box),
+              });
+            }
+          }
+
+          const annotations: DirectPdfAnnotation[] = [];
+          if (Array.isArray(b.annotations)) {
+            for (const ra of b.annotations.slice(0, 10)) {
+              const a = ra as Record<string, unknown>;
+              if (!a || typeof a.type !== "string") continue;
+              const tone = cleanTone(a.tone ?? "red");
+              const label = typeof a.label === "string" ? a.label.trim().slice(0, 48) : undefined;
+              if (a.type === "circle") {
+                annotations.push({
+                  type: "circle",
+                  cx: clampNum(a.cx, 2, 98, 50),
+                  cy: clampNum(a.cy, 2, 98, focusYPct),
+                  r: clampNum(a.r, 1.2, 35, 4),
+                  tone,
+                  label,
+                });
+              } else if (a.type === "line" || a.type === "dashed_line" || a.type === "arrow") {
+                annotations.push({
+                  type: a.type,
+                  x1: clampNum(a.x1, 1, 99, 20),
+                  y1: clampNum(a.y1, 1, 99, focusYPct),
+                  x2: clampNum(a.x2, 1, 99, 75),
+                  y2: clampNum(a.y2, 1, 99, focusYPct),
+                  tone,
+                  label,
+                });
+              } else if (a.type === "angle_arc" || a.type === "compass_arc") {
+                annotations.push({
+                  type: a.type,
+                  cx: clampNum(a.cx, 2, 98, 50),
+                  cy: clampNum(a.cy, 2, 98, focusYPct),
+                  r: clampNum(a.r, 1.8, 55, 8),
+                  start_deg: clampNum(a.start_deg, -360, 360, -60),
+                  end_deg: clampNum(a.end_deg, -360, 360, 0),
+                  tone,
+                  label,
+                });
+              } else if (a.type === "highlight_box") {
+                annotations.push({
+                  type: "highlight_box",
+                  x: clampNum(a.x, 1, 95, 15),
+                  y: clampNum(a.y, 1, 95, focusYPct),
+                  w: clampNum(a.w, 2, 92, 22),
+                  h: clampNum(a.h, 1.5, 50, 5),
+                  tone,
+                });
+              } else if (a.type === "dot") {
+                annotations.push({
+                  type: "dot",
+                  x: clampNum(a.x, 1, 99, 50),
+                  y: clampNum(a.y, 1, 99, focusYPct),
+                  style: a.style === "circle" ? "circle" : "cross",
+                  tone,
+                  label,
+                });
+              } else if (a.type === "curve" && Array.isArray(a.points) && a.points.length >= 2) {
+                const pts: Array<[number, number]> = [];
+                for (const pt of a.points.slice(0, 20)) {
+                  if (Array.isArray(pt) && pt.length >= 2) {
+                    pts.push([clampNum(pt[0], 1, 99, 50), clampNum(pt[1], 1, 99, focusYPct)]);
+                  }
+                }
+                if (pts.length >= 2) {
+                  annotations.push({ type: "curve", points: pts, tone });
+                }
+              } else if (a.type === "checkmark") {
+                annotations.push({
+                  type: "checkmark",
+                  x: clampNum(a.x, 2, 98, 85),
+                  y: clampNum(a.y, 2, 98, focusYPct),
+                  tone: cleanTone(a.tone ?? "green"),
+                });
+              }
+            }
+          }
+
+          let gridPlot: DirectPdfGridPlot | undefined;
+          if (b.grid_plot && typeof b.grid_plot === "object") {
+            const gp = b.grid_plot as Record<string, unknown>;
+            if (
+              Array.isArray(gp.origin_pct) &&
+              gp.origin_pct.length >= 2 &&
+              Array.isArray(gp.top_right_pct) &&
+              gp.top_right_pct.length >= 2 &&
+              Array.isArray(gp.points) &&
+              gp.points.length >= 1
+            ) {
+              const xMin = Number(gp.x_min);
+              const xMax = Number(gp.x_max);
+              const yMin = Number(gp.y_min);
+              const yMax = Number(gp.y_max);
+              if (
+                Number.isFinite(xMin) &&
+                Number.isFinite(xMax) &&
+                xMax > xMin &&
+                Number.isFinite(yMin) &&
+                Number.isFinite(yMax) &&
+                yMax > yMin
+              ) {
+                const pts: Array<[number, number]> = [];
+                for (const pt of gp.points.slice(0, 24)) {
+                  if (Array.isArray(pt) && pt.length >= 2) {
+                    const mx = Number(pt[0]);
+                    const my = Number(pt[1]);
+                    if (Number.isFinite(mx) && Number.isFinite(my)) {
+                      pts.push([mx, my]);
+                    }
+                  }
+                }
+                if (pts.length >= 1) {
+                  const guides: NonNullable<DirectPdfGridPlot["guides"]> = [];
+                  if (Array.isArray(gp.guides)) {
+                    for (const rg of gp.guides.slice(0, 8)) {
+                      const g = rg as Record<string, unknown>;
+                      if (
+                        Array.isArray(g?.from) &&
+                        g.from.length >= 2 &&
+                        Array.isArray(g?.to) &&
+                        g.to.length >= 2
+                      ) {
+                        const fx = Number(g.from[0]);
+                        const fy = Number(g.from[1]);
+                        const tx = Number(g.to[0]);
+                        const ty = Number(g.to[1]);
+                        if ([fx, fy, tx, ty].every(Number.isFinite)) {
+                          guides.push({
+                            from: [fx, fy],
+                            to: [tx, ty],
+                            label:
+                              typeof g.label === "string" && g.label.trim()
+                                ? g.label.trim().slice(0, 32)
+                                : undefined,
+                            tone: cleanTone(g.tone ?? "red"),
+                          });
+                        }
+                      }
+                    }
+                  }
+                  gridPlot = {
+                    origin_pct: [
+                      clampNum(gp.origin_pct[0], 2, 95, 22),
+                      clampNum(gp.origin_pct[1], 5, 96, 72),
+                    ],
+                    top_right_pct: [
+                      clampNum(gp.top_right_pct[0], 5, 98, 86),
+                      clampNum(gp.top_right_pct[1], 2, 92, 22),
+                    ],
+                    x_min: xMin,
+                    x_max: xMax,
+                    y_min: yMin,
+                    y_max: yMax,
+                    points: pts,
+                    connect:
+                      gp.connect === "straight" || gp.connect === "none" ? gp.connect : "smooth",
+                    tone: cleanTone(gp.tone ?? "blue"),
+                    guides: guides.length > 0 ? guides : undefined,
+                  };
+                }
+              }
+            }
+          }
+
+          cleanBeats.push({
+            id: typeof b.id === "string" && b.id.trim() ? b.id.trim().slice(0, 32) : `beat_${i + 1}`,
+            kind,
+            spoken_narration: spoken,
+            focus_y_pct: focusYPct,
+            handwriting_zones: zones.length > 0 ? zones : undefined,
+            annotations: annotations.length > 0 ? annotations : undefined,
+            grid_plot: gridPlot,
+          });
+        }
+
+        if (cleanBeats.length === 0) {
+          res.status(502).json({
+            error: `Gemini returned an empty Direct-on-PDF solution for ${questionNumber}. Please try again.`,
+          });
+          return;
+        }
+
+        const compiledHtml = buildDirectPdfPaperHtml({
+          paperTitle,
+          questionNumber,
+          questionTitle,
+          pageNumber,
+          pageImageDataUrl,
+          questionBox,
+          penStyle,
+          paperStyle: rawPaperStyle,
+          cameraMode,
+          aspectRatio,
+          isRtl: isRtlScript,
+          beats: cleanBeats,
+        });
+
+        const narrationBeats = cleanBeats.map((b) => b.spoken_narration);
+        const joinedNarration = narrationBeats.join(" ");
+
+        res.json({
+          title:
+            typeof parsed.title === "string" && parsed.title.trim()
+              ? parsed.title.trim()
+              : `${questionNumber}: ${questionTitle}`,
+          role: "derivation",
+          engine: "motion_html",
+          scene_type: "2d",
+          visual_engine: "manim_2d",
+          visual_plan:
+            typeof parsed.visual_plan === "string" && parsed.visual_plan.trim()
+              ? parsed.visual_plan.trim()
+              : `Direct-on-PDF iPad-style handwritten solution on Page ${pageNumber} for ${questionNumber}.`,
+          answer_summary:
+            typeof parsed.answer_summary === "string" ? parsed.answer_summary.trim() : "",
+          narration: joinedNarration,
+          narration_beats: narrationBeats,
+          manim_code: compiledHtml,
+        });
+        return;
+      }
+
+      // === PATH A: REAL HANDWRITING BEAT-SYNCED NOTEBOOK PAPER ENGINE ===
       if (solverEngine === "paper_html") {
         const inputBlocks: Array<
           | { type: "image"; mime_type: string; data: string }

@@ -158,9 +158,11 @@ export interface VideoEditPlan {
 
 export type PaperStyle = "lined_paper" | "whiteboard" | "chalkboard";
 
-export type PenStyle = "stylus" | "hand_pen";
+export type PenStyle = "stylus" | "hand_pen" | "none";
 
-export type PaperSolverEngine = "paper_html" | "manim";
+export type PaperSolverEngine = "direct_pdf" | "paper_html" | "manim";
+
+export type DirectPdfCameraMode = "zoomed_question" | "full_page";
 
 /** Normalized [ymin, xmin, ymax, xmax] bounding box in 0..1000 page coordinates */
 export type PaperBoundingBox = [number, number, number, number];
