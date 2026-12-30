@@ -132,6 +132,7 @@ export interface PaperSolutionBeat {
     | "answer";
   spoken_narration: string;
   heading?: string;
+  question_highlights?: string[];
   handwriting_lines?: PaperHandwritingLine[];
   annotations?: PaperAnnotationItem[];
   construction_steps?: PaperConstructionItem[];
@@ -310,6 +311,7 @@ export function buildRealPaperHtml(opts: BuildRealPaperHtmlOptions): string {
       spoken_narration: b.spoken_narration || "",
       estimated_ms: estimateBeatDurationMs(b),
       heading: b.heading || "",
+      question_highlights: Array.isArray(b.question_highlights) ? b.question_highlights : [],
       handwriting_lines: Array.isArray(b.handwriting_lines) ? b.handwriting_lines : [],
       annotations: Array.isArray(b.annotations) ? b.annotations : [],
       construction_steps: Array.isArray(b.construction_steps) ? b.construction_steps : [],
@@ -436,7 +438,7 @@ export function buildRealPaperHtml(opts: BuildRealPaperHtmlOptions): string {
       left: 0;
       right: 0;
       min-height: 2400px;
-      padding: 26px ${contentPadRight}px 220px ${contentPadLeft}px;
+      padding: 24px ${contentPadRight}px 300px ${contentPadLeft}px;
       background-color: ${p.bg};
       background-image: ${
         opts.paperStyle === "lined_paper"
@@ -488,21 +490,48 @@ export function buildRealPaperHtml(opts: BuildRealPaperHtmlOptions): string {
     }
     .question-box .q-body {
       font-size: ${isVertical ? "16px" : "19px"};
-      line-height: 1.5;
+      line-height: 1.55;
       color: ${p.questionText};
       white-space: pre-wrap;
     }
+    .q-hl {
+      background-image: ${
+        opts.paperStyle === "chalkboard"
+          ? "linear-gradient(104deg, rgba(250, 204, 21, 0.30) 0%, rgba(253, 224, 71, 0.42) 94%, rgba(250, 204, 21, 0.24) 100%)"
+          : "linear-gradient(104deg, rgba(253, 224, 71, 0.56) 0%, rgba(250, 204, 21, 0.74) 94%, rgba(253, 224, 71, 0.44) 100%)"
+      };
+      background-repeat: no-repeat;
+      background-size: 0% 88%;
+      background-position: ${opts.isRtl ? "100% 74%" : "0% 74%"};
+      border-radius: 3px;
+      padding: 0 2px;
+      box-decoration-break: clone;
+      -webkit-box-decoration-break: clone;
+    }
+    #pen-actor.highlighting::after {
+      content: "";
+      position: absolute;
+      left: -6px;
+      top: -6px;
+      width: 14px;
+      height: 14px;
+      border-radius: 999px;
+      background: rgba(250, 204, 21, 0.65);
+      box-shadow: 0 0 12px rgba(250, 204, 21, 0.9);
+      pointer-events: none;
+    }
 
-    /* Cropped PDF Paper Figure Container + Live SVG Annotation Layer */
+    /* Cropped PDF Paper Figure Container + Pixel-Exact Live SVG Annotation Layer */
     #figure-section {
       position: relative;
       margin: 10px auto 24px auto;
-      max-width: ${isVertical ? "100%" : "720px"};
+      max-width: ${isVertical ? "100%" : "740px"};
       background: #FFFFFF;
       border: 1.5px solid ${p.questionBorder};
       border-radius: 10px;
-      padding: 10px;
+      padding: 10px 12px 12px 12px;
       box-shadow: 0 4px 14px rgba(15, 23, 42, 0.08);
+      text-align: center;
       opacity: 0;
       transform: scale(0.98);
       transition: opacity 0.5s ease, transform 0.5s ease;
@@ -512,17 +541,21 @@ export function buildRealPaperHtml(opts: BuildRealPaperHtmlOptions): string {
       opacity: 1;
       transform: scale(1);
     }
+    /* Shrink-wrap EXACTLY to the rendered image pixels so 0..100% SVG annotations have ZERO letterbox drift */
     #figure-stage {
       position: relative;
-      width: 100%;
+      display: inline-block;
+      max-width: 100%;
       line-height: 0;
+      margin: 0 auto;
+      vertical-align: top;
     }
     #figure-img {
-      width: 100%;
-      max-height: ${isVertical ? "320px" : "340px"};
-      object-fit: contain;
       display: block;
-      margin: 0 auto;
+      width: auto;
+      height: auto;
+      max-width: 100%;
+      max-height: ${isVertical ? "300px" : "330px"};
       border-radius: 4px;
     }
     #figure-overlay {
@@ -541,6 +574,7 @@ export function buildRealPaperHtml(opts: BuildRealPaperHtmlOptions): string {
       text-transform: uppercase;
       letter-spacing: 0.08em;
       margin-bottom: 6px;
+      text-align: ${opts.isRtl ? "right" : "left"};
     }
 
     /* Dedicated Geometric Construction Drafting Board (Never overlaps text!) */
@@ -610,6 +644,30 @@ export function buildRealPaperHtml(opts: BuildRealPaperHtmlOptions): string {
     .hw-line .ink-underline {
       border-bottom: 2.5px solid ${p.accent};
       padding-bottom: 1px;
+    }
+    .hw-line .ink-underline:empty {
+      border-bottom: none;
+      padding-bottom: 0;
+    }
+    .math-frac {
+      display: inline-flex;
+      flex-direction: column;
+      align-items: center;
+      vertical-align: middle;
+      margin: 0 0.16em;
+      line-height: 1.02;
+      font-size: 0.84em;
+    }
+    .math-frac .math-num {
+      display: block;
+      padding: 0 0.22em 0.06em 0.22em;
+      border-bottom: 2px solid currentColor;
+      text-align: center;
+    }
+    .math-frac .math-den {
+      display: block;
+      padding: 0.06em 0.22em 0 0.22em;
+      text-align: center;
     }
 
     .answer-frame {
@@ -752,12 +810,82 @@ export function buildRealPaperHtml(opts: BuildRealPaperHtmlOptions): string {
 
       const totalDurationMs = Math.max(3000, cursorMs + 400);
 
-      // Pre-build DOM nodes for each beat's text, annotations, and construction steps
+      // Safely wrap exact key phrases inside the printed question body for live yellow marker sweeps (no innerHTML)
+      const qBodyEl = questionCard ? questionCard.querySelector(".q-body") : null;
+      function buildQuestionHighlightNodes(phrases) {
+        if (!qBodyEl || !Array.isArray(phrases) || phrases.length === 0) return [];
+        const fullStr = qBodyEl.textContent || "";
+        if (!fullStr) return [];
+        const lowerFull = fullStr.toLowerCase();
+        const ranges = [];
+        for (let i = 0; i < phrases.length; i++) {
+          const phrase = String(phrases[i] || "").trim();
+          if (phrase.length < 2) continue;
+          const lowerPhrase = phrase.toLowerCase();
+          let searchFrom = 0;
+          while (searchFrom < lowerFull.length) {
+            const idx = lowerFull.indexOf(lowerPhrase, searchFrom);
+            if (idx === -1) break;
+            const end = idx + phrase.length;
+            const overlaps = ranges.some((r) => !(end <= r.start || idx >= r.end));
+            if (!overlaps) {
+              ranges.push({ start: idx, end, order: i });
+              break;
+            }
+            searchFrom = idx + 1;
+          }
+        }
+        if (ranges.length === 0) return [];
+        const byPos = ranges.slice().sort((a, b) => a.start - b.start);
+        while (qBodyEl.firstChild) qBodyEl.removeChild(qBodyEl.firstChild);
+        let cursor = 0;
+        const createdByOrder = [];
+        byPos.forEach((r) => {
+          if (r.start > cursor) {
+            qBodyEl.appendChild(document.createTextNode(fullStr.slice(cursor, r.start)));
+          }
+          const span = document.createElement("span");
+          span.className = "q-hl";
+          span.textContent = fullStr.slice(r.start, r.end);
+          qBodyEl.appendChild(span);
+          createdByOrder.push({ order: r.order, el: span });
+          cursor = r.end;
+        });
+        if (cursor < fullStr.length) {
+          qBodyEl.appendChild(document.createTextNode(fullStr.slice(cursor)));
+        }
+        createdByOrder.sort((a, b) => a.order - b.order);
+        return createdByOrder.map(({ el }) => ({
+          el,
+          update(p) {
+            const clamped = Math.max(0, Math.min(1, p));
+            el.style.backgroundSize = (clamped * 100).toFixed(1) + "% 88%";
+            if (!paperTrack) return null;
+            const rect = el.getBoundingClientRect();
+            const trackRect = paperTrack.getBoundingClientRect();
+            if (rect.width <= 0 && rect.height <= 0) return null;
+            const x = isRtl
+              ? rect.right - rect.width * clamped - trackRect.left
+              : rect.left + rect.width * clamped - trackRect.left;
+            const y = rect.top + rect.height * 0.56 - trackRect.top;
+            return { x, y };
+          },
+        }));
+      }
+
+      // Pre-build DOM nodes for each beat's text, question highlights, annotations, and construction steps
+      let questionHlBuilt = false;
       const beatState = schedule.map((entry) => {
         const { beat, idx } = entry;
         const block = document.createElement("div");
         block.className = "beat-block";
         block.dataset.beatIndex = String(idx);
+
+        let qhlNodes = [];
+        if (!questionHlBuilt && Array.isArray(beat.question_highlights) && beat.question_highlights.length > 0) {
+          qhlNodes = buildQuestionHighlightNodes(beat.question_highlights);
+          if (qhlNodes.length > 0) questionHlBuilt = true;
+        }
 
         let headingEl = null;
         if (beat.heading && beat.heading.trim()) {
@@ -779,13 +907,14 @@ export function buildRealPaperHtml(opts: BuildRealPaperHtmlOptions): string {
           const div = document.createElement("div");
           div.className = "hw-line" + (ln.tone ? " tone-" + ln.tone : "");
           const span = document.createElement("span");
-          if (ln.underline) span.className = "ink-underline";
+          if (ln.underline && beat.kind !== "answer") span.className = "ink-underline";
           div.appendChild(span);
           lineContainer.appendChild(div);
           return {
             el: div,
             span,
             fullText: String(ln.text || ""),
+            lastRenderedLen: -1,
           };
         });
 
@@ -801,6 +930,7 @@ export function buildRealPaperHtml(opts: BuildRealPaperHtmlOptions): string {
         return {
           ...entry,
           block,
+          qhlNodes,
           headingEl,
           headingText: String(beat.heading || ""),
           answerContainer,
@@ -840,13 +970,18 @@ export function buildRealPaperHtml(opts: BuildRealPaperHtmlOptions): string {
         figureOverlay.appendChild(g);
 
         if (ann.type === "highlight_box") {
+          const boxStroke = ann.color || "#F59E0B";
           const rect = svgEl("rect", {
             x: ann.x,
             y: ann.y,
             width: 0,
             height: ann.h,
-            rx: "1.5",
-            fill: ann.color || "rgba(250, 204, 21, 0.36)",
+            rx: "1.4",
+            fill: boxStroke,
+            "fill-opacity": "0.16",
+            stroke: boxStroke,
+            "stroke-width": "0.75",
+            "stroke-opacity": "0.85",
           });
           g.appendChild(rect);
           return {
@@ -1227,26 +1362,64 @@ export function buildRealPaperHtml(opts: BuildRealPaperHtmlOptions): string {
         };
       }
 
-      // Measure exact writing tip coordinates inside #paper-track
+      // Safely render handwritten text with neat stacked vertical numeric fractions (e.g. 7/13, 15 / 100, -1/3)
+      // Preserves units like km/h, m/s, L/100 km as normal inline text.
+      const FRAC_RE = /(?<![A-Za-z0-9.])(-?\d{1,4})\s*\/\s*(\d{1,4})(?![A-Za-z0-9./])/g;
+      function setHandwrittenContent(span, text) {
+        while (span.firstChild) span.removeChild(span.firstChild);
+        if (!text) return;
+        let lastIdx = 0;
+        FRAC_RE.lastIndex = 0;
+        let match;
+        while ((match = FRAC_RE.exec(text)) !== null) {
+          if (match.index > lastIdx) {
+            span.appendChild(document.createTextNode(text.slice(lastIdx, match.index)));
+          }
+          const fracEl = document.createElement("span");
+          fracEl.className = "math-frac";
+          const numEl = document.createElement("span");
+          numEl.className = "math-num";
+          numEl.textContent = match[1];
+          const denEl = document.createElement("span");
+          denEl.className = "math-den";
+          denEl.textContent = match[2];
+          fracEl.appendChild(numEl);
+          fracEl.appendChild(denEl);
+          span.appendChild(fracEl);
+          lastIdx = match.index + match[0].length;
+        }
+        if (lastIdx < text.length) {
+          span.appendChild(document.createTextNode(text.slice(lastIdx)));
+        }
+      }
+
+      // Measure exact writing tip coordinates inside #paper-track (handles text nodes & stacked fractions)
       function getInlineEndPos(el) {
         if (!el || !paperTrack) return null;
-        const range = document.createRange();
-        const textNode = el.firstChild;
-        if (textNode && textNode.nodeType === Node.TEXT_NODE && textNode.textContent && textNode.textContent.length > 0) {
-          const len = textNode.textContent.length;
-          range.setStart(textNode, Math.max(0, len - 1));
-          range.setEnd(textNode, len);
+        const trackRect = paperTrack.getBoundingClientRect();
+        const lastNode = el.lastChild;
+        if (lastNode && lastNode.nodeType === Node.TEXT_NODE && lastNode.textContent && lastNode.textContent.length > 0) {
+          const range = document.createRange();
+          const len = lastNode.textContent.length;
+          range.setStart(lastNode, Math.max(0, len - 1));
+          range.setEnd(lastNode, len);
           const rect = range.getBoundingClientRect();
-          const trackRect = paperTrack.getBoundingClientRect();
           if (rect.width > 0 || rect.height > 0) {
             return {
               x: (isRtl ? rect.left : rect.right) - trackRect.left,
               y: rect.bottom - trackRect.top - 5,
             };
           }
+        } else if (lastNode && lastNode.nodeType === Node.ELEMENT_NODE) {
+          const rect = lastNode.getBoundingClientRect();
+          if (rect.width > 0 || rect.height > 0) {
+            return {
+              x: (isRtl ? rect.left : rect.right) - trackRect.left,
+              y: rect.bottom - trackRect.top - 6,
+            };
+          }
         }
         const box = el.getBoundingClientRect();
-        const trackRect = paperTrack.getBoundingClientRect();
         return {
           x: (isRtl ? box.right : box.left) - trackRect.left,
           y: box.top - trackRect.top + 22,
@@ -1281,8 +1454,8 @@ export function buildRealPaperHtml(opts: BuildRealPaperHtmlOptions): string {
 
       function updateCameraTarget(focusTrackY) {
         const vpH = viewportEl ? viewportEl.clientHeight : 720;
-        // Keep active pen/figure comfortably in upper-middle band (never behind bottom subtitle zone!)
-        const desiredScreenY = Math.round(vpH * 0.44);
+        // Keep active pen/figure comfortably in upper-middle band, well above bottom caption bar!
+        const desiredScreenY = Math.round(vpH * 0.36);
         const rawTarget = Math.max(0, focusTrackY - desiredScreenY);
         targetCameraY = rawTarget;
       }
@@ -1301,6 +1474,7 @@ export function buildRealPaperHtml(opts: BuildRealPaperHtmlOptions): string {
 
         let activeFocusY = 140;
         let currentPenTarget = null;
+        let isHighlightingNow = false;
         let activeStepLabel = "Question";
 
         for (let i = 0; i < beatState.length; i++) {
@@ -1309,8 +1483,16 @@ export function buildRealPaperHtml(opts: BuildRealPaperHtmlOptions): string {
 
           if (localMs < 0) {
             // Future beat: keep hidden
+            if (b.qhlNodes && b.qhlNodes.length > 0) {
+              b.qhlNodes.forEach((qh) => qh.update(0));
+            }
             if (b.headingEl) b.headingEl.textContent = "";
-            b.lineNodes.forEach((ln) => { ln.span.textContent = ""; });
+            b.lineNodes.forEach((ln) => {
+              if (ln.lastRenderedLen !== 0) {
+                setHandwrittenContent(ln.span, "");
+                ln.lastRenderedLen = 0;
+              }
+            });
             if (b.answerContainer) b.answerContainer.classList.remove("boxed");
             b.annotNodes.forEach((an) => an && an.update(0));
             b.constructNodes.forEach((cn) => cn && cn.update(0));
@@ -1327,7 +1509,7 @@ export function buildRealPaperHtml(opts: BuildRealPaperHtmlOptions): string {
               b.beat.kind === "answer"
                 ? "Final Answer"
                 : b.beat.kind === "question"
-                  ? "Reading Question"
+                  ? "Explaining Question"
                   : b.beat.kind === "figure_annotate" || b.beat.kind === "figure_intro"
                     ? "Solving on Figure"
                     : b.beat.kind === "geometry_draw"
@@ -1335,16 +1517,19 @@ export function buildRealPaperHtml(opts: BuildRealPaperHtmlOptions): string {
                       : "Step " + (i + 1) + " of " + beatState.length;
           }
 
-          // Partition beat progress cleanly across: heading -> figure/construction -> handwriting lines
+          // Partition beat progress cleanly: question highlights FIRST (top) -> figure/construction -> heading & lines (below)
+          // so the camera glides downward smoothly instead of jumping down-then-back-up!
+          const hasQhl = b.qhlNodes && b.qhlNodes.length > 0;
           const hasHeading = Boolean(b.headingEl && b.headingText);
           const hasAnnots = b.annotNodes.length > 0;
           const hasConstruct = b.constructNodes.length > 0;
           const hasLines = b.lineNodes.length > 0;
 
           const segments = [];
-          if (hasHeading) segments.push({ type: "heading", weight: 1.0 });
-          if (hasAnnots) segments.push({ type: "annots", weight: Math.max(1.4, b.annotNodes.length * 0.9) });
-          if (hasConstruct) segments.push({ type: "construct", weight: Math.max(1.6, b.constructNodes.length * 0.9) });
+          if (hasQhl) segments.push({ type: "qhl", weight: Math.max(1.8, b.qhlNodes.length * 1.1) });
+          if (hasAnnots) segments.push({ type: "annots", weight: Math.max(1.5, b.annotNodes.length * 0.95) });
+          if (hasConstruct) segments.push({ type: "construct", weight: Math.max(1.7, b.constructNodes.length * 0.95) });
+          if (hasHeading) segments.push({ type: "heading", weight: 0.95 });
           if (hasLines) {
             b.lineNodes.forEach((ln, lIdx) => {
               segments.push({ type: "line", lIdx, weight: Math.max(0.9, ln.fullText.length / 24) });
@@ -1361,7 +1546,22 @@ export function buildRealPaperHtml(opts: BuildRealPaperHtmlOptions): string {
             accWeight += seg.weight;
             const segP = Math.max(0, Math.min(1, (progress - segStart) / Math.max(0.001, segEnd - segStart)));
 
-            if (seg.type === "heading" && b.headingEl) {
+            if (seg.type === "qhl") {
+              const count = b.qhlNodes.length;
+              b.qhlNodes.forEach((qh, qIdx) => {
+                const qStart = qIdx / count;
+                const qEnd = (qIdx + 1) / count;
+                const qP = Math.max(0, Math.min(1, (segP - qStart) / Math.max(0.001, qEnd - qStart)));
+                const tip = qh.update(qP);
+                if (isBeatActive && qP > 0 && qP < 1 && tip) {
+                  currentPenTarget = tip;
+                  isHighlightingNow = true;
+                  activeFocusY = questionCard
+                    ? questionCard.offsetTop + questionCard.offsetHeight * 0.45
+                    : tip.y;
+                }
+              });
+            } else if (seg.type === "heading" && b.headingEl) {
               const chars = Math.ceil(b.headingText.length * segP);
               b.headingEl.textContent = b.headingText.slice(0, chars);
               if (isBeatActive && segP > 0 && segP < 1) {
@@ -1383,7 +1583,10 @@ export function buildRealPaperHtml(opts: BuildRealPaperHtmlOptions): string {
                   const pos = getOverlayTrackPos(tip.xPct, tip.yPct);
                   if (pos) {
                     currentPenTarget = pos;
-                    activeFocusY = pos.y;
+                    // Frame the entire figure section cleanly so it never clips top or bottom
+                    activeFocusY = figureSection
+                      ? figureSection.offsetTop + figureSection.offsetHeight * 0.45
+                      : pos.y;
                   }
                 }
               });
@@ -1399,14 +1602,19 @@ export function buildRealPaperHtml(opts: BuildRealPaperHtmlOptions): string {
                   const pos = getConstructionTrackPos(tip.xSvg, tip.ySvg);
                   if (pos) {
                     currentPenTarget = pos;
-                    activeFocusY = pos.y;
+                    activeFocusY = constructionSection
+                      ? constructionSection.offsetTop + constructionSection.offsetHeight * 0.45
+                      : pos.y;
                   }
                 }
               });
             } else if (seg.type === "line") {
               const ln = b.lineNodes[seg.lIdx];
               const chars = Math.ceil(ln.fullText.length * segP);
-              ln.span.textContent = ln.fullText.slice(0, chars);
+              if (ln.lastRenderedLen !== chars) {
+                setHandwrittenContent(ln.span, ln.fullText.slice(0, chars));
+                ln.lastRenderedLen = chars;
+              }
               if (isBeatActive && segP > 0 && segP < 1) {
                 const pos = getInlineEndPos(ln.span);
                 if (pos) {
@@ -1427,11 +1635,17 @@ export function buildRealPaperHtml(opts: BuildRealPaperHtmlOptions): string {
           }
 
           if (isBeatActive && !currentPenTarget) {
-            // Beat is in natural breathing pause — keep camera focused gently on this beat block or figure
-            if (b.block && b.block.parentNode) {
-              activeFocusY = b.block.offsetTop + b.block.offsetHeight * 0.55;
+            // Beat is in natural breathing pause — keep camera focused gently on this beat block, question card, or figure
+            if ((hasQhl || b.beat.kind === "question") && !hasLines && questionCard) {
+              activeFocusY = questionCard.offsetTop + questionCard.offsetHeight * 0.45;
+            } else if (hasAnnots && !hasLines && figureSection) {
+              activeFocusY = figureSection.offsetTop + figureSection.offsetHeight * 0.45;
+            } else if (hasConstruct && !hasLines && constructionSection) {
+              activeFocusY = constructionSection.offsetTop + constructionSection.offsetHeight * 0.45;
+            } else if (b.block && b.block.parentNode) {
+              activeFocusY = b.block.offsetTop + b.block.offsetHeight * 0.5;
             } else if (plan.hasCroppedImage && figureSection) {
-              activeFocusY = figureSection.offsetTop + figureSection.offsetHeight * 0.5;
+              activeFocusY = figureSection.offsetTop + figureSection.offsetHeight * 0.45;
             }
           }
         }
@@ -1444,11 +1658,13 @@ export function buildRealPaperHtml(opts: BuildRealPaperHtmlOptions): string {
         updateCameraTarget(activeFocusY);
 
         if (currentPenTarget) {
-          // Subtle natural cursive stroke motion while writing
-          const strokeWiggleY = Math.sin(elapsedMs * 0.028) * 2.4;
-          const strokeWiggleX = Math.cos(elapsedMs * 0.019) * 1.1;
-          penX += (currentPenTarget.x + strokeWiggleX - penX) * 0.35;
-          penY += (currentPenTarget.y + strokeWiggleY - penY) * 0.35;
+          // Natural cursive pen-stroke oscillation (smooth glide when highlighting, cursive vertical bobbing when writing)
+          const strokeWiggleY = isHighlightingNow
+            ? Math.sin(elapsedMs * 0.018) * 1.1
+            : Math.sin(elapsedMs * 0.044) * 4.4 + Math.sin(elapsedMs * 0.019) * 1.8;
+          const strokeWiggleX = isHighlightingNow ? 0 : Math.cos(elapsedMs * 0.023) * 1.4;
+          penX += (currentPenTarget.x + strokeWiggleX - penX) * 0.38;
+          penY += (currentPenTarget.y + strokeWiggleY - penY) * 0.38;
           penVisible = true;
         } else {
           penVisible = false;
@@ -1460,6 +1676,7 @@ export function buildRealPaperHtml(opts: BuildRealPaperHtmlOptions): string {
         }
         if (penActor) {
           penActor.classList.toggle("active", penVisible);
+          penActor.classList.toggle("highlighting", penVisible && isHighlightingNow);
           penActor.style.transform = "translate3d(" + penX.toFixed(1) + "px, " + penY.toFixed(1) + "px, 0)";
         }
       }

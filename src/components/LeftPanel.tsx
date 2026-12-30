@@ -15,6 +15,7 @@ import {
   ENGINE_MODE_OPTIONS,
   EXAMPLE_TOPICS,
   GEMINI_VOICE_OPTIONS,
+  SPEAKER_PERSONA_OPTIONS,
   SUBJECT_OPTIONS,
   TEACHING_TEMPLATE_OPTIONS,
   VOICE_OPTIONS,
@@ -26,6 +27,7 @@ import {
   type GeminiVoiceId,
   type RenderQuality,
   type ScienceSubject,
+  type SpeakerPersonaId,
   type StudioMode,
   type TeachingTemplate,
   type VideoLength,
@@ -57,6 +59,10 @@ interface LeftPanelProps {
   onVoiceEngineChange: (value: VoiceEngine) => void;
   geminiVoice: GeminiVoiceId;
   onGeminiVoiceChange: (value: GeminiVoiceId) => void;
+  speakerPersona: SpeakerPersonaId;
+  onSpeakerPersonaChange: (value: SpeakerPersonaId) => void;
+  customSpeakerPersona: string;
+  onCustomSpeakerPersonaChange: (value: string) => void;
   voiceRate: VoiceRate;
   onVoiceRateChange: (value: VoiceRate) => void;
   voicePitch: VoicePitch;
@@ -107,6 +113,10 @@ export function LeftPanel({
   onVoiceEngineChange,
   geminiVoice,
   onGeminiVoiceChange,
+  speakerPersona,
+  onSpeakerPersonaChange,
+  customSpeakerPersona,
+  onCustomSpeakerPersonaChange,
   voiceRate,
   onVoiceRateChange,
   voicePitch,
@@ -707,6 +717,56 @@ export function LeftPanel({
             </div>
           </div>
 
+          {/* Speaker Persona & Native Accent (Works for All Languages) */}
+          <div className="space-y-1.5">
+            <div className="flex items-baseline justify-between gap-2">
+              <label
+                htmlFor="speaker-persona-select"
+                className="block text-xs font-semibold text-slate-300 tracking-wide"
+              >
+                Speaker Persona &amp; Accent
+              </label>
+              <span className="text-[11px] text-emerald-400/90">
+                {speakerPersona === "standard" ? "All Languages" : "Gemini Voice Design"}
+              </span>
+            </div>
+            <div className="relative">
+              <select
+                id="speaker-persona-select"
+                value={speakerPersona}
+                onChange={(e) => onSpeakerPersonaChange(e.target.value as SpeakerPersonaId)}
+                className="w-full appearance-none rounded-lg bg-[#090D14] border border-slate-800 px-3.5 py-2 pr-10 text-xs text-slate-100 focus:outline-none focus:border-[#FF6B00] focus:ring-1 focus:ring-[#FF6B00] transition-colors cursor-pointer"
+              >
+                {SPEAKER_PERSONA_OPTIONS.map((opt) => (
+                  <option
+                    key={opt.id}
+                    value={opt.id}
+                    className="bg-[#0E1420] text-slate-100"
+                  >
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
+              <ChevronDown
+                className="w-3.5 h-3.5 text-slate-400 pointer-events-none absolute right-3 top-1/2 -translate-y-1/2"
+                aria-hidden="true"
+              />
+            </div>
+            <p className="text-[11px] text-slate-400 leading-snug">
+              {SPEAKER_PERSONA_OPTIONS.find((p) => p.id === speakerPersona)?.description}
+            </p>
+            {speakerPersona === "custom" && (
+              <input
+                type="text"
+                value={customSpeakerPersona}
+                onChange={(e) => onCustomSpeakerPersonaChange(e.target.value)}
+                placeholder="e.g., Native Saudi Muslim tutor in English with native Arabic letters, or native French/Turkish/Urdu teacher..."
+                aria-label="Custom speaker persona description"
+                className="w-full rounded-lg bg-[#090D14] border border-slate-800 px-3 py-2 text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-[#FF6B00] focus:ring-1 focus:ring-[#FF6B00]"
+              />
+            )}
+          </div>
+
           {voiceEngine === "gemini" && (
             <div className="space-y-1.5">
               <label
@@ -802,7 +862,9 @@ export function LeftPanel({
           <p className="text-[11px] text-slate-500 leading-relaxed">
             {voiceEngine === "elevenlabs"
               ? "Uses ElevenLabs Multilingual v2 via server ELEVENLABS_API_KEY."
-              : "Arabic scripts automatically include vowel marks (Tashkeel / حركات) for accurate pronunciation."}
+              : speakerPersona !== "standard"
+                ? "Single-speaker Gemini Voice Design adapts natively to your chosen language & accent—keeping Arabic letters and terms authentic."
+                : "Arabic words & letters automatically receive vowel marks (Tashkeel / حركات) in any language for accurate pronunciation."}
           </p>
         </section>
 

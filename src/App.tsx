@@ -26,6 +26,7 @@ import {
   renderPaperFileToPageImages,
 } from "./utils/pdfPageRenderer";
 import {
+  SPEAKER_PERSONA_OPTIONS,
   VOICE_OPTIONS,
   type AspectRatio,
   type BatchQueueItem,
@@ -50,6 +51,7 @@ import {
   type SceneType,
   type Science3DSpec,
   type ScienceSubject,
+  type SpeakerPersonaId,
   type StudioMode,
   type StudioTheme,
   type TeachingTemplate,
@@ -379,6 +381,8 @@ export default function App() {
   const [voice, setVoice] = useState<VoiceId>("en-US-AndrewNeural");
   const [voiceEngine, setVoiceEngine] = useState<VoiceEngine>("edge");
   const [geminiVoice, setGeminiVoice] = useState<GeminiVoiceId>("Kore");
+  const [speakerPersona, setSpeakerPersona] = useState<SpeakerPersonaId>("standard");
+  const [customSpeakerPersona, setCustomSpeakerPersona] = useState("");
   const [voiceRate, setVoiceRate] = useState<VoiceRate>("+0%");
   const [voicePitch, setVoicePitch] = useState<VoicePitch>("+0Hz");
   const [quality, setQuality] = useState<RenderQuality>("l");
@@ -455,11 +459,24 @@ export default function App() {
   const [parsedPaper, setParsedPaper] = useState<ParsedPaperData | null>(null);
   const [paperSolverEngine, setPaperSolverEngine] = useState<PaperSolverEngine>("direct_pdf");
   const [paperCameraMode, setPaperCameraMode] = useState<DirectPdfCameraMode | null>("zoomed_question");
+  const [explainQuestionFirst, setExplainQuestionFirst] = useState(true);
   const [paperStyle, setPaperStyle] = useState<PaperStyle | null>("lined_paper");
   const [penStyle, setPenStyle] = useState<PenStyle>("hand_pen");
   const [paperOutputMode, setPaperOutputMode] = useState<"combined_lesson" | "separate_queue">(
     "combined_lesson"
   );
+
+  const handleSpeakerPersonaChange = (next: SpeakerPersonaId) => {
+    setSpeakerPersona(next);
+    if (next !== "standard") {
+      // Automatically activate Gemini TTS Voice Design so native accent / KSA persona works immediately
+      setVoiceEngine("gemini");
+      const matched = SPEAKER_PERSONA_OPTIONS.find((p) => p.id === next);
+      if (matched && next !== "native_accent_auto" && next !== "custom") {
+        setGeminiVoice(matched.recommendedGeminiVoice);
+      }
+    }
+  };
   const [isParsingPaper, setIsParsingPaper] = useState(false);
   const [parsePaperError, setParsePaperError] = useState<string | null>(null);
   const [isSolvingPaper, setIsSolvingPaper] = useState(false);
@@ -740,6 +757,8 @@ export default function App() {
             enable_3d: enable3D,
             enable_science_packs: enableSciencePacks,
             narration_language: narrationLanguage,
+            speaker_persona: speakerPersona,
+            custom_speaker_persona: customSpeakerPersona,
             engine_mode: engineMode,
             is_rtl: rtlFlag,
           }),
@@ -845,6 +864,8 @@ export default function App() {
             length: videoLength,
             aspect_ratio: aspectRatio,
             narration_language: narrationLanguage,
+            speaker_persona: speakerPersona,
+            custom_speaker_persona: customSpeakerPersona,
             engine_mode: engineMode,
             is_rtl: rtlFlag,
           }),
@@ -1524,13 +1545,29 @@ export default function App() {
     effectiveVoice: VoiceId,
     gemVoice: GeminiVoiceId,
     rate: VoiceRate,
-    signal?: AbortSignal
-  ): Promise<{ audio_base64: string | null; audio_mime_type: string | null }> => {
+    signal?: AbortSignal,
+    options?: {
+      beats?: string[] | null;
+      speakerPersona?: SpeakerPersonaId;
+      customSpeakerPersona?: string;
+      narrationLanguage?: string;
+    }
+  ): Promise<{
+    audio_base64: string | null;
+    audio_mime_type: string | null;
+    beat_durations_ms: number[] | null;
+  }> => {
     if (engine === "edge") {
-      return { audio_base64: null, audio_mime_type: null };
+      return { audio_base64: null, audio_mime_type: null, beat_durations_ms: null };
     }
 
     const endpoint = engine === "elevenlabs" ? "/api/tts/elevenlabs" : "/api/tts/gemini";
+    const resolvedPersona = options?.speakerPersona ?? speakerPersona;
+    const resolvedCustomPersona = options?.customSpeakerPersona ?? customSpeakerPersona;
+    const resolvedLangName = options?.narrationLanguage ?? resolveNarrationLanguage(effectiveVoice);
+    const cleanedBeats =
+      Array.isArray(options?.beats) && options.beats.length >= 2 ? options.beats : undefined;
+
     const body =
       engine === "elevenlabs"
         ? { text }
@@ -1539,6 +1576,10 @@ export default function App() {
             voice: gemVoice,
             voice_rate: rate,
             language_code: extractBcp47FromVoice(effectiveVoice),
+            narration_language: resolvedLangName,
+            speaker_persona: resolvedPersona,
+            custom_speaker_persona: resolvedCustomPersona,
+            beats: cleanedBeats,
           };
 
     const resp = await fetch(endpoint, {
@@ -1558,9 +1599,14 @@ export default function App() {
     if (typeof data?.audio_base64 !== "string" || !data.audio_base64) {
       throw new Error(`Voiceover (${engine}) returned empty audio.`);
     }
+    const beatDurations =
+      Array.isArray(data?.beat_durations_ms) && data.beat_durations_ms.length >= 2
+        ? data.beat_durations_ms.map((n: unknown) => Math.max(500, Math.round(Number(n) || 1500)))
+        : null;
     return {
       audio_base64: data.audio_base64,
       audio_mime_type: typeof data.mime_type === "string" ? data.mime_type : "audio/wav",
+      beat_durations_ms: beatDurations,
     };
   };
 
@@ -1591,7 +1637,13 @@ export default function App() {
         previewEngine,
         effectiveVoice,
         geminiVoice,
-        voiceRate
+        voiceRate,
+        undefined,
+        {
+          speakerPersona,
+          customSpeakerPersona,
+          narrationLanguage: resolveNarrationLanguage(effectiveVoice),
+        }
       );
       if (!result.audio_base64) {
         throw new Error("No preview audio returned.");
@@ -1711,19 +1763,25 @@ export default function App() {
     const effectiveVoice = resolveCompatibleVoice(cleanedNarration, voice);
 
     try {
+      const cleanedBeats =
+        Array.isArray(narrationBeats) && narrationBeats.length >= 2
+          ? narrationBeats.map((b) => sanitizeNarrationForTts(b) || b)
+          : null;
+
       const extAudio = await synthesizeExternalAudio(
         cleanedNarration || clipNarration,
         voiceEngine,
         effectiveVoice,
         geminiVoice,
         voiceRate,
-        controller.signal
+        controller.signal,
+        {
+          beats: clipEngine === "motion_html" ? cleanedBeats : null,
+          speakerPersona,
+          customSpeakerPersona,
+          narrationLanguage: resolveNarrationLanguage(effectiveVoice),
+        }
       );
-
-      const cleanedBeats =
-        Array.isArray(narrationBeats) && narrationBeats.length >= 2
-          ? narrationBeats.map((b) => sanitizeNarrationForTts(b) || b)
-          : null;
 
       const payload = {
         narration: cleanedNarration || clipNarration,
@@ -1736,6 +1794,7 @@ export default function App() {
         voice_pitch: voicePitch,
         audio_base64: extAudio.audio_base64,
         audio_mime_type: extAudio.audio_mime_type,
+        beat_durations_ms: extAudio.beat_durations_ms,
         quality,
         scene_name: "GeneratedScene",
         aspect_ratio: aspectRatio,
@@ -1919,9 +1978,21 @@ export default function App() {
           const cleanedNarration = sanitizeNarrationForTts(workingScenes[i].narration);
           const effectiveVoice = resolveCompatibleVoice(cleanedNarration, voice);
 
-          let extAudio: { audio_base64: string | null; audio_mime_type: string | null } = {
+          const sceneEngine: RenderEngine = workingScenes[i].engine ?? "manim";
+          const sceneBeats =
+            Array.isArray(workingScenes[i].narrationBeats) &&
+            workingScenes[i].narrationBeats!.length >= 2
+              ? workingScenes[i].narrationBeats!.map((b) => sanitizeNarrationForTts(b) || b)
+              : null;
+
+          let extAudio: {
+            audio_base64: string | null;
+            audio_mime_type: string | null;
+            beat_durations_ms: number[] | null;
+          } = {
             audio_base64: null,
             audio_mime_type: null,
+            beat_durations_ms: null,
           };
           if (voiceEngine !== "edge") {
             try {
@@ -1931,7 +2002,13 @@ export default function App() {
                 effectiveVoice,
                 geminiVoice,
                 voiceRate,
-                controller.signal
+                controller.signal,
+                {
+                  beats: sceneEngine === "motion_html" ? sceneBeats : null,
+                  speakerPersona,
+                  customSpeakerPersona,
+                  narrationLanguage: resolveNarrationLanguage(effectiveVoice),
+                }
               );
             } catch (ttsErr) {
               if (ttsErr instanceof DOMException && ttsErr.name === "AbortError") return;
@@ -1939,13 +2016,6 @@ export default function App() {
               break;
             }
           }
-
-          const sceneEngine: RenderEngine = workingScenes[i].engine ?? "manim";
-          const sceneBeats =
-            Array.isArray(workingScenes[i].narrationBeats) &&
-            workingScenes[i].narrationBeats!.length >= 2
-              ? workingScenes[i].narrationBeats!.map((b) => sanitizeNarrationForTts(b) || b)
-              : null;
 
           const outcome = await renderSceneClipOnBackend(
             base,
@@ -1960,6 +2030,7 @@ export default function App() {
               voice_pitch: voicePitch,
               audio_base64: extAudio.audio_base64,
               audio_mime_type: extAudio.audio_mime_type,
+              beat_durations_ms: extAudio.beat_durations_ms,
               quality,
               scene_name: "GeneratedScene",
               aspect_ratio: aspectRatio,
@@ -2106,6 +2177,8 @@ export default function App() {
       const itemVoice: VoiceId = proj.voice ?? voice;
       const itemVoiceEngine: VoiceEngine = proj.voiceEngine ?? voiceEngine;
       const itemGeminiVoice: GeminiVoiceId = proj.geminiVoice ?? geminiVoice;
+      const itemSpeakerPersona: SpeakerPersonaId = proj.speakerPersona ?? speakerPersona;
+      const itemCustomSpeakerPersona: string = proj.customSpeakerPersona ?? customSpeakerPersona;
       const itemVoiceRate: VoiceRate = proj.voiceRate ?? voiceRate;
       const itemVoicePitch: VoicePitch = proj.voicePitch ?? voicePitch;
       const itemQuality: RenderQuality = proj.quality ?? quality;
@@ -2181,6 +2254,8 @@ export default function App() {
                 length: itemLength,
                 aspect_ratio: itemAspect,
                 narration_language: narrationLanguage,
+                speaker_persona: itemSpeakerPersona,
+                custom_speaker_persona: itemCustomSpeakerPersona,
                 engine_mode: itemEngineMode,
                 is_rtl: itemIsRtl,
               }),
@@ -2234,6 +2309,8 @@ export default function App() {
                 enable_3d: enable3D,
                 enable_science_packs: enableSciencePacks,
                 narration_language: narrationLanguage,
+                speaker_persona: itemSpeakerPersona,
+                custom_speaker_persona: itemCustomSpeakerPersona,
                 engine_mode: itemEngineMode,
                 is_rtl: itemIsRtl,
               }),
@@ -2331,9 +2408,21 @@ export default function App() {
             if (controller.signal.aborted) break;
             const cleanedSceneNar = sanitizeNarrationForTts(workingScenes[sIdx].narration);
             const effectiveSceneVoice = resolveCompatibleVoice(cleanedSceneNar, itemVoice);
-            let extSceneAudio: { audio_base64: string | null; audio_mime_type: string | null } = {
+            const sceneEngine: RenderEngine = workingScenes[sIdx].engine ?? "manim";
+            const batchSceneBeats =
+              Array.isArray(workingScenes[sIdx].narrationBeats) &&
+              workingScenes[sIdx].narrationBeats!.length >= 2
+                ? workingScenes[sIdx].narrationBeats!.map((b) => sanitizeNarrationForTts(b) || b)
+                : null;
+
+            let extSceneAudio: {
+              audio_base64: string | null;
+              audio_mime_type: string | null;
+              beat_durations_ms: number[] | null;
+            } = {
               audio_base64: null,
               audio_mime_type: null,
+              beat_durations_ms: null,
             };
             if (itemVoiceEngine !== "edge") {
               try {
@@ -2343,7 +2432,13 @@ export default function App() {
                   effectiveSceneVoice,
                   itemGeminiVoice,
                   itemVoiceRate,
-                  controller.signal
+                  controller.signal,
+                  {
+                    beats: sceneEngine === "motion_html" ? batchSceneBeats : null,
+                    speakerPersona: itemSpeakerPersona,
+                    customSpeakerPersona: itemCustomSpeakerPersona,
+                    narrationLanguage: resolveNarrationLanguage(effectiveSceneVoice),
+                  }
                 );
               } catch (ttsErr) {
                 if (ttsErr instanceof DOMException && ttsErr.name === "AbortError") break;
@@ -2351,13 +2446,6 @@ export default function App() {
                 break;
               }
             }
-
-            const sceneEngine: RenderEngine = workingScenes[sIdx].engine ?? "manim";
-            const batchSceneBeats =
-              Array.isArray(workingScenes[sIdx].narrationBeats) &&
-              workingScenes[sIdx].narrationBeats!.length >= 2
-                ? workingScenes[sIdx].narrationBeats!.map((b) => sanitizeNarrationForTts(b) || b)
-                : null;
 
             const outcome = await renderSceneClipOnBackend(
               base,
@@ -2372,6 +2460,7 @@ export default function App() {
                 voice_pitch: itemVoicePitch,
                 audio_base64: extSceneAudio.audio_base64,
                 audio_mime_type: extSceneAudio.audio_mime_type,
+                beat_durations_ms: extSceneAudio.beat_durations_ms,
                 quality: itemQuality,
                 scene_name: "GeneratedScene",
                 aspect_ratio: itemAspect,
@@ -2505,6 +2594,8 @@ export default function App() {
       voice,
       voiceEngine,
       geminiVoice,
+      speakerPersona,
+      customSpeakerPersona,
       voiceRate,
       voicePitch,
       quality,
@@ -2531,6 +2622,8 @@ export default function App() {
       voice,
       voiceEngine,
       geminiVoice,
+      speakerPersona,
+      customSpeakerPersona,
       voiceRate,
       voicePitch,
       quality,
@@ -2565,6 +2658,8 @@ export default function App() {
       voice,
       voiceEngine,
       geminiVoice,
+      speakerPersona,
+      customSpeakerPersona,
       voiceRate,
       voicePitch,
       quality,
@@ -3182,8 +3277,11 @@ export default function App() {
             camera_mode: paperCameraMode,
             paper_style: paperStyle,
             pen_style: penStyle,
+            explain_question_first: explainQuestionFirst,
             aspect_ratio: aspectRatio,
             narration_language: narrationLanguage,
+            speaker_persona: speakerPersona,
+            custom_speaker_persona: customSpeakerPersona,
             page_number: q.pageNumber ?? 1,
             question_box: q.questionBox,
             cropped_image_data_url: croppedImgForSolve,
@@ -3262,6 +3360,8 @@ export default function App() {
             voice,
             voiceEngine,
             geminiVoice,
+            speakerPersona,
+            customSpeakerPersona,
             voiceRate,
             voicePitch,
             quality,
@@ -3288,6 +3388,8 @@ export default function App() {
             voice,
             voiceEngine,
             geminiVoice,
+            speakerPersona,
+            customSpeakerPersona,
             voiceRate,
             voicePitch,
             quality,
@@ -3321,6 +3423,8 @@ export default function App() {
           voice,
           voiceEngine,
           geminiVoice,
+          speakerPersona,
+          customSpeakerPersona,
           voiceRate,
           voicePitch,
           quality,
@@ -3513,6 +3617,10 @@ export default function App() {
             onVoiceEngineChange={setVoiceEngine}
             geminiVoice={geminiVoice}
             onGeminiVoiceChange={setGeminiVoice}
+            speakerPersona={speakerPersona}
+            onSpeakerPersonaChange={handleSpeakerPersonaChange}
+            customSpeakerPersona={customSpeakerPersona}
+            onCustomSpeakerPersonaChange={setCustomSpeakerPersona}
             voiceRate={voiceRate}
             onVoiceRateChange={setVoiceRate}
             voicePitch={voicePitch}
@@ -3807,6 +3915,12 @@ export default function App() {
                 onSolverEngineChange={setPaperSolverEngine}
                 cameraMode={paperCameraMode}
                 onCameraModeChange={setPaperCameraMode}
+                explainQuestionFirst={explainQuestionFirst}
+                onExplainQuestionFirstChange={setExplainQuestionFirst}
+                speakerPersona={speakerPersona}
+                onSpeakerPersonaChange={handleSpeakerPersonaChange}
+                customSpeakerPersona={customSpeakerPersona}
+                onCustomSpeakerPersonaChange={setCustomSpeakerPersona}
                 paperStyle={paperStyle}
                 onPaperStyleChange={setPaperStyle}
                 penStyle={penStyle}

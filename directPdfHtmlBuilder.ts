@@ -23,6 +23,15 @@ export interface DirectPdfHandwritingZone {
 
 export type DirectPdfAnnotation =
   | {
+      type: "highlighter";
+      x1: number;
+      y1: number;
+      x2: number;
+      y2: number;
+      thickness?: number;
+      tone?: "yellow" | "green" | "pink" | "blue";
+    }
+  | {
       type: "circle";
       cx: number;
       cy: number;
@@ -507,7 +516,11 @@ export function buildDirectPdfPaperHtml(opts: BuildDirectPdfPaperHtmlOptions): s
       }
 
       function addStrokeItem(items, pathEl, meta) {
-        inkSvg.appendChild(pathEl);
+        if (meta && meta.prepend && inkSvg.firstChild) {
+          inkSvg.insertBefore(pathEl, inkSvg.firstChild);
+        } else {
+          inkSvg.appendChild(pathEl);
+        }
         let len = 120;
         try {
           len = Math.max(8, pathEl.getTotalLength());
@@ -646,11 +659,31 @@ export function buildDirectPdfPaperHtml(opts: BuildDirectPdfPaperHtmlOptions): s
             }
           }
 
-          // 2. Direct Diagram / Figure Annotations
+          // 2. Direct Diagram / Figure & Question Highlighter Annotations
+          const HL_TONES = {
+            yellow: "rgba(253, 224, 71, 0.50)",
+            green: "rgba(134, 239, 172, 0.44)",
+            pink: "rgba(249, 168, 212, 0.44)",
+            blue: "rgba(147, 197, 253, 0.42)",
+          };
           if (Array.isArray(beat.annotations)) {
             beat.annotations.forEach((ann) => {
               const color = TONES[ann.tone || "red"] || TONES.red;
-              if (ann.type === "circle") {
+              if (ann.type === "highlighter") {
+                const p1 = pctToSvg(ann.x1, ann.y1);
+                const p2 = pctToSvg(ann.x2, ann.y2);
+                const strokeW = Math.max(14, ((Number(ann.thickness) || 1.65) / 100) * vbH);
+                const hlColor = HL_TONES[ann.tone || "yellow"] || HL_TONES.yellow;
+                const el = createSvgEl("path", {
+                  d: "M " + p1.x.toFixed(1) + " " + p1.y.toFixed(1) + " L " + p2.x.toFixed(1) + " " + p2.y.toFixed(1),
+                  fill: "none",
+                  stroke: hlColor,
+                  "stroke-width": strokeW.toFixed(1),
+                  "stroke-linecap": "round",
+                });
+                el.style.mixBlendMode = "multiply";
+                addStrokeItem(items, el, { yPct: (ann.y1 + ann.y2) / 2, prepend: true });
+              } else if (ann.type === "circle") {
                 const c = pctToSvg(ann.cx, ann.cy);
                 const r = Math.max(8, (ann.r / 100) * 1000);
                 const d = "M " + (c.x - r).toFixed(1) + " " + c.y.toFixed(1) +

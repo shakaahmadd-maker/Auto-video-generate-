@@ -86,7 +86,7 @@ export function isValidBoundingBox(box: unknown): box is PaperBoundingBox {
 export async function cropRegionFromPageImage(
   pageImageDataUrl: string,
   box: PaperBoundingBox,
-  padNorm = 14
+  padNorm = 24
 ): Promise<string | undefined> {
   if (!pageImageDataUrl || !isValidBoundingBox(box)) return undefined;
 

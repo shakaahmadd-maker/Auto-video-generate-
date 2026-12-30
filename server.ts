@@ -25,6 +25,194 @@ const __dirname = path.dirname(__filename);
 
 const MODEL_ID = "gemini-3.5-flash-lite";
 const TTS_MODEL_ID = "gemini-3.8-flash-lite-tts";
+const TTS_VOICE_DESIGN_MODEL_ID = "gemini-3.8-flash-tts";
+
+type ServerSpeakerPersonaId =
+  | "standard"
+  | "ksa_muslim_male"
+  | "ksa_muslim_female"
+  | "native_accent_auto"
+  | "urdu_pak_english"
+  | "british_muslim"
+  | "egyptian_english"
+  | "custom";
+
+function normalizeSpeakerPersona(raw: unknown): ServerSpeakerPersonaId {
+  switch (raw) {
+    case "ksa_muslim_male":
+    case "ksa_muslim_female":
+    case "native_accent_auto":
+    case "urdu_pak_english":
+    case "british_muslim":
+    case "egyptian_english":
+    case "custom":
+      return raw;
+    default:
+      return "standard";
+  }
+}
+
+function buildSpeakerPersonaStyle(
+  persona: ServerSpeakerPersonaId,
+  customPersona: string,
+  narrationLanguage: string,
+  rateRaw: string
+): string {
+  const lang = narrationLanguage && narrationLanguage.trim() ? narrationLanguage.trim() : "English";
+  let paceClause = "Speak at a natural, clear, well-paced teaching rhythm.";
+  if (rateRaw.startsWith("-")) {
+    paceClause = "Speak slowly, patiently, and very clearly with gentle breathing pauses.";
+  } else if (rateRaw.startsWith("+") && rateRaw !== "+0%") {
+    paceClause = "Speak with crisp, energetic, slightly brisk pacing while staying crystal clear.";
+  }
+
+  switch (persona) {
+    case "ksa_muslim_male":
+      return `Warm, articulate, educated Saudi Arabian (KSA) Muslim male teacher speaking smooth, fluent ${lang} with a refined natural Gulf/Saudi cadence. Whenever any Arabic letter, Arabic script word, Quranic/Islamic expression, or Arabic name appears, pronounce it seamlessly with genuine native Saudi Arabic Makharij (distinct pharyngeal ح and ع, uvular ق and خ, emphatic ص ض ط ظ, and natural Madd/Shaddah) in one single consistent human voice without abrupt tone shifts. ${paceClause}`;
+    case "ksa_muslim_female":
+      return `Warm, gentle, educated Saudi Arabian (KSA) Muslim female teacher speaking smooth, fluent ${lang} with a refined natural Gulf/Saudi cadence. Whenever any Arabic letter, Arabic script word, Quranic/Islamic expression, or Arabic name appears, pronounce it seamlessly with genuine native Saudi Arabic Makharij (distinct pharyngeal ح and ع, uvular ق and خ, emphatic ص ض ط ظ, and natural Madd/Shaddah) in one single consistent human voice without abrupt tone shifts. ${paceClause}`;
+    case "native_accent_auto":
+      return `Authentic native ${lang} teacher speaking smooth, natural, idiomatic ${lang} with genuine local pronunciation and warmth. Pronounce every native alphabet letter, diacritic, technical term, and embedded cultural or foreign word authentically as a fluent native educator. ${paceClause}`;
+    case "urdu_pak_english":
+      return `Warm, articulate Pakistani Muslim educator speaking smooth, clear ${lang} with a refined educated South Asian cadence and authentic native pronunciation for Urdu and Arabic letters, Makharij, and Islamic terms. ${paceClause}`;
+    case "british_muslim":
+      return `Refined, warm British Muslim academic tutor speaking clear UK ${lang} who pronounces every Arabic letter, Quranic/Islamic phrase, and Arabic name seamlessly with authentic native Arabic Makharij in one consistent voice. ${paceClause}`;
+    case "egyptian_english":
+      return `Warm, engaging Egyptian bilingual scholar speaking smooth, fluent ${lang} with authentic native Arabic articulation for every Arabic letter, word, and expression. ${paceClause}`;
+    case "custom": {
+      const cleanedCustom = customPersona.trim().slice(0, 260);
+      return cleanedCustom
+        ? `${cleanedCustom}. Maintain one consistent, smooth human teacher voice in ${lang}, pronouncing any embedded native letters, diacritics, or foreign terms authentically. ${paceClause}`
+        : `Clear, warm, natural native ${lang} educational tutor. ${paceClause}`;
+    }
+    default:
+      return rateRaw.startsWith("-")
+        ? "slow, patient, clearly articulated educational tutor with gentle pauses"
+        : rateRaw.startsWith("+") && rateRaw !== "+0%"
+          ? "energetic, crisp, slightly brisk educational tutor"
+          : "clear, warm, well-paced educational tutor";
+  }
+}
+
+function buildSpeakerPersonaScriptGuidance(
+  persona: ServerSpeakerPersonaId,
+  customPersona: string,
+  narrationLanguage: string
+): string {
+  const lang = narrationLanguage && narrationLanguage.trim() ? narrationLanguage.trim() : "English";
+  if (
+    persona === "ksa_muslim_male" ||
+    persona === "ksa_muslim_female" ||
+    persona === "british_muslim" ||
+    persona === "urdu_pak_english" ||
+    persona === "egyptian_english"
+  ) {
+    const label =
+      persona === "ksa_muslim_male" || persona === "ksa_muslim_female"
+        ? "educated Saudi Arabian (KSA) Muslim teacher"
+        : persona === "urdu_pak_english"
+          ? "Pakistani / Urdu-English Muslim teacher"
+          : persona === "british_muslim"
+            ? "British Muslim academic tutor"
+            : "Egyptian bilingual scholar";
+    return `SPEAKER PERSONA (${label}): Write smooth, natural, warm spoken narration in ${lang}. CRITICAL FOR NATIVE PRONUNCIATION: Whenever any Arabic alphabet letter, Arabic word, Quranic/Islamic phrase, or Arabic name appears in the spoken narration, write it in authentic voweled Arabic script with full Tashkeel (حركات) right inside the sentence (for example: حَاء, عَيْن, خَاء, قَاف, السَّلَامُ عَلَيْكُمْ, بِسْمِ اللَّهِ) rather than rough English phonetic spellings, so the native speaker voice pronounces every Arabic letter with genuine Makharij seamlessly!`;
+  }
+  if (persona === "native_accent_auto") {
+    return `SPEAKER PERSONA (Native Local Teacher for ${lang}): Write idiomatic, smooth, authentic native ${lang} speech. Preserve exact native scripts, diacritics, and vowel marks (Arabic Tashkeel, Urdu script, Devanagari, French/Spanish/German/Turkish accents, CJK/Kana) for all native letters and key terms so the voice pronounces them natively without anglicization.`;
+  }
+  if (persona === "custom" && customPersona.trim()) {
+    return `SPEAKER PERSONA (${customPersona.trim().slice(0, 220)}): Match this speaker's natural phrasing and cultural warmth in ${lang}. Preserve exact native scripts and diacritics (such as Arabic Tashkeel or local accents) whenever native letters or terms are spoken so pronunciation sounds authentic and smooth.`;
+  }
+  return "";
+}
+
+function extractWavPcmInfo(wavBuf: Buffer): {
+  pcm: Buffer;
+  sampleRate: number;
+  numChannels: number;
+  bitsPerSample: number;
+} {
+  let sampleRate = 24000;
+  let numChannels = 1;
+  let bitsPerSample = 16;
+  if (
+    wavBuf.length >= 44 &&
+    wavBuf.toString("ascii", 0, 4) === "RIFF" &&
+    wavBuf.toString("ascii", 8, 12) === "WAVE"
+  ) {
+    let offset = 12;
+    while (offset + 8 <= wavBuf.length) {
+      const chunkId = wavBuf.toString("ascii", offset, offset + 4);
+      const chunkSize = wavBuf.readUInt32LE(offset + 4);
+      const dataStart = offset + 8;
+      if (chunkId === "fmt " && chunkSize >= 16 && dataStart + 16 <= wavBuf.length) {
+        numChannels = wavBuf.readUInt16LE(dataStart + 2) || 1;
+        sampleRate = wavBuf.readUInt32LE(dataStart + 4) || 24000;
+        bitsPerSample = wavBuf.readUInt16LE(dataStart + 14) || 16;
+      } else if (chunkId === "data") {
+        const safeEnd = Math.min(wavBuf.length, dataStart + chunkSize);
+        return {
+          pcm: wavBuf.subarray(dataStart, safeEnd),
+          sampleRate,
+          numChannels,
+          bitsPerSample,
+        };
+      }
+      offset = dataStart + chunkSize + (chunkSize % 2);
+    }
+    return { pcm: wavBuf.subarray(44), sampleRate, numChannels, bitsPerSample };
+  }
+  return { pcm: wavBuf, sampleRate, numChannels, bitsPerSample };
+}
+
+function concatWavBuffersWithPauses(
+  wavBuffers: Buffer[],
+  pauseSecPerBeat: number[]
+): { wavBuffer: Buffer; beatDurationsMs: number[] } {
+  let sampleRate = 24000;
+  let numChannels = 1;
+  let bitsPerSample = 16;
+  const pcmParts: Buffer[] = [];
+  const beatDurationsMs: number[] = [];
+
+  for (let i = 0; i < wavBuffers.length; i++) {
+    const info = extractWavPcmInfo(wavBuffers[i]);
+    if (i === 0) {
+      sampleRate = info.sampleRate;
+      numChannels = info.numChannels;
+      bitsPerSample = info.bitsPerSample;
+    }
+    const bytesPerSample = Math.max(1, (bitsPerSample / 8) * numChannels);
+    const bytesPerSec = sampleRate * bytesPerSample;
+    const pauseSec = Math.max(0.05, pauseSecPerBeat[i] ?? 0.38);
+    const silenceSamples = Math.round(sampleRate * pauseSec);
+    const silenceBuf = Buffer.alloc(silenceSamples * bytesPerSample, 0);
+
+    pcmParts.push(info.pcm, silenceBuf);
+    const totalSec = (info.pcm.length + silenceBuf.length) / bytesPerSec;
+    beatDurationsMs.push(Math.max(900, Math.round(totalSec * 1000)));
+  }
+
+  const combinedPcm = Buffer.concat(pcmParts);
+  const blockAlign = numChannels * (bitsPerSample / 8);
+  const byteRate = sampleRate * blockAlign;
+  const header = Buffer.alloc(44);
+  header.write("RIFF", 0, "ascii");
+  header.writeUInt32LE(36 + combinedPcm.length, 4);
+  header.write("WAVE", 8, "ascii");
+  header.write("fmt ", 12, "ascii");
+  header.writeUInt32LE(16, 16);
+  header.writeUInt16LE(1, 20); // PCM
+  header.writeUInt16LE(numChannels, 22);
+  header.writeUInt32LE(sampleRate, 24);
+  header.writeUInt32LE(byteRate, 28);
+  header.writeUInt16LE(blockAlign, 32);
+  header.writeUInt16LE(bitsPerSample, 34);
+  header.write("data", 36, "ascii");
+  header.writeUInt32LE(combinedPcm.length, 40);
+
+  return { wavBuffer: Buffer.concat([header, combinedPcm]), beatDurationsMs };
+}
 
 let cachedAudioAi: GoogleGenAI | null = null;
 let cachedAudioAiKey = "";
@@ -580,8 +768,11 @@ You are given an image of the ACTUAL PDF exam page and ONE specific question on 
 Your output drives a synchronized Direct-on-PDF video engine where EACH BEAT's ink writing and drawing is locked 1:1 to that beat's spoken audio!
 
 CRITICAL ACCURACY & VISUAL PLACEMENT RULES:
-1. PRIVATE VERIFICATION FIRST:
+1. PRIVATE VERIFICATION FIRST (MANDATORY MATH & DIAGRAM SELF-CHECK):
    - Always fill "verification_scratchpad" FIRST with your complete double-checked math, arithmetic, units, signs, and sub-parts (a), (b), (c).
+   - **GAUGES, DIALS, SCALES & GRAPHS:** Count EVERY tick mark and EVERY interval/gap individually from start to end inside "verification_scratchpad" (e.g., "empty -> tick 1 -> tick 2 -> tick 3 -> tick 4 (needle) -> tick 5 -> full = 6 equal intervals, so needle is at 4/6 = 2/3, NOT 4/5!"). For grids/graphs, verify how many units each small square represents before reading coordinates.
+   - **ANGLES AROUND A POINT & JOINED POLYGONS:** Inspect the diagram arc for x° carefully! Check whether x° is the SUM of adjacent interior angles OR the EXTERIOR/REMAINING angle around the shared vertex (360° − sum of interior angles). Sanity-check visually whether x° in the diagram looks acute (<90°), obtuse (90°–180°), or reflex (>180°)!
+   - **TRIANGLES & COMPASS CONSTRUCTIONS:** Always verify the Triangle Inequality and Law of Cosines (the largest side is ALWAYS opposite the largest angle — never guess an impossible angle like 30° opposite the longest side!).
    - "verification_scratchpad" is NEVER shown or spoken aloud.
    - Because you verified everything first, NEVER stumble, self-correct, or say "wait, let me re-evaluate" in spoken_narration!
 
@@ -605,15 +796,19 @@ CRITICAL ACCURACY & VISUAL PLACEMENT RULES:
      * Measure ONLY the two printed grid corners accurately: \`origin_pct: [x0, y0]\` for \`(x_min, y_min)\` and \`top_right_pct: [x1, y1]\` for \`(x_max, y_max)\`.
      * Provide exact mathematical data \`points\` (e.g. \`[[0,0],[10,4],[40,11],[60,19],[90,43],[120,60]]\`), \`connect: "smooth"\` (or \`"straight"\`), and optional dashed reading \`guides\` (e.g. median/quartile lines)! The engine plots every dot and curve mathematically on the printed grid with pinpoint accuracy!
 
-4. BEAT-BY-BEAT STRUCTURE (4 to 9 beats total):
-   - Beat 1 ("intro"): Frame the question cleanly (\`focus_y_pct\` near the question's top), optionally circle/underline a key given number in the question using \`annotations\` (\`highlight_box\` or \`line\`), and introduce what we need to find.
+4. BEAT-BY-BEAT STRUCTURE (4 to 10 beats total):
+   - **BEAT 1 ("intro" — EXPLAIN & HIGHLIGHT THE QUESTION FIRST):**
+     * Frame the printed question text cleanly (\`focus_y_pct\` right on the question text).
+     * When Explain-Question-First mode is enabled: FIRST explain clearly what the question is asking in plain, warm tutor language (in the requested Narration Language), point out the given numbers, conditions, and required units, and sweep 2 to 4 translucent yellow \`highlighter\` annotations (\`type: "highlighter", x1, y1, x2, y2, thickness: 1.6, tone: "yellow"\`) directly across those exact key phrases/numbers/units on the printed PDF question text!
+     * End Beat 1's \`spoken_narration\` with a natural transition into solving in the requested Narration Language (e.g., "Now, let's start solving it step by step." in English, or the natural equivalent in Arabic, Urdu, Hindi, French, Spanish, etc.).
+     * Leave \`handwriting_zones\` EMPTY on Beat 1 so the student understands the highlighted question FIRST before Step 1 writing begins on Beat 2!
    - Optional "diagram" / "plot" beats: Mark directly on the printed figure, fill an empty table cell, draw compass arcs, or plot on the printed grid.
    - Working beats ("working"): Write 1 to 3 crisp handwritten lines per beat inside the white working space (\`tone: "blue"\` for normal working, \`"red"\` for key formulas/highlights, \`"pencil"\` for diagram markings). Use clean Unicode math (², ³, √, π, ×, ÷, ±, ≈, ≤, ≥, ≠, °, θ, →, ½). NEVER use raw LaTeX like \\frac or $.
    - Final answer beat ("answer"): Write the verified final answer(s) in \`tone: "green"\` or \`"blue"\` right onto the printed dotted answer line(s) (with \`underline: false\` if sitting on a dotted line, or \`box: true\` if there is no dotted line).
 
 5. SPOKEN NARRATION RULES:
-   - Each beat's \`spoken_narration\` must be 1–2 calm, clear, warm tutor sentences (~12 to 32 words) explaining ONLY what the pen is writing/drawing in THAT beat!
-   - Spell out math naturally in spoken words. If Narration Language is Arabic, include full accurate Arabic Tashkeel (حركات).
+   - Each beat's \`spoken_narration\` must be 1–2 calm, clear, warm tutor sentences (~12 to 38 words) explaining ONLY what the pen/highlighter is doing in THAT beat!
+   - Spell out math naturally in spoken words. If Arabic script or Arabic words/letters appear in narration (in any language!), include accurate full Arabic Tashkeel (حركات).
    - NO markdown (*, #, backticks), NO stage directions ([pause]), NO speaker labels.
 
 6. Return strictly valid JSON matching the schema.`;
@@ -623,34 +818,42 @@ const REAL_PAPER_TUTOR_SYSTEM_INSTRUCTION = `You are a patient, beloved master t
 Your output drives a synchronized Real Handwriting Paper Tutor video engine where EACH BEAT'S writing/drawing animation is locked strictly to the exact duration of that beat's spoken audio!
 
 CRITICAL ACCURACY & TEACHING RULES:
-1. PRIVATE VERIFICATION FIRST:
+1. PRIVATE VERIFICATION FIRST (MANDATORY MATH & DIAGRAM SELF-CHECK):
    - Always fill "verification_scratchpad" FIRST with your complete step-by-step calculation, double-checked arithmetic, sign checks, unit checks, and verification of every sub-part (a, b, c...).
+   - **GAUGES, DIALS, SCALES & GRAPHS:** If an exam diagram is attached, count EVERY single tick mark and interval one-by-one from start to end inside "verification_scratchpad" (e.g., "empty -> 1 -> 2 -> 3 -> 4 (needle) -> 5 -> full = 6 intervals, needle at 4/6 = 2/3, NOT 4/5!"). Verify the scale of each small grid square before reading graph coordinates.
+   - **ANGLES AROUND A POINT & JOINED POLYGONS:** Inspect the diagram arc for x° closely! Verify whether x° is the SUM of adjacent angles OR the EXTERIOR gap around the vertex (360° − sum of interior angles). Sanity-check visually whether x° in the diagram is acute (<90°), obtuse (90°–180°), or reflex (>180°)!
+   - **TRIANGLES & COMPASS CONSTRUCTIONS:** Always verify Triangle Inequality and Law of Cosines (the longest side is ALWAYS opposite the largest angle — never guess an impossible angle!).
    - "verification_scratchpad" is NEVER shown or spoken aloud.
    - Because you verified everything privately first, NEVER stumble, contradict yourself, or say "wait, let me re-evaluate" or "actually" in spoken_narration! Every spoken beat must sound confident, calm, warm, and crystal clear.
 
-2. BEAT-BY-BEAT STRUCTURE (4 to 9 beats total):
+2. BEAT-BY-BEAT STRUCTURE (4 to 10 beats total):
    - Break the solution into logical teaching beats in natural solving order:
-     * Beat 1 ("question"): Briefly introduce the question and what we are asked to find. Include 1-2 short handwritten setup/given lines if helpful.
+     * **Beat 1 ("question" — EXPLAIN & HIGHLIGHT THE QUESTION FIRST):**
+       - When Explain-Question-First mode is enabled: FIRST explain clearly what the question is asking in friendly, plain tutor language (in the requested Narration Language), point out every key given value, condition, and required unit, and populate "question_highlights" with 2 to 5 EXACT verbatim substrings copied directly from the printed Full Question text (numbers, keywords, conditions, required units) so the live yellow marker sweeps smoothly over those words as you speak!
+       - End Beat 1's "spoken_narration" with a natural transition phrase into solving in the requested Narration Language (e.g., "Now, let's start solving it step by step." in English, or the natural equivalent in Arabic, Urdu, Hindi, Spanish, French, etc.).
+       - Leave "handwriting_lines" EMPTY on Beat 1 (and omit "heading") so the student watches the printed question get explained & highlighted FIRST before Step 1 starts writing on Beat 2!
      * Optional Figure Beat ("figure_intro" or "figure_annotate"):
-       - If a CROPPED PAPER SCREENSHOT image is provided, inspect the image carefully! Add one or more "figure_annotate" beats where the pen marks, circles, traces, underlines, or labels directly ON TOP of the exam figure using percentage coordinates (0 to 100 from top-left of the cropped image: x=0 left, x=100 right, y=0 top, y=100 bottom).
-       - Be precise with annotation coordinates! Look at where the axes, markings, angles, numbers, bars, or labels sit in the attached figure image.
-       - You can draw multiple annotations across separate beats as you explain different parts of the figure (e.g., first circle the given angle/reading, then draw a dashed guide line to the axis, then write the derived value directly onto the figure!).
+       - If a CROPPED PAPER SCREENSHOT image is provided, inspect the image carefully! Add 1-2 "figure_annotate" beats where the pen marks, circles, traces, arrows, or labels directly ON TOP of the exam figure using exact 0..100 percentage coordinates (x=0 left edge of image, x=100 right edge of image, y=0 top edge of image, y=100 bottom edge of image).
+       - Keep "figure_annotate" beats clean: put ONLY the figure annotations (and optional 1 short conclusion line) in that beat so the camera stays smoothly framed on the figure while marking it!
+       - NEVER cover printed numbers/text with big boxes — use crisp small \`circle\`, \`arrow\`, \`dashed_line\`, \`angle_arc\`, or tight \`highlight_box\` around the exact number/cell.
      * Optional Geometric Construction Beat ("geometry_draw"):
-       - If NO cropped image is provided AND the question involves a geometric figure, triangle, circle, compass construction, graph, vector, or diagram (OR the question explicitly asks to construct/draw a figure), include 1-2 "geometry_draw" beats with "construction_steps" drawn cleanly on the 640x340 drafting board (x in 40..600, y in 30..310).
-       - Use "line", "arc" (set "compass_tick": true for ruler-and-compass arcs!), "circle", "dot", "angle", "polygon", and "text" so the viewer watches the figure being constructed step-by-step with pen & compass!
+       - Whenever the question asks the student to CONSTRUCT or DRAW a figure using ruler and compasses (e.g., construct triangle ABC, perpendicular bisector, locus, angle bisector) OR involves geometry with no cropped image, ALWAYS include 1-2 "geometry_draw" beats with real "construction_steps" on the 640x340 drafting board (x in 40..600, y in 30..310) — EVEN IF a baseline image was cropped!
+       - Draw the actual baseline (\`line\`), real compass arcs (\`arc\` with \`"compass_tick": true\`), intersection vertex (\`dot\`), connecting sides (\`line\`), and measured angle arc (\`angle\`) so the student watches the real geometric construction happen live!
      * Working Steps ("step" / "equation"):
-       - Write each algebraic, arithmetic, or logical step cleanly in "handwriting_lines" (1 to 3 concise lines per beat, max ~62 characters per line).
-       - Use crisp Unicode math notation: ², ³, √, π, ×, ÷, ±, ≈, ≤, ≥, ≠, °, θ, Δ, →, ½, ¾. NEVER output raw LaTeX like \\frac or $.
-       - Use tone "ink" (classic blue ink) for normal working, "accent" (red ink) for key cancellations/formulas/highlights, "muted" (slate) for side notes, and "answer" (green ink) for verified results.
-       - Set "underline": true on key intermediate formulas or final sub-part answers.
+       - Write each algebraic, arithmetic, or logical step cleanly in "handwriting_lines" (1 to 3 concise lines per beat, max ~60 characters per line).
+       - NEVER duplicate the beat's "heading" inside "handwriting_lines" (e.g., do NOT write heading "(a) Line of Symmetry" and then line "(a) Line of symmetry:"), and NEVER output a beat with ONLY a heading and no working/annotation!
+       - Use crisp Unicode math notation: ², ³, √, π, ×, ÷, ±, ≈, ≤, ≥, ≠, °, θ, Δ, →. Simple numeric fractions like \`7/13\` or \`15/100\` are automatically formatted neatly as stacked handwritten fractions. NEVER output raw LaTeX like \\frac or $.
+       - Use tone "ink" (classic blue ink) for normal working, "accent" (red ink) for key formulas, "muted" (slate) for short side notes, and "answer" (green ink) for verified results.
+       - Keep "underline": false on normal steps! ONLY set "underline": true sparingly on at most ONE final sub-part answer line when you genuinely want it underlined.
      * Final Answer Beat ("answer"):
-       - Summarize and clearly state the final verified answer(s) in "handwriting_lines" with tone "answer" (the engine automatically boxes this beat on the paper!).
+       - Summarize and clearly state the final verified answer(s) in "handwriting_lines" with tone "answer" and \`underline: false\` (the engine automatically frames this beat in a clean green answer box!).
 
 3. SPOKEN NARRATION RULES (for each beat's "spoken_narration"):
-   - Write natural, unhurried, human tutor speech in the requested Narration Language: 1 to 2 clear sentences (~12 to 32 words per beat) that directly explain ONLY what is being written or drawn in THAT beat!
-   - Because the pen writes during that exact beat's audio, the narration and handwritten lines MUST match each other 1-to-1.
-   - Spell out math naturally in speech (e.g., "three x squared plus five equals seventeen", not "3x^2+5=17").
-   - If the Narration Language is Arabic, ALWAYS include accurate full Arabic Tashkeel / Harakat (فَتْحَة، ضَمَّة، كَسْرَة، سُكُون، شَدَّة) on every word so TTS pronounces Arabic smoothly and accurately.
+   - Write natural, unhurried, human tutor speech in the requested Narration Language: 1 to 2 clear sentences (~14 to 36 words per beat) that directly explain ONLY what is being highlighted, written, or drawn in THAT beat!
+   - For Beat 1 (when explaining the question first), clearly explain what the question is asking while highlighting the key given phrases, and end with a warm transition into solving (e.g., "Now, let's start solving it step by step." in English, or the natural equivalent in the chosen Narration Language).
+   - Because the highlighter and pen move during that exact beat's audio, the narration and visual actions MUST match each other 1-to-1.
+   - Spell out math naturally in speech (e.g., "five r plus ten s", not "5r+10s").
+   - Whenever Arabic words or Arabic letters appear (whether the Narration Language is Arabic or another language mentioning Arabic terms/letters), ALWAYS write them in real Arabic script with accurate Tashkeel / Harakat (فَتْحَة، ضَمَّة، كَسْرَة، سُكُون، شَدَّة) so TTS pronounces them smoothly and natively.
    - NO markdown (*, #, backticks), NO stage directions ([pause]), NO speaker labels.
 
 4. Return strictly valid JSON matching the schema.`;
@@ -774,6 +977,16 @@ async function createServer() {
         typeof req.body?.narration_language === "string" && req.body.narration_language.trim()
           ? req.body.narration_language.trim().slice(0, 60)
           : "English";
+      const speakerPersona = normalizeSpeakerPersona(req.body?.speaker_persona);
+      const customSpeakerPersona =
+        typeof req.body?.custom_speaker_persona === "string"
+          ? req.body.custom_speaker_persona.trim().slice(0, 260)
+          : "";
+      const personaGuidance = buildSpeakerPersonaScriptGuidance(
+        speakerPersona,
+        customSpeakerPersona,
+        narrationLanguage
+      );
 
       const framingNote =
         aspectRatio === "9:16"
@@ -805,13 +1018,16 @@ async function createServer() {
             ``,
             `Topic: ${topic}`,
             `Engine Mode: ${engineDirective}`,
-            `Narration Language: ${narrationLanguage} (write the spoken narration naturally in ${narrationLanguage} so Edge-TTS pronounces it natively)`,
+            `Narration Language: ${narrationLanguage} (write the spoken narration naturally in ${narrationLanguage} so TTS pronounces it natively)`,
+            personaGuidance,
             `Text Direction: ${rtlDirective}`,
             `Target Length: ${lengthDescription}`,
             `Aspect Ratio: ${framingNote}`,
             ``,
             `Return strictly valid JSON with "engine", "narration", and "manim_code".`,
-          ].join("\n"),
+          ]
+            .filter(Boolean)
+            .join("\n"),
           store: false,
           response_format: {
             type: "text",
@@ -911,6 +1127,16 @@ async function createServer() {
         typeof req.body?.narration_language === "string" && req.body.narration_language.trim()
           ? req.body.narration_language.trim().slice(0, 60)
           : "English";
+      const speakerPersona = normalizeSpeakerPersona(req.body?.speaker_persona);
+      const customSpeakerPersona =
+        typeof req.body?.custom_speaker_persona === "string"
+          ? req.body.custom_speaker_persona.trim().slice(0, 260)
+          : "";
+      const personaGuidance = buildSpeakerPersonaScriptGuidance(
+        speakerPersona,
+        customSpeakerPersona,
+        narrationLanguage
+      );
       const teachingTemplate =
         req.body?.teaching_template === "tutor_examples" ||
         req.body?.teaching_template === "deep_problem_solver" ||
@@ -988,7 +1214,8 @@ async function createServer() {
             `Engine Mode: ${engineModeDirective}`,
             `Subject Focus: ${subject === "auto" ? "Auto-detect the best discipline (STEM, Language Learning, Coding, History/Geography, Economics, or Promo)" : subject}`,
             `Teaching Template: ${teachingTemplateDirective}`,
-            `Narration Language: ${narrationLanguage} (write every scene's spoken narration naturally in ${narrationLanguage} so Edge-TTS pronounces it natively)`,
+            `Narration Language: ${narrationLanguage} (write every scene's spoken narration naturally in ${narrationLanguage} so TTS pronounces it natively)`,
+            personaGuidance,
             `Text Direction: ${rtlDirective}`,
             `Target Structure: ${sceneCountTarget}`,
             `Aspect Ratio: ${aspectRatio}`,
@@ -996,7 +1223,9 @@ async function createServer() {
             `Visual Kit: ${sciencePackDirective}`,
             ``,
             `Return strictly valid JSON matching the schema.`,
-          ].join("\n"),
+          ]
+            .filter(Boolean)
+            .join("\n"),
           store: false,
           response_format: {
             type: "text",
@@ -1692,10 +1921,16 @@ async function createServer() {
     }
   });
 
-  // Synthesize Ultra-Natural Teacher Speech via Gemini TTS (gemini-3.8-flash-lite-tts on v1beta)
+  // Synthesize Ultra-Natural Teacher Speech via Gemini TTS (Voice Design + Exact Beat Sync on v1beta)
   app.post("/api/tts/gemini", async (req: Request, res: Response) => {
     try {
       const text = typeof req.body?.text === "string" ? req.body.text.trim() : "";
+      const rawBeats = Array.isArray(req.body?.beats)
+        ? req.body.beats
+            .map((b: unknown) => (typeof b === "string" ? b.trim() : ""))
+            .filter((b: string) => b.length > 0)
+            .slice(0, 14)
+        : [];
       const voiceRaw = typeof req.body?.voice === "string" ? req.body.voice.trim() : "Kore";
       const validVoices = new Set(["Kore", "Puck", "Charon", "Fenrir", "Zephyr"]);
       const voice = validVoices.has(voiceRaw) ? voiceRaw : "Kore";
@@ -1704,59 +1939,138 @@ async function createServer() {
         typeof req.body?.language_code === "string" && req.body.language_code.trim()
           ? req.body.language_code.trim().slice(0, 20)
           : "en-US";
+      const narrationLanguage =
+        typeof req.body?.narration_language === "string" && req.body.narration_language.trim()
+          ? req.body.narration_language.trim().slice(0, 60)
+          : "English";
+      const speakerPersona = normalizeSpeakerPersona(req.body?.speaker_persona);
+      const customSpeakerPersona =
+        typeof req.body?.custom_speaker_persona === "string"
+          ? req.body.custom_speaker_persona.trim().slice(0, 260)
+          : "";
 
-      if (!text) {
+      if (!text && rawBeats.length === 0) {
         res.status(400).json({ error: "Narration text is required for Gemini TTS." });
         return;
       }
 
-      let paceHint = "clear, warm, well-paced educational tutor";
-      if (rateRaw.startsWith("-")) {
-        paceHint = "slow, patient, clearly articulated educational tutor with gentle pauses";
-      } else if (rateRaw.startsWith("+") && rateRaw !== "+0%") {
-        paceHint = "energetic, crisp, slightly brisk educational tutor";
-      }
-
+      const personaStyle = buildSpeakerPersonaStyle(
+        speakerPersona,
+        customSpeakerPersona,
+        narrationLanguage,
+        rateRaw
+      );
+      const useVoiceDesignModel = speakerPersona !== "standard";
       const audioAi = getGeminiAudioClient();
-      const interaction = await runWithRetry(() =>
-        audioAi.interactions.create({
-          model: TTS_MODEL_ID,
-          input: [
-            {
-              type: "text",
-              text: text.slice(0, 4500),
-              annotations: [
+
+      const synthesizeOneSegment = async (segmentText: string): Promise<Buffer> => {
+        const clipped = segmentText.slice(0, 4500);
+        if (useVoiceDesignModel) {
+          try {
+            const vdInteraction = await runWithRetry(() =>
+              audioAi.interactions.create({
+                model: TTS_VOICE_DESIGN_MODEL_ID,
+                input: [
+                  {
+                    type: "text",
+                    text: `Tutor: ${clipped}`,
+                    annotations: [
+                      {
+                        type: "speech_metadata",
+                        speaker: "Tutor",
+                        style: personaStyle,
+                      },
+                    ],
+                  },
+                ],
+                response_format: { type: "audio" },
+                generation_config: {
+                  speech_config: {
+                    speakers: [
+                      {
+                        speaker: "Tutor",
+                        voice,
+                      },
+                    ],
+                  },
+                },
+                store: false,
+              })
+            );
+            const vdAudio = vdInteraction.output_audio;
+            if (vdAudio?.data) {
+              return Buffer.from(vdAudio.data, "base64");
+            }
+          } catch (vdErr) {
+            const vdMsg = vdErr instanceof Error ? vdErr.message : String(vdErr);
+            if (/API_KEY_INVALID|PERMISSION_DENIED|\b401\b|\b403\b/i.test(vdMsg)) {
+              throw vdErr;
+            }
+            // Fall back cleanly to standard Gemini Flash Lite TTS with the same persona style metadata
+          }
+        }
+
+        const interaction = await runWithRetry(() =>
+          audioAi.interactions.create({
+            model: TTS_MODEL_ID,
+            input: [
+              {
+                type: "text",
+                text: clipped,
+                annotations: [
+                  {
+                    type: "speech_metadata",
+                    style: personaStyle,
+                  },
+                ],
+              },
+            ],
+            response_format: { type: "audio" },
+            generation_config: {
+              speech_config: [
                 {
-                  type: "speech_metadata",
-                  style: paceHint,
+                  language: languageCode,
+                  voice,
                 },
               ],
             },
-          ],
-          response_format: { type: "audio" },
-          generation_config: {
-            speech_config: [
-              {
-                language: languageCode,
-                voice,
-              },
-            ],
-          },
-          store: false,
-        })
-      );
+            store: false,
+          })
+        );
+        const audio = interaction.output_audio;
+        if (!audio?.data) {
+          throw new Error(
+            "Gemini TTS completed without returning audio data. Please try again or switch voice."
+          );
+        }
+        return Buffer.from(audio.data, "base64");
+      };
 
-      const audio = interaction.output_audio;
-      if (!audio?.data) {
-        res.status(502).json({
-          error: "Gemini TTS completed without returning audio data. Please try again or switch voice.",
+      // Beat-by-beat mode: synthesize each beat with the SAME locked persona & exact measured ms timings!
+      if (rawBeats.length >= 2) {
+        const beatWavs: Buffer[] = [];
+        const pauseList: number[] = [];
+        for (let i = 0; i < rawBeats.length; i++) {
+          const wavBuf = await synthesizeOneSegment(rawBeats[i]);
+          beatWavs.push(wavBuf);
+          pauseList.push(i === rawBeats.length - 1 ? 0.55 : 0.38);
+          if (i < rawBeats.length - 1) {
+            await new Promise((resolve) => setTimeout(resolve, 60));
+          }
+        }
+        const { wavBuffer, beatDurationsMs } = concatWavBuffersWithPauses(beatWavs, pauseList);
+        res.json({
+          audio_base64: wavBuffer.toString("base64"),
+          mime_type: "audio/wav",
+          beat_durations_ms: beatDurationsMs,
         });
         return;
       }
 
+      const wavBuf = await synthesizeOneSegment(text || rawBeats[0]);
       res.json({
-        audio_base64: audio.data,
-        mime_type: audio.mime_type || "audio/wav",
+        audio_base64: wavBuf.toString("base64"),
+        mime_type: "audio/wav",
       });
     } catch (err) {
       const { status, message } = formatGeminiError(err);
@@ -2173,6 +2487,17 @@ async function createServer() {
         typeof req.body?.narration_language === "string" && req.body.narration_language.trim()
           ? req.body.narration_language.trim().slice(0, 60)
           : "English";
+      const explainQuestionFirst = req.body?.explain_question_first !== false;
+      const speakerPersona = normalizeSpeakerPersona(req.body?.speaker_persona);
+      const customSpeakerPersona =
+        typeof req.body?.custom_speaker_persona === "string"
+          ? req.body.custom_speaker_persona.trim().slice(0, 260)
+          : "";
+      const personaGuidance = buildSpeakerPersonaScriptGuidance(
+        speakerPersona,
+        customSpeakerPersona,
+        narrationLanguage
+      );
 
       // Optional full PDF page image for Direct-on-PDF solving
       const rawPageImage =
@@ -2257,7 +2582,11 @@ async function createServer() {
                   diagramDescription ? `Diagram / Figure Note: ${diagramDescription}` : "",
                   qBoxHint,
                   `Narration Language: ${narrationLanguage}`,
+                  personaGuidance,
                   `RTL Mode: ${isRtlScript ? "true" : "false"}`,
+                  explainQuestionFirst
+                    ? `EXPLAIN & HIGHLIGHT QUESTION FIRST (MANDATORY BEAT 1): Beat 1 (kind: "intro") MUST first explain what the question is asking in ${narrationLanguage}, sweep 2 to 4 yellow "highlighter" annotations (type: "highlighter", x1, y1, x2, y2, thickness: 1.6, tone: "yellow") directly over the key printed numbers, conditions, and required units in the PDF question text, end Beat 1 narration with a warm transition phrase in ${narrationLanguage} like "Now, let's start solving it step by step.", and leave handwriting_zones EMPTY on Beat 1! Start writing Step 1 on Beat 2.`
+                    : `Explain-Question-First Mode: OFF (you may begin solving directly in Beat 1).`,
                   ``,
                   `Remember: First double-check ALL calculations privately in "verification_scratchpad". Then place every handwritten step ONLY inside empty white space (never over printed black text), mark directly on printed figures/grids/tables where helpful, and write the final answer right on the printed dotted answer line(s)!`,
                   `Return strictly valid JSON matching the schema.`,
@@ -2340,6 +2669,7 @@ async function createServer() {
                               type: {
                                 type: "string",
                                 enum: [
+                                  "highlighter",
                                   "circle",
                                   "line",
                                   "dashed_line",
@@ -2363,6 +2693,7 @@ async function createServer() {
                               y1: { type: "number" },
                               x2: { type: "number" },
                               y2: { type: "number" },
+                              thickness: { type: "number" },
                               start_deg: { type: "number" },
                               end_deg: { type: "number" },
                               style: { type: "string", enum: ["cross", "circle"] },
@@ -2370,7 +2701,10 @@ async function createServer() {
                                 type: "array",
                                 items: { type: "array", items: { type: "number" } },
                               },
-                              tone: { type: "string", enum: ["blue", "red", "green", "pencil"] },
+                              tone: {
+                                type: "string",
+                                enum: ["blue", "red", "green", "pencil", "yellow", "pink"],
+                              },
                               label: { type: "string" },
                             },
                             required: ["type"],
@@ -2498,7 +2832,19 @@ async function createServer() {
               if (!a || typeof a.type !== "string") continue;
               const tone = cleanTone(a.tone ?? "red");
               const label = typeof a.label === "string" ? a.label.trim().slice(0, 48) : undefined;
-              if (a.type === "circle") {
+              if (a.type === "highlighter") {
+                const hlTone: "yellow" | "green" | "pink" | "blue" =
+                  a.tone === "green" || a.tone === "pink" || a.tone === "blue" ? a.tone : "yellow";
+                annotations.push({
+                  type: "highlighter",
+                  x1: clampNum(a.x1, 2, 96, 12),
+                  y1: clampNum(a.y1, 2, 96, focusYPct),
+                  x2: clampNum(a.x2, 4, 98, 68),
+                  y2: clampNum(a.y2, 2, 96, clampNum(a.y1, 2, 96, focusYPct)),
+                  thickness: clampNum(a.thickness, 0.9, 3.2, 1.65),
+                  tone: hlTone,
+                });
+              } else if (a.type === "circle") {
                 annotations.push({
                   type: "circle",
                   cx: clampNum(a.cx, 2, 98, 50),
@@ -2738,13 +3084,17 @@ async function createServer() {
             `Full Question: ${questionText.slice(0, 2400)}`,
             diagramDescription ? `Figure / Diagram Note: ${diagramDescription}` : "",
             croppedImageDataUrl
-              ? `CROPPED EXAM FIGURE ATTACHED ABOVE: Inspect the exact image closely! Include 1 to 3 "figure_annotate" beats with accurate 0..100% annotations (circle, line, dashed_line, arrow, label, highlight_box, angle_arc) drawn DIRECTLY onto the attached figure as you explain how to read or solve it!`
+              ? `CROPPED EXAM FIGURE ATTACHED ABOVE: Inspect EVERY detail of this image carefully! Count all tick marks/intervals on gauges or graphs and verify exterior vs interior angles before writing any numbers. Include 1 to 2 "figure_annotate" beats with exact 0..100% annotations drawn directly on the figure. If the question asks to CONSTRUCT a triangle/bisector/shape with ruler and compasses, ALSO include "geometry_draw" beats with real "construction_steps" (compass arcs + sides) on the 640x340 drafting board!`
               : `NO CROPPED FIGURE ATTACHED: If this question involves geometry, angles, triangles, circles, compass constructions, graphs, forces, or charts, include 1 to 2 "geometry_draw" beats with "construction_steps" on the 640x340 drafting board so the student watches the figure being drawn step-by-step.`,
             `Aspect Ratio: ${aspectRatio}`,
             `Narration Language: ${narrationLanguage}`,
+            personaGuidance,
             `RTL Mode: ${isRtlScript ? "true" : "false"}`,
+            explainQuestionFirst
+              ? `EXPLAIN & HIGHLIGHT QUESTION FIRST (MANDATORY BEAT 1): Beat 1 (kind: "question") MUST explain what the question is asking in ${narrationLanguage}, include 2 to 5 exact verbatim substrings from the Full Question in "question_highlights" so the live yellow highlighter sweeps over those exact words as you speak, end Beat 1 spoken_narration with a natural transition in ${narrationLanguage} (like "Now, let's start solving it step by step."), and leave handwriting_lines EMPTY on Beat 1! Start Step 1 working on Beat 2.`
+              : `Explain-Question-First Mode: OFF (you may begin solving directly in Beat 1).`,
             ``,
-            `First verify EVERY calculation privately in "verification_scratchpad", then generate 4 to 9 crisp, beat-synced teaching beats in strictly valid JSON.`,
+            `First verify EVERY calculation privately in "verification_scratchpad", then generate 4 to 10 crisp, beat-synced teaching beats in strictly valid JSON.`,
           ]
             .filter(Boolean)
             .join("\n"),
@@ -2804,7 +3154,13 @@ async function createServer() {
                         spoken_narration: {
                           type: "string",
                           description:
-                            "1-2 natural spoken sentences (~12-32 words) in the requested narration language explaining ONLY this beat.",
+                            "1-2 natural spoken sentences (~12-38 words) in the requested narration language explaining ONLY this beat.",
+                        },
+                        question_highlights: {
+                          type: "array",
+                          description:
+                            "For Beat 1 (kind: 'question'), 2 to 5 exact verbatim substrings from the printed question text to highlight live with a yellow marker while explaining the question.",
+                          items: { type: "string" },
                         },
                         handwriting_lines: {
                           type: "array",
@@ -3043,7 +3399,7 @@ async function createServer() {
           }
 
           const constructionSteps: PaperConstructionItem[] = [];
-          if (!croppedImageDataUrl && Array.isArray(b.construction_steps)) {
+          if (Array.isArray(b.construction_steps)) {
             for (const rawStep of b.construction_steps.slice(0, 12)) {
               const s = rawStep as Record<string, unknown>;
               if (!s || typeof s.type !== "string") continue;
@@ -3127,11 +3483,22 @@ async function createServer() {
             }
           }
 
+          const questionHighlights: string[] = [];
+          if (Array.isArray(b.question_highlights)) {
+            for (const rawHl of b.question_highlights.slice(0, 6)) {
+              const phrase = typeof rawHl === "string" ? rawHl.trim().slice(0, 90) : "";
+              if (phrase.length >= 2) {
+                questionHighlights.push(phrase);
+              }
+            }
+          }
+
           cleanBeats.push({
             id: typeof b.id === "string" && b.id.trim() ? b.id.trim().slice(0, 32) : `beat_${i + 1}`,
             kind,
             heading: typeof b.heading === "string" && b.heading.trim() ? b.heading.trim().slice(0, 90) : undefined,
             spoken_narration: spoken,
+            question_highlights: questionHighlights.length > 0 ? questionHighlights : undefined,
             handwriting_lines: lines.length > 0 ? lines : undefined,
             annotations: annotations.length > 0 ? annotations : undefined,
             construction_steps: constructionSteps.length > 0 ? constructionSteps : undefined,
@@ -3212,6 +3579,10 @@ async function createServer() {
             `RTL Text Mode (pass exact boolean to setup_paper, paper_text, pen_write): ${isRtlScript ? "True" : "False"}`,
             `Aspect Ratio: ${aspectRatio}`,
             `Narration Language: ${narrationLanguage}`,
+            personaGuidance,
+            explainQuestionFirst
+              ? `EXPLAIN QUESTION FIRST: Begin your narration and opening animation by clearly explaining what the question is asking in ${narrationLanguage}, highlighting/underlining key given values and units in the question statement, and then naturally transitioning into solving ("Now, let's start solving it step by step." or natural equivalent in ${narrationLanguage}).`
+              : "",
             ``,
             `Remember: first verify all math privately in verification_scratchpad, then use MovingCameraScene, setup_paper(...), build_writing_pen(...), paper_text(...), scroll_paper_if_needed(...), pen_write(...), pen_draw(...), and pen_box_answer(...).`,
             `Return strictly valid JSON matching the schema.`,

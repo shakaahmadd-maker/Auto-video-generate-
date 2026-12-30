@@ -26,7 +26,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel
 
-app = FastAPI(title="ManimStudio Hybrid Free Render Engine", version="4.1.0")
+app = FastAPI(title="ManimStudio Hybrid Free Render Engine", version="4.2.0")
 
 cors_raw = os.getenv("CORS_ORIGINS", "*").strip()
 allow_origins = ["*"] if cors_raw == "*" else [o.strip() for o in cors_raw.split(",") if o.strip()]
@@ -70,6 +70,7 @@ class RenderRequest(BaseModel):
     voice_pitch: str = "+0Hz"
     audio_base64: Optional[str] = None
     audio_mime_type: Optional[str] = None
+    beat_durations_ms: Optional[List[int]] = None
     quality: Literal["l", "m"] = "l"
     scene_name: str = "GeneratedScene"
     aspect_ratio: Literal["16:9", "9:16", "1:1"] = "16:9"
@@ -174,8 +175,51 @@ def _sanitize_tts_text(raw_text: str) -> str:
     return cleaned
 
 
+FEMALE_VOICE_PREFIXES = (
+    "ava",
+    "aria",
+    "jenny",
+    "sonia",
+    "emma",
+    "libby",
+    "clara",
+    "michelle",
+    "ana",
+    "natasha",
+    "neerja",
+    "uzma",
+    "zariyah",
+    "salma",
+    "fatima",
+    "dalia",
+    "swara",
+    "nanami",
+    "xiaoxiao",
+    "xiaoyi",
+    "denise",
+    "sylvie",
+    "vivienne",
+    "elvira",
+    "paloma",
+    "elena",
+    "katja",
+    "amala",
+    "elsa",
+    "franca",
+    "sara",
+)
+
+
+def _is_female_voice(voice_name: str) -> bool:
+    """Detect Edge-TTS voice gender from the speaker short name so fallbacks never flip Male <-> Female."""
+    raw = (voice_name or "").strip().lower()
+    parts = raw.split("-")
+    speaker = parts[-1] if parts else raw
+    return any(speaker.startswith(prefix) for prefix in FEMALE_VOICE_PREFIXES)
+
+
 def _build_tts_voice_candidates(text: str, requested_voice: str) -> List[str]:
-    """Detect script & build a resilient fallback chain so NoAudioReceived never crashes valid lessons."""
+    """Detect script & build a gender-locked fallback chain so narration never switches Male <-> Female mid-video."""
     arabic_chars = len(re.findall(r"[\u0600-\u06FF\u0750-\u077F\uFB50-\uFDFF\uFE70-\uFEFF]", text))
     urdu_specific = len(re.findall(r"[\u067E\u0686\u0688\u0691\u0698\u06AF\u06BA\u06BE\u06CC\u06D2]", text))
     devanagari_chars = len(re.findall(r"[\u0900-\u097F]", text))
@@ -186,34 +230,56 @@ def _build_tts_voice_candidates(text: str, requested_voice: str) -> List[str]:
     total_letters = arabic_chars + devanagari_chars + jp_kana_chars + cjk_chars + latin_chars
     req = (requested_voice or "en-US-AndrewNeural").strip()
     is_monolingual_en = req.lower().startswith("en-") and "multilingual" not in req.lower()
+    prefer_female = _is_female_voice(req)
 
     native_fallbacks: List[str] = []
     if total_letters > 0:
         if arabic_chars / total_letters >= 0.25:
             if urdu_specific >= 2 or req.lower().startswith("ur-"):
-                native_fallbacks = ["ur-PK-AsadNeural", "ur-PK-UzmaNeural", "ar-SA-HamedNeural"]
+                native_fallbacks = (
+                    ["ur-PK-UzmaNeural", "ar-SA-ZariyahNeural"]
+                    if prefer_female
+                    else ["ur-PK-AsadNeural", "ar-SA-HamedNeural"]
+                )
             else:
-                native_fallbacks = ["ar-SA-HamedNeural", "ar-SA-ZariyahNeural", "ar-EG-ShakirNeural"]
+                native_fallbacks = (
+                    ["ar-SA-ZariyahNeural", "ar-EG-SalmaNeural"]
+                    if prefer_female
+                    else ["ar-SA-HamedNeural", "ar-EG-ShakirNeural"]
+                )
         elif devanagari_chars / total_letters >= 0.25:
-            native_fallbacks = ["hi-IN-MadhurNeural", "hi-IN-SwaraNeural"]
+            native_fallbacks = ["hi-IN-SwaraNeural"] if prefer_female else ["hi-IN-MadhurNeural"]
         elif jp_kana_chars / total_letters >= 0.15:
-            native_fallbacks = ["ja-JP-KeitaNeural", "ja-JP-NanamiNeural"]
+            native_fallbacks = ["ja-JP-NanamiNeural"] if prefer_female else ["ja-JP-KeitaNeural"]
         elif cjk_chars / total_letters >= 0.25:
-            native_fallbacks = ["zh-CN-YunxiNeural", "zh-CN-XiaoxiaoNeural"]
+            native_fallbacks = ["zh-CN-XiaoxiaoNeural"] if prefer_female else ["zh-CN-YunxiNeural"]
 
-    multilingual_fallbacks = [
-        "en-US-AndrewMultilingualNeural",
-        "en-US-AvaMultilingualNeural",
-    ]
-    general_fallbacks = [
-        "en-US-AndrewNeural",
-        "en-US-AriaNeural",
-    ]
+    if prefer_female:
+        multilingual_fallbacks = [
+            "en-US-AvaMultilingualNeural",
+            "en-US-EmmaMultilingualNeural",
+        ]
+        general_fallbacks = [
+            "en-US-AriaNeural",
+            "en-US-JennyNeural",
+            "en-GB-SoniaNeural",
+        ]
+    else:
+        multilingual_fallbacks = [
+            "en-US-AndrewMultilingualNeural",
+            "en-US-BrianMultilingualNeural",
+        ]
+        general_fallbacks = [
+            "en-US-AndrewNeural",
+            "en-US-BrianNeural",
+            "en-GB-RyanNeural",
+            "en-US-GuyNeural",
+        ]
 
     ordered: List[str] = []
     if native_fallbacks and is_monolingual_en:
         # User wrote non-Latin narration (e.g. Arabic/Urdu/Hindi) while a monolingual English voice was selected.
-        # Prioritize native/multilingual voices first to prevent guaranteed NoAudioReceived.
+        # Prioritize native/multilingual same-gender voices first to prevent guaranteed NoAudioReceived.
         if latin_chars > 0 and (latin_chars / total_letters) >= 0.25:
             ordered.extend(multilingual_fallbacks)
             ordered.extend(native_fallbacks)
@@ -298,43 +364,51 @@ async def _generate_edge_tts_with_srt(
     words: List[tuple[float, float, str]] = []
     sentences: List[tuple[float, float, str]] = []
 
+    succeeded = False
     for idx_candidate, candidate_voice in enumerate(candidates):
-        try:
-            communicate = edge_tts.Communicate(
-                text=cleaned_text,
-                voice=candidate_voice,
-                rate=safe_rate,
-                pitch=safe_pitch,
-            )
-            words = []
-            sentences = []
-            audio_bytes = 0
+        max_attempts = 3 if idx_candidate == 0 else 2
+        for attempt in range(max_attempts):
+            try:
+                communicate = edge_tts.Communicate(
+                    text=cleaned_text,
+                    voice=candidate_voice,
+                    rate=safe_rate,
+                    pitch=safe_pitch,
+                )
+                words = []
+                sentences = []
+                audio_bytes = 0
 
-            with open(audio_out, "wb") as audio_file:
-                async for chunk in communicate.stream():
-                    ctype = chunk.get("type")
-                    if ctype == "audio":
-                        data = chunk.get("data", b"")
-                        if data:
-                            audio_file.write(data)
-                            audio_bytes += len(data)
-                    elif ctype == "WordBoundary":
-                        start_sec = chunk["offset"] / 10_000_000
-                        dur_sec = chunk["duration"] / 10_000_000
-                        words.append((start_sec, start_sec + dur_sec, chunk["text"]))
-                    elif ctype == "SentenceBoundary":
-                        start_sec = chunk["offset"] / 10_000_000
-                        dur_sec = chunk["duration"] / 10_000_000
-                        sentences.append((start_sec, start_sec + dur_sec, chunk["text"]))
+                with open(audio_out, "wb") as audio_file:
+                    async for chunk in communicate.stream():
+                        ctype = chunk.get("type")
+                        if ctype == "audio":
+                            data = chunk.get("data", b"")
+                            if data:
+                                audio_file.write(data)
+                                audio_bytes += len(data)
+                        elif ctype == "WordBoundary":
+                            start_sec = chunk["offset"] / 10_000_000
+                            dur_sec = chunk["duration"] / 10_000_000
+                            words.append((start_sec, start_sec + dur_sec, chunk["text"]))
+                        elif ctype == "SentenceBoundary":
+                            start_sec = chunk["offset"] / 10_000_000
+                            dur_sec = chunk["duration"] / 10_000_000
+                            sentences.append((start_sec, start_sec + dur_sec, chunk["text"]))
 
-            if audio_bytes > 0:
-                last_error = None
-                break
-            last_error = RuntimeError(f"Voice '{candidate_voice}' returned 0 audio bytes.")
-        except Exception as exc:
-            last_error = exc
-            if idx_candidate < len(candidates) - 1:
-                await asyncio.sleep(0.35)
+                if audio_bytes > 0:
+                    last_error = None
+                    succeeded = True
+                    break
+                last_error = RuntimeError(f"Voice '{candidate_voice}' returned 0 audio bytes.")
+            except Exception as exc:
+                last_error = exc
+            if attempt < max_attempts - 1:
+                await asyncio.sleep(0.55 * (attempt + 1))
+        if succeeded:
+            break
+        if idx_candidate < len(candidates) - 1:
+            await asyncio.sleep(0.4)
 
     if last_error is not None or not audio_out.exists() or audio_out.stat().st_size == 0:
         raise HTTPException(
@@ -385,6 +459,7 @@ async def _generate_edge_tts_beats_with_srt(
     srt_lines: List[str] = []
     srt_idx = 1
     cumulative_sec = 0.0
+    locked_voice: Optional[str] = None
 
     for b_idx, raw_beat in enumerate(beats):
         cleaned = _sanitize_tts_text(raw_beat)
@@ -413,49 +488,65 @@ async def _generate_edge_tts_beats_with_srt(
             cumulative_sec += sil_dur
             continue
 
+        # Polite inter-beat pacing prevents Edge-TTS WebSocket rate-limiting on long multi-beat lessons
+        if b_idx > 0:
+            await asyncio.sleep(0.08)
+
         raw_mp3 = work_dir / f"beat_{b_idx:03d}.mp3"
-        candidates = _build_tts_voice_candidates(cleaned, voice)
+        candidates = _build_tts_voice_candidates(cleaned, locked_voice or voice)
+        if locked_voice and locked_voice in candidates:
+            candidates = [locked_voice] + [c for c in candidates if c != locked_voice]
         last_error: Optional[Exception] = None
         words: List[tuple[float, float, str]] = []
         sentences: List[tuple[float, float, str]] = []
+        beat_succeeded = False
 
         for idx_candidate, candidate_voice in enumerate(candidates):
-            try:
-                communicate = edge_tts.Communicate(
-                    text=cleaned,
-                    voice=candidate_voice,
-                    rate=safe_rate,
-                    pitch=safe_pitch,
-                )
-                words = []
-                sentences = []
-                audio_bytes = 0
+            max_attempts = 3 if idx_candidate == 0 else 2
+            for attempt in range(max_attempts):
+                try:
+                    communicate = edge_tts.Communicate(
+                        text=cleaned,
+                        voice=candidate_voice,
+                        rate=safe_rate,
+                        pitch=safe_pitch,
+                    )
+                    words = []
+                    sentences = []
+                    audio_bytes = 0
 
-                with open(raw_mp3, "wb") as f_mp3:
-                    async for chunk in communicate.stream():
-                        ctype = chunk.get("type")
-                        if ctype == "audio":
-                            data = chunk.get("data", b"")
-                            if data:
-                                f_mp3.write(data)
-                                audio_bytes += len(data)
-                        elif ctype == "WordBoundary":
-                            s_sec = chunk["offset"] / 10_000_000
-                            d_sec = chunk["duration"] / 10_000_000
-                            words.append((s_sec, s_sec + d_sec, chunk["text"]))
-                        elif ctype == "SentenceBoundary":
-                            s_sec = chunk["offset"] / 10_000_000
-                            d_sec = chunk["duration"] / 10_000_000
-                            sentences.append((s_sec, s_sec + d_sec, chunk["text"]))
+                    with open(raw_mp3, "wb") as f_mp3:
+                        async for chunk in communicate.stream():
+                            ctype = chunk.get("type")
+                            if ctype == "audio":
+                                data = chunk.get("data", b"")
+                                if data:
+                                    f_mp3.write(data)
+                                    audio_bytes += len(data)
+                            elif ctype == "WordBoundary":
+                                s_sec = chunk["offset"] / 10_000_000
+                                d_sec = chunk["duration"] / 10_000_000
+                                words.append((s_sec, s_sec + d_sec, chunk["text"]))
+                            elif ctype == "SentenceBoundary":
+                                s_sec = chunk["offset"] / 10_000_000
+                                d_sec = chunk["duration"] / 10_000_000
+                                sentences.append((s_sec, s_sec + d_sec, chunk["text"]))
 
-                if audio_bytes > 0:
-                    last_error = None
-                    break
-                last_error = RuntimeError(f"Voice '{candidate_voice}' returned 0 audio bytes.")
-            except Exception as exc:
-                last_error = exc
-                if idx_candidate < len(candidates) - 1:
-                    await asyncio.sleep(0.3)
+                    if audio_bytes > 0:
+                        last_error = None
+                        beat_succeeded = True
+                        if locked_voice is None:
+                            locked_voice = candidate_voice
+                        break
+                    last_error = RuntimeError(f"Voice '{candidate_voice}' returned 0 audio bytes.")
+                except Exception as exc:
+                    last_error = exc
+                if attempt < max_attempts - 1:
+                    await asyncio.sleep(0.55 * (attempt + 1))
+            if beat_succeeded:
+                break
+            if idx_candidate < len(candidates) - 1:
+                await asyncio.sleep(0.35)
 
         if last_error is not None or not raw_mp3.exists() or raw_mp3.stat().st_size == 0:
             raise HTTPException(
@@ -758,13 +849,21 @@ async def _render_single_clip(req: RenderRequest, output_mp4: Path) -> float:
                 audio_duration = _probe_duration(audio_path)
                 if req.subtitles:
                     _write_paced_srt_from_text(req.narration, audio_duration, srt_path)
-                if req.engine == "motion_html" and len(clean_beats) >= 2:
-                    weights = [max(4, len(b.split())) for b in clean_beats]
-                    total_w = float(sum(weights))
-                    beat_durations_ms = [
-                        max(1000, int(round((w / total_w) * audio_duration * 1000.0)))
-                        for w in weights
+                if req.engine == "motion_html":
+                    provided_beats = [
+                        max(500, int(round(v)))
+                        for v in (req.beat_durations_ms or [])
+                        if isinstance(v, (int, float)) and v > 0
                     ]
+                    if len(provided_beats) >= 2:
+                        beat_durations_ms = provided_beats
+                    elif len(clean_beats) >= 2:
+                        weights = [max(4, len(b.split())) for b in clean_beats]
+                        total_w = float(sum(weights))
+                        beat_durations_ms = [
+                            max(1000, int(round((w / total_w) * audio_duration * 1000.0)))
+                            for w in weights
+                        ]
             elif req.engine == "motion_html" and len(clean_beats) >= 2:
                 audio_path = work_dir / "voiceover_beats.wav"
                 audio_duration, beat_durations_ms = await _generate_edge_tts_beats_with_srt(
@@ -847,7 +946,7 @@ async def _render_single_clip(req: RenderRequest, output_mp4: Path) -> float:
 
             if req.subtitles and srt_path.exists() and srt_path.stat().st_size > 0:
                 escaped_srt = str(srt_path).replace("\\", "/").replace(":", "\\:")
-                style = "FontName=Noto Sans,FontSize=18,PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000,BackColour=&H80000000,BorderStyle=3,Outline=1,Shadow=0,MarginV=24"
+                style = "FontName=Noto Sans,FontSize=16,PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000,BackColour=&H88000000,BorderStyle=3,Outline=1,Shadow=0,MarginV=16"
                 vf_filters.append(f"subtitles='{escaped_srt}':force_style='{style}'")
 
             ffmpeg_cmd = [
@@ -895,7 +994,7 @@ def root():
     return {
         "service": "ManimStudio Hybrid Free Render Engine",
         "status": "ok",
-        "version": "4.1.0",
+        "version": "4.2.0",
         "health": "/health",
     }
 
@@ -904,12 +1003,13 @@ def root():
 def health():
     return {
         "status": "ok",
-        "version": "4.1.0",
+        "version": "4.2.0",
         "capabilities": [
             "single_scene",
             "multi_scene",
             "hybrid_motion_html",
             "beat_synced_paper_tutor",
+            "gender_locked_tts",
             "async_jobs",
             "auto_voice_fallback",
             "voice_rate_pitch",

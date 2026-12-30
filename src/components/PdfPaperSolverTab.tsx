@@ -3,14 +3,17 @@ import {
   AlertCircle,
   Check,
   CheckCircle2,
+  ChevronDown,
   ClipboardType,
   Crop,
   FileText,
   FileUp,
+  Highlighter,
   Image as ImageIcon,
   Layers,
   ListOrdered,
   Loader2,
+  Mic,
   PenTool,
   Plus,
   Sparkles,
@@ -22,6 +25,7 @@ import {
 import {
   PAPER_STYLE_OPTIONS,
   PEN_STYLE_OPTIONS,
+  SPEAKER_PERSONA_OPTIONS,
   type AspectRatio,
   type DirectPdfCameraMode,
   type ExtractedPaperQuestion,
@@ -30,6 +34,7 @@ import {
   type PaperStyle,
   type ParsedPaperData,
   type PenStyle,
+  type SpeakerPersonaId,
   type VoiceId,
 } from "../types";
 import { cropRegionFromPageImage } from "../utils/pdfPageRenderer";
@@ -51,6 +56,12 @@ interface PdfPaperSolverTabProps {
   onSolverEngineChange: (engine: PaperSolverEngine) => void;
   cameraMode: DirectPdfCameraMode | null;
   onCameraModeChange: (mode: DirectPdfCameraMode | null) => void;
+  explainQuestionFirst: boolean;
+  onExplainQuestionFirstChange: (enabled: boolean) => void;
+  speakerPersona: SpeakerPersonaId;
+  onSpeakerPersonaChange: (persona: SpeakerPersonaId) => void;
+  customSpeakerPersona: string;
+  onCustomSpeakerPersonaChange: (text: string) => void;
   outputMode: "combined_lesson" | "separate_queue";
   onOutputModeChange: (mode: "combined_lesson" | "separate_queue") => void;
   aspectRatio: AspectRatio;
@@ -101,6 +112,12 @@ export function PdfPaperSolverTab({
   onSolverEngineChange,
   cameraMode,
   onCameraModeChange,
+  explainQuestionFirst,
+  onExplainQuestionFirstChange,
+  speakerPersona,
+  onSpeakerPersonaChange,
+  customSpeakerPersona,
+  onCustomSpeakerPersonaChange,
   outputMode,
   onOutputModeChange,
   aspectRatio,
@@ -276,6 +293,7 @@ export function PdfPaperSolverTab({
                 if (!paperStyle) onPaperStyleChange("lined_paper");
                 if (!cameraMode) onCameraModeChange("zoomed_question");
                 if (penStyle === "none") onPenStyleChange("hand_pen");
+                onExplainQuestionFirstChange(true);
               }}
               className="px-2.5 py-1 rounded-md border border-slate-700/90 bg-[#090D14] text-slate-200 hover:border-emerald-400 hover:text-emerald-300 transition-colors cursor-pointer disabled:opacity-50"
             >
@@ -288,6 +306,7 @@ export function PdfPaperSolverTab({
                 onPaperStyleChange(null);
                 onCameraModeChange(null);
                 onPenStyleChange("none");
+                onExplainQuestionFirstChange(false);
               }}
               className="px-2.5 py-1 rounded-md border border-slate-700/90 bg-[#090D14] text-slate-300 hover:border-amber-400 hover:text-amber-300 transition-colors cursor-pointer disabled:opacity-50"
             >
@@ -603,6 +622,107 @@ export function PdfPaperSolverTab({
                   Sends each question as its own project to Project Queue for separate MP4s.
                 </p>
               </button>
+            </div>
+          </div>
+        </div>
+
+        {/* 6. Tutor Question Explanation + Live Yellow Highlighter & 7. Speaker Persona (All Languages) */}
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-2 border-t border-slate-800/80">
+          {/* 6. Explain & Highlight Question First (Selectable / Deselectable) */}
+          <div className="space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <span className="block text-xs font-semibold uppercase tracking-wider text-slate-400">
+                  6. Explain &amp; Highlight Question First
+                </span>
+                {!explainQuestionFirst && (
+                  <span className="text-[11px] text-amber-300/90">Deselected</span>
+                )}
+              </div>
+              <button
+                type="button"
+                disabled={isSolvingPaper}
+                onClick={() => onExplainQuestionFirstChange(!explainQuestionFirst)}
+                className={`px-2 py-0.5 rounded text-[11px] font-medium border transition-colors cursor-pointer disabled:opacity-50 ${
+                  explainQuestionFirst
+                    ? "border-slate-700 bg-[#090D14] text-slate-300 hover:border-amber-400 hover:text-amber-300"
+                    : "border-emerald-500/50 bg-emerald-500/10 text-emerald-300 hover:bg-emerald-500/20"
+                }`}
+              >
+                {explainQuestionFirst ? "Deselect" : "Select"}
+              </button>
+            </div>
+            <button
+              type="button"
+              disabled={isSolvingPaper}
+              aria-pressed={explainQuestionFirst}
+              onClick={() => onExplainQuestionFirstChange(!explainQuestionFirst)}
+              className={`w-full p-3 rounded-lg border text-left transition-all cursor-pointer disabled:opacity-60 ${
+                explainQuestionFirst
+                  ? "border-amber-400 bg-amber-400/10 ring-1 ring-amber-400/35 text-white"
+                  : "border-slate-800 bg-[#090D14] text-slate-300 hover:border-slate-700 opacity-85 hover:opacity-100"
+              }`}
+            >
+              <div className="text-xs font-semibold flex items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-1.5">
+                  <Highlighter className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+                  <span>Live Yellow Highlighter Intro (All Languages)</span>
+                </span>
+                {explainQuestionFirst && <Check className="w-3.5 h-3.5 text-amber-300 shrink-0" />}
+              </div>
+              <p className="text-[11px] text-slate-400 mt-1 leading-snug">
+                Before writing the solution, the tutor explains what the question is asking in your
+                selected language, sweeps a translucent yellow marker across key numbers &amp;
+                phrases, then says &ldquo;Now let&apos;s start solving it&rdquo; and begins writing.
+              </p>
+            </button>
+          </div>
+
+          {/* 7. Speaker Persona & Native Accent (Synced with Left Panel — All Languages) */}
+          <div className="space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <span className="inline-flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-slate-400">
+                <Mic className="w-3.5 h-3.5 text-emerald-400" />
+                <span>7. Speaker Persona &amp; Accent</span>
+              </span>
+              <span className="text-[11px] text-emerald-400/90">
+                {speakerPersona === "standard" ? "All Languages" : "Voice Design Active"}
+              </span>
+            </div>
+            <div className="space-y-1.5">
+              <div className="relative">
+                <select
+                  aria-label="Speaker persona and accent for paper solver"
+                  disabled={isSolvingPaper}
+                  value={speakerPersona}
+                  onChange={(e) => onSpeakerPersonaChange(e.target.value as SpeakerPersonaId)}
+                  className="w-full appearance-none rounded-lg bg-[#090D14] border border-slate-800 px-3.5 py-2.5 pr-10 text-xs text-slate-100 focus:outline-none focus:border-emerald-400 focus:ring-1 focus:ring-emerald-400 transition-colors cursor-pointer disabled:opacity-60"
+                >
+                  {SPEAKER_PERSONA_OPTIONS.map((opt) => (
+                    <option key={opt.id} value={opt.id} className="bg-[#0E1420] text-slate-100">
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
+                <ChevronDown
+                  className="w-3.5 h-3.5 text-slate-400 pointer-events-none absolute right-3 top-1/2 -translate-y-1/2"
+                  aria-hidden="true"
+                />
+              </div>
+              <p className="text-[11px] text-slate-400 leading-snug">
+                {SPEAKER_PERSONA_OPTIONS.find((p) => p.id === speakerPersona)?.description}
+              </p>
+              {speakerPersona === "custom" && (
+                <input
+                  type="text"
+                  disabled={isSolvingPaper}
+                  value={customSpeakerPersona}
+                  onChange={(e) => onCustomSpeakerPersonaChange(e.target.value)}
+                  placeholder="Describe accent & pronunciation (e.g. KSA native Muslim English teacher, native Spanish/Urdu/French tutor...)"
+                  aria-label="Custom speaker persona"
+                  className="w-full rounded-lg bg-[#090D14] border border-slate-800 px-3 py-2 text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-emerald-400"
+                />
+              )}
             </div>
           </div>
         </div>

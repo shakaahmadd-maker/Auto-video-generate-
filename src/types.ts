@@ -122,6 +122,90 @@ export const VOICE_RATE_OPTIONS: Array<{ id: VoiceRate; label: string }> = [
   { id: "+18%", label: "1.18x Fast" },
 ];
 
+export type SpeakerPersonaId =
+  | "standard"
+  | "ksa_muslim_male"
+  | "ksa_muslim_female"
+  | "native_accent_auto"
+  | "urdu_pak_english"
+  | "british_muslim"
+  | "egyptian_english"
+  | "custom";
+
+export interface SpeakerPersonaOption {
+  id: SpeakerPersonaId;
+  label: string;
+  shortLabel: string;
+  recommendedGeminiVoice: GeminiVoiceId;
+  description: string;
+}
+
+export const SPEAKER_PERSONA_OPTIONS: SpeakerPersonaOption[] = [
+  {
+    id: "standard",
+    label: "Standard Clear Tutor (Default)",
+    shortLabel: "Standard Tutor",
+    recommendedGeminiVoice: "Kore",
+    description: "Neutral, crisp studio tutor voice matching your selected narration language.",
+  },
+  {
+    id: "ksa_muslim_male",
+    label: "KSA Native Muslim Speaker — Male (Fluent + Native Arabic Letters)",
+    shortLabel: "KSA Native Male",
+    recommendedGeminiVoice: "Charon",
+    description:
+      "Educated Saudi Arabian Muslim male teacher: smooth fluent speech in your chosen language with authentic native Arabic Makharij (ح، خ، ع، غ، ق، ص، ض، ط، ظ).",
+  },
+  {
+    id: "ksa_muslim_female",
+    label: "KSA Native Muslim Speaker — Female (Fluent + Native Arabic Letters)",
+    shortLabel: "KSA Native Female",
+    recommendedGeminiVoice: "Kore",
+    description:
+      "Warm Saudi Arabian Muslim female teacher: natural fluent speech in your chosen language with authentic native Arabic Makharij and smooth code-switching.",
+  },
+  {
+    id: "native_accent_auto",
+    label: "Native Local Speaker (All Languages — Auto Accent)",
+    shortLabel: "Native Auto (All Langs)",
+    recommendedGeminiVoice: "Fenrir",
+    description:
+      "Automatically speaks like a real native teacher of whichever narration language you choose, pronouncing embedded native alphabets and cultural terms authentically.",
+  },
+  {
+    id: "urdu_pak_english",
+    label: "Pakistani / Urdu-English Muslim Tutor (Bilingual Native)",
+    shortLabel: "Urdu-English Native",
+    recommendedGeminiVoice: "Fenrir",
+    description:
+      "Articulate South Asian Muslim educator with smooth English and authentic Urdu/Arabic pronunciation.",
+  },
+  {
+    id: "british_muslim",
+    label: "British Muslim Academic Tutor (UK English + Native Arabic)",
+    shortLabel: "British Muslim",
+    recommendedGeminiVoice: "Charon",
+    description:
+      "Refined British English tutor who pronounces Arabic alphabets, names, and Islamic terms natively.",
+  },
+  {
+    id: "egyptian_english",
+    label: "Egyptian Bilingual Scholar (Fluent + Native Arabic)",
+    shortLabel: "Egyptian Native",
+    recommendedGeminiVoice: "Puck",
+    description:
+      "Warm Egyptian educator delivering clear explanations with native Arabic articulation.",
+  },
+  {
+    id: "custom",
+    label: "Custom Speaker Persona (Any Accent / Language Mix)",
+    shortLabel: "Custom Persona",
+    recommendedGeminiVoice: "Kore",
+    description:
+      "Describe any accent, cultural background, or multilingual pronunciation style in your own words.",
+  },
+];
+
 export const VOICE_PITCH_OPTIONS: Array<{ id: VoicePitch; label: string }> = [
   { id: "-4Hz", label: "Deep" },
   { id: "+0Hz", label: "Natural" },
@@ -255,6 +339,8 @@ export interface BatchQueueItem {
   voice?: VoiceId;
   voiceEngine?: VoiceEngine;
   geminiVoice?: GeminiVoiceId;
+  speakerPersona?: SpeakerPersonaId;
+  customSpeakerPersona?: string;
   voiceRate?: VoiceRate;
   voicePitch?: VoicePitch;
   quality?: RenderQuality;
@@ -612,6 +698,8 @@ export interface HistoryItem {
   voice: VoiceId;
   voiceEngine?: VoiceEngine;
   geminiVoice?: GeminiVoiceId;
+  speakerPersona?: SpeakerPersonaId;
+  customSpeakerPersona?: string;
   voiceRate?: VoiceRate;
   voicePitch?: VoicePitch;
   quality: RenderQuality;
