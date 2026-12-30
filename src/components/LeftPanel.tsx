@@ -4,24 +4,33 @@ import {
   Check,
   CheckCircle2,
   ChevronDown,
+  FileText,
   ListPlus,
   Loader2,
+  PenTool,
   Plug,
   Sparkles,
 } from "lucide-react";
 import {
   EXAMPLE_TOPICS,
+  GEMINI_VOICE_OPTIONS,
   SUBJECT_OPTIONS,
   TEACHING_TEMPLATE_OPTIONS,
   VOICE_OPTIONS,
+  VOICE_PITCH_OPTIONS,
+  VOICE_RATE_OPTIONS,
   type AspectRatio,
   type ConnectionStatus,
+  type GeminiVoiceId,
   type RenderQuality,
   type ScienceSubject,
   type StudioMode,
   type TeachingTemplate,
   type VideoLength,
+  type VoiceEngine,
   type VoiceId,
+  type VoicePitch,
+  type VoiceRate,
 } from "../types";
 
 interface LeftPanelProps {
@@ -40,6 +49,14 @@ interface LeftPanelProps {
   onAspectRatioChange: (value: AspectRatio) => void;
   voice: VoiceId;
   onVoiceChange: (value: VoiceId) => void;
+  voiceEngine: VoiceEngine;
+  onVoiceEngineChange: (value: VoiceEngine) => void;
+  geminiVoice: GeminiVoiceId;
+  onGeminiVoiceChange: (value: GeminiVoiceId) => void;
+  voiceRate: VoiceRate;
+  onVoiceRateChange: (value: VoiceRate) => void;
+  voicePitch: VoicePitch;
+  onVoicePitchChange: (value: VoicePitch) => void;
   quality: RenderQuality;
   onQualityChange: (value: RenderQuality) => void;
   enable3D: boolean;
@@ -60,6 +77,8 @@ interface LeftPanelProps {
   onGenerate: () => void;
   onQueueTopic: () => void;
   queueCount: number;
+  onOpenPdfPaperSolver: () => void;
+  parsedPaperQuestionCount: number;
 }
 
 export function LeftPanel({
@@ -78,6 +97,14 @@ export function LeftPanel({
   onAspectRatioChange,
   voice,
   onVoiceChange,
+  voiceEngine,
+  onVoiceEngineChange,
+  geminiVoice,
+  onGeminiVoiceChange,
+  voiceRate,
+  onVoiceRateChange,
+  voicePitch,
+  onVoicePitchChange,
   quality,
   onQualityChange,
   enable3D,
@@ -98,6 +125,8 @@ export function LeftPanel({
   onGenerate,
   onQueueTopic,
   queueCount,
+  onOpenPdfPaperSolver,
+  parsedPaperQuestionCount,
 }: LeftPanelProps) {
   const [justQueued, setJustQueued] = useState(false);
 
@@ -160,6 +189,38 @@ export function LeftPanel({
               Single Scene
             </button>
           </div>
+        </section>
+
+        {/* Quick Launch: PDF Exam Paper Solver & Writing Pen */}
+        <section>
+          <button
+            type="button"
+            onClick={onOpenPdfPaperSolver}
+            className="w-full flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-lg bg-[#090D14] hover:bg-slate-800/80 border border-slate-800 hover:border-[#FF6B00]/60 transition-colors text-left cursor-pointer group"
+          >
+            <div className="flex items-center gap-2.5 min-w-0">
+              <div className="w-8 h-8 rounded-md bg-[#FF6B00]/15 border border-[#FF6B00]/30 flex items-center justify-center shrink-0">
+                <PenTool className="w-4 h-4 text-[#FF6B00]" aria-hidden="true" />
+              </div>
+              <div className="min-w-0">
+                <div className="text-xs font-semibold text-slate-100 group-hover:text-white flex items-center gap-1.5">
+                  <span>Upload PDF / Exam Paper</span>
+                  {parsedPaperQuestionCount > 0 && (
+                    <span className="px-1.5 py-0.5 rounded bg-[#FF6B00]/20 text-[#FF6B00] text-[10px] font-bold tabular-nums">
+                      {parsedPaperQuestionCount} Qs
+                    </span>
+                  )}
+                </div>
+                <p className="text-[11px] text-slate-400 truncate">
+                  Solve paper step-by-step with Writing Pen
+                </p>
+              </div>
+            </div>
+            <FileText
+              className="w-4 h-4 text-slate-500 group-hover:text-[#FF6B00] shrink-0 transition-colors"
+              aria-hidden="true"
+            />
+          </button>
         </section>
 
         {/* Step 1: Topic Input */}
@@ -437,29 +498,124 @@ export function LeftPanel({
           </div>
         </section>
 
-        {/* Voiceover Selector (Multilingual Edge-TTS) */}
-        <section className="space-y-2">
-          <div className="flex items-baseline justify-between gap-2">
-            <label
-              htmlFor="voice-select"
-              className="block text-sm font-semibold text-slate-100 tracking-wide"
+        {/* Voice Engine, Language & Pronunciation Tuning */}
+        <section className="space-y-3">
+          <div className="space-y-2">
+            <div className="flex items-baseline justify-between gap-2">
+              <span className="block text-sm font-semibold text-slate-100 tracking-wide">
+                Voice Engine
+              </span>
+              <span className="text-[11px] text-slate-400">
+                {voiceEngine === "edge"
+                  ? "100% Free Neural"
+                  : voiceEngine === "gemini"
+                    ? "Natural AI Tutor"
+                    : "Multilingual v2"}
+              </span>
+            </div>
+            <div
+              role="radiogroup"
+              aria-label="Voice synthesis engine"
+              className="grid grid-cols-3 gap-1 p-1 rounded-lg bg-[#090D14] border border-slate-800/90"
             >
-              Language &amp; Edge-TTS Voice
-            </label>
-            <span className="text-xs text-slate-400">
-              {VOICE_OPTIONS.find((v) => v.id === voice)?.language ?? "English"}
-            </span>
+              <button
+                type="button"
+                role="radio"
+                aria-checked={voiceEngine === "edge"}
+                onClick={() => onVoiceEngineChange("edge")}
+                className={`px-2 py-1.5 rounded-md text-[11px] font-medium transition-colors whitespace-nowrap cursor-pointer ${
+                  voiceEngine === "edge"
+                    ? "bg-slate-800 text-white shadow-sm"
+                    : "text-slate-400 hover:text-slate-200"
+                }`}
+              >
+                Edge-TTS Free
+              </button>
+              <button
+                type="button"
+                role="radio"
+                aria-checked={voiceEngine === "gemini"}
+                onClick={() => onVoiceEngineChange("gemini")}
+                className={`px-2 py-1.5 rounded-md text-[11px] font-medium transition-colors whitespace-nowrap cursor-pointer ${
+                  voiceEngine === "gemini"
+                    ? "bg-slate-800 text-white shadow-sm"
+                    : "text-slate-400 hover:text-slate-200"
+                }`}
+              >
+                Gemini TTS
+              </button>
+              <button
+                type="button"
+                role="radio"
+                aria-checked={voiceEngine === "elevenlabs"}
+                onClick={() => onVoiceEngineChange("elevenlabs")}
+                className={`px-2 py-1.5 rounded-md text-[11px] font-medium transition-colors whitespace-nowrap cursor-pointer ${
+                  voiceEngine === "elevenlabs"
+                    ? "bg-slate-800 text-white shadow-sm"
+                    : "text-slate-400 hover:text-slate-200"
+                }`}
+              >
+                ElevenLabs
+              </button>
+            </div>
           </div>
-          <div className="relative">
-            <select
-              id="voice-select"
-              value={voice}
-              onChange={(e) => onVoiceChange(e.target.value as VoiceId)}
-              className="w-full appearance-none rounded-lg bg-[#090D14] border border-slate-800 px-3.5 py-2.5 pr-10 text-sm text-slate-100 focus:outline-none focus:border-[#FF6B00] focus:ring-1 focus:ring-[#FF6B00] transition-colors cursor-pointer"
-            >
-              {Array.from(new Set(VOICE_OPTIONS.map((v) => v.language))).map((lang) => (
-                <optgroup key={lang} label={lang} className="bg-[#0E1420] text-slate-300">
-                  {VOICE_OPTIONS.filter((v) => v.language === lang).map((option) => (
+
+          <div className="space-y-2">
+            <div className="flex items-baseline justify-between gap-2">
+              <label
+                htmlFor="voice-select"
+                className="block text-xs font-semibold text-slate-300 tracking-wide"
+              >
+                {voiceEngine === "edge" ? "Language & Edge-TTS Voice" : "Narration Language"}
+              </label>
+              <span className="text-xs text-slate-400">
+                {VOICE_OPTIONS.find((v) => v.id === voice)?.language ?? "English"}
+              </span>
+            </div>
+            <div className="relative">
+              <select
+                id="voice-select"
+                value={voice}
+                onChange={(e) => onVoiceChange(e.target.value as VoiceId)}
+                className="w-full appearance-none rounded-lg bg-[#090D14] border border-slate-800 px-3.5 py-2.5 pr-10 text-sm text-slate-100 focus:outline-none focus:border-[#FF6B00] focus:ring-1 focus:ring-[#FF6B00] transition-colors cursor-pointer"
+              >
+                {Array.from(new Set(VOICE_OPTIONS.map((v) => v.language))).map((lang) => (
+                  <optgroup key={lang} label={lang} className="bg-[#0E1420] text-slate-300">
+                    {VOICE_OPTIONS.filter((v) => v.language === lang).map((option) => (
+                      <option
+                        key={option.id}
+                        value={option.id}
+                        className="bg-[#0E1420] text-slate-100"
+                      >
+                        {option.label}
+                      </option>
+                    ))}
+                  </optgroup>
+                ))}
+              </select>
+              <ChevronDown
+                className="w-4 h-4 text-slate-400 pointer-events-none absolute right-3 top-1/2 -translate-y-1/2"
+                aria-hidden="true"
+              />
+            </div>
+          </div>
+
+          {voiceEngine === "gemini" && (
+            <div className="space-y-1.5">
+              <label
+                htmlFor="gemini-voice-select"
+                className="block text-xs font-semibold text-slate-300 tracking-wide"
+              >
+                Gemini Speaker Voice
+              </label>
+              <div className="relative">
+                <select
+                  id="gemini-voice-select"
+                  value={geminiVoice}
+                  onChange={(e) => onGeminiVoiceChange(e.target.value as GeminiVoiceId)}
+                  className="w-full appearance-none rounded-lg bg-[#090D14] border border-slate-800 px-3.5 py-2 pr-10 text-xs text-slate-100 focus:outline-none focus:border-[#FF6B00] focus:ring-1 focus:ring-[#FF6B00] transition-colors cursor-pointer"
+                >
+                  {GEMINI_VOICE_OPTIONS.map((option) => (
                     <option
                       key={option.id}
                       value={option.id}
@@ -468,22 +624,78 @@ export function LeftPanel({
                       {option.label}
                     </option>
                   ))}
-                </optgroup>
-              ))}
-            </select>
-            <ChevronDown
-              className="w-4 h-4 text-slate-400 pointer-events-none absolute right-3 top-1/2 -translate-y-1/2"
-              aria-hidden="true"
-            />
+                </select>
+                <ChevronDown
+                  className="w-3.5 h-3.5 text-slate-400 pointer-events-none absolute right-3 top-1/2 -translate-y-1/2"
+                  aria-hidden="true"
+                />
+              </div>
+            </div>
+          )}
+
+          {/* Speaking Speed & Pitch Tuning */}
+          <div className={voiceEngine === "edge" ? "grid grid-cols-2 gap-2.5" : "space-y-1.5"}>
+            <div className="space-y-1.5">
+              <label
+                htmlFor="voice-rate-select"
+                className="block text-xs font-semibold text-slate-300 tracking-wide"
+              >
+                Speaking Speed
+              </label>
+              <div className="relative">
+                <select
+                  id="voice-rate-select"
+                  value={voiceRate}
+                  onChange={(e) => onVoiceRateChange(e.target.value as VoiceRate)}
+                  className="w-full appearance-none rounded-lg bg-[#090D14] border border-slate-800 px-3 py-2 pr-8 text-xs text-slate-100 focus:outline-none focus:border-[#FF6B00] transition-colors cursor-pointer"
+                >
+                  {VOICE_RATE_OPTIONS.map((opt) => (
+                    <option key={opt.id} value={opt.id} className="bg-[#0E1420] text-slate-100">
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
+                <ChevronDown
+                  className="w-3.5 h-3.5 text-slate-400 pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2"
+                  aria-hidden="true"
+                />
+              </div>
+            </div>
+
+            {voiceEngine === "edge" && (
+              <div className="space-y-1.5">
+                <label
+                  htmlFor="voice-pitch-select"
+                  className="block text-xs font-semibold text-slate-300 tracking-wide"
+                >
+                  Voice Pitch
+                </label>
+                <div className="relative">
+                  <select
+                    id="voice-pitch-select"
+                    value={voicePitch}
+                    onChange={(e) => onVoicePitchChange(e.target.value as VoicePitch)}
+                    className="w-full appearance-none rounded-lg bg-[#090D14] border border-slate-800 px-3 py-2 pr-8 text-xs text-slate-100 focus:outline-none focus:border-[#FF6B00] transition-colors cursor-pointer"
+                  >
+                    {VOICE_PITCH_OPTIONS.map((opt) => (
+                      <option key={opt.id} value={opt.id} className="bg-[#0E1420] text-slate-100">
+                        {opt.label}
+                      </option>
+                    ))}
+                  </select>
+                  <ChevronDown
+                    className="w-3.5 h-3.5 text-slate-400 pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2"
+                    aria-hidden="true"
+                  />
+                </div>
+              </div>
+            )}
           </div>
-          <p className="text-[11px] text-slate-500">
-            Voiceover script &amp; subtitles auto-match{" "}
-            <span className="text-slate-300">
-              {VOICE_OPTIONS.find((v) => v.id === voice)?.language ?? "English"}
-            </span>
-            {VOICE_OPTIONS.find((v) => v.id === voice)?.isRtl
-              ? " (RTL script supported via Noto fonts)"
-              : ""}
+
+          <p className="text-[11px] text-slate-500 leading-relaxed">
+            {voiceEngine === "elevenlabs"
+              ? "Uses ElevenLabs Multilingual v2 via server ELEVENLABS_API_KEY."
+              : "Arabic scripts automatically include vowel marks (Tashkeel / حركات) for accurate pronunciation."}
           </p>
         </section>
 

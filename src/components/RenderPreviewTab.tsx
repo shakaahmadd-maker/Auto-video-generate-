@@ -396,7 +396,7 @@ export function RenderPreviewTab({
           );
         const isVoiceError =
           !isConnectionError &&
-          /noaudioreceived|edge-tts|voiceover \(edge-tts\)|voice may not be able to speak|speech synthesis/i.test(
+          /noaudioreceived|edge-tts|voiceover \(|voice may not be able to speak|speech synthesis|elevenlabs/i.test(
             renderError
           );
         const isNonCodeError = isConnectionError || isVoiceError;

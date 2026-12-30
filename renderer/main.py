@@ -6,6 +6,7 @@ Stack: FastAPI + Edge-TTS (100+ languages + word timestamps) + Manim CE (2D/3D)
 
 import ast
 import asyncio
+import base64
 import glob
 import importlib.util
 import os
@@ -24,7 +25,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel
 
-app = FastAPI(title="ManimStudio Universal Free Render Engine", version="3.2.0")
+app = FastAPI(title="ManimStudio Universal Free Render Engine", version="3.4.0")
 
 cors_raw = os.getenv("CORS_ORIGINS", "*").strip()
 allow_origins = ["*"] if cors_raw == "*" else [o.strip() for o in cors_raw.split(",") if o.strip()]
@@ -61,6 +62,10 @@ class RenderRequest(BaseModel):
     narration: str
     manim_code: str
     voice: str = "en-US-AndrewNeural"
+    voice_rate: str = "+0%"
+    voice_pitch: str = "+0Hz"
+    audio_base64: Optional[str] = None
+    audio_mime_type: Optional[str] = None
     quality: Literal["l", "m"] = "l"
     scene_name: str = "GeneratedScene"
     aspect_ratio: Literal["16:9", "9:16", "1:1"] = "16:9"
@@ -210,10 +215,53 @@ def _build_tts_voice_candidates(text: str, requested_voice: str) -> List[str]:
     return result
 
 
+def _normalize_edge_rate(rate: Optional[str]) -> str:
+    raw = (rate or "+0%").strip()
+    m = re.fullmatch(r"([+-]?)(\d{1,2})%", raw)
+    if not m:
+        return "+0%"
+    sign = "-" if m.group(1) == "-" else "+"
+    val = min(40, int(m.group(2)))
+    return f"{sign}{val}%"
+
+
+def _normalize_edge_pitch(pitch: Optional[str]) -> str:
+    raw = (pitch or "+0Hz").strip()
+    m = re.fullmatch(r"([+-]?)(\d{1,2})Hz", raw, flags=re.IGNORECASE)
+    if not m:
+        return "+0Hz"
+    sign = "-" if m.group(1) == "-" else "+"
+    val = min(20, int(m.group(2)))
+    return f"{sign}{val}Hz"
+
+
+def _write_paced_srt_from_text(text: str, total_duration: float, srt_out: Path) -> None:
+    """Create evenly paced captions for external TTS audio (Gemini AI TTS / ElevenLabs)."""
+    cleaned = _sanitize_tts_text(text)
+    tokens = cleaned.split()
+    if not tokens or total_duration <= 0.2:
+        srt_out.write_text("", encoding="utf-8")
+        return
+    chunk_size = 6
+    chunks = [" ".join(tokens[i : i + chunk_size]) for i in range(0, len(tokens), chunk_size)]
+    per_chunk = total_duration / max(1, len(chunks))
+    srt_lines: List[str] = []
+    for idx, caption in enumerate(chunks, start=1):
+        start_t = (idx - 1) * per_chunk
+        end_t = min(total_duration, idx * per_chunk)
+        srt_lines.append(f"{idx}\n{_format_srt_time(start_t)} --> {_format_srt_time(end_t)}\n{caption}\n")
+    srt_out.write_text("\n".join(srt_lines), encoding="utf-8")
+
+
 async def _generate_edge_tts_with_srt(
-    text: str, voice: str, audio_out: Path, srt_out: Path
+    text: str,
+    voice: str,
+    audio_out: Path,
+    srt_out: Path,
+    rate: str = "+0%",
+    pitch: str = "+0Hz",
 ) -> float:
-    """Audio-First Step: Edge-TTS speech + WordBoundary timestamps with automatic multilingual fallback."""
+    """Audio-First Step: Edge-TTS speech + WordBoundary timestamps with rate/pitch & multilingual fallback."""
     cleaned_text = _sanitize_tts_text(text)
     if not cleaned_text or not re.search(r"[\w\u0600-\u06FF\u0900-\u097F\u3040-\u30FF\u4E00-\u9FFF]", cleaned_text):
         raise HTTPException(
@@ -221,6 +269,8 @@ async def _generate_edge_tts_with_srt(
             detail="Voiceover (Edge-TTS) failed: Narration text is empty or contains no pronounceable words.",
         )
 
+    safe_rate = _normalize_edge_rate(rate)
+    safe_pitch = _normalize_edge_pitch(pitch)
     candidates = _build_tts_voice_candidates(cleaned_text, voice)
     last_error: Optional[Exception] = None
     words: List[tuple[float, float, str]] = []
@@ -228,7 +278,12 @@ async def _generate_edge_tts_with_srt(
 
     for idx_candidate, candidate_voice in enumerate(candidates):
         try:
-            communicate = edge_tts.Communicate(text=cleaned_text, voice=candidate_voice)
+            communicate = edge_tts.Communicate(
+                text=cleaned_text,
+                voice=candidate_voice,
+                rate=safe_rate,
+                pitch=safe_pitch,
+            )
             words = []
             sentences = []
             audio_bytes = 0
@@ -330,9 +385,32 @@ async def _render_single_clip(req: RenderRequest, output_mp4: Path) -> float:
             if req.svg_diagram and req.svg_diagram.strip():
                 (work_dir / "diagram.svg").write_text(req.svg_diagram.strip(), encoding="utf-8")
 
-            audio_duration = await _generate_edge_tts_with_srt(
-                req.narration, req.voice, audio_path, srt_path
-            )
+            if req.audio_base64 and req.audio_base64.strip():
+                mime = (req.audio_mime_type or "audio/wav").lower()
+                audio_ext = ".wav" if "wav" in mime else ".mp3"
+                audio_path = work_dir / f"voiceover{audio_ext}"
+                try:
+                    decoded_audio = base64.b64decode(req.audio_base64.strip())
+                except Exception as exc:
+                    raise HTTPException(
+                        status_code=422,
+                        detail=f"Voiceover audio decode error: {exc}",
+                    )
+                if not decoded_audio:
+                    raise HTTPException(status_code=422, detail="Provided voiceover audio was empty.")
+                audio_path.write_bytes(decoded_audio)
+                audio_duration = _probe_duration(audio_path)
+                if req.subtitles:
+                    _write_paced_srt_from_text(req.narration, audio_duration, srt_path)
+            else:
+                audio_duration = await _generate_edge_tts_with_srt(
+                    req.narration,
+                    req.voice,
+                    audio_path,
+                    srt_path,
+                    rate=req.voice_rate,
+                    pitch=req.voice_pitch,
+                )
 
             scene_py.write_text(req.manim_code, encoding="utf-8")
 
@@ -423,7 +501,7 @@ def root():
     return {
         "service": "ManimStudio Universal Free Render Engine",
         "status": "ok",
-        "version": "3.2.0",
+        "version": "3.4.0",
         "health": "/health",
     }
 
@@ -432,12 +510,15 @@ def root():
 def health():
     return {
         "status": "ok",
-        "version": "3.2.0",
+        "version": "3.4.0",
         "capabilities": [
             "single_scene",
             "multi_scene",
             "async_jobs",
             "auto_voice_fallback",
+            "voice_rate_pitch",
+            "custom_audio_tts",
+            "paper_pen_solver",
             "3d_scene",
             "edge_tts_subtitles",
             "phase2_science_packs",

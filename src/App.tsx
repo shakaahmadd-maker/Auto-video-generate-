@@ -8,6 +8,10 @@ import { BackendSetupTab } from "./components/BackendSetupTab";
 import { BatchQueueTab } from "./components/BatchQueueTab";
 import { SavedVideosTab } from "./components/SavedVideosTab";
 import {
+  PdfPaperSolverTab,
+  type SolvedPaperProgress,
+} from "./components/PdfPaperSolverTab";
+import {
   clearSavedVideos,
   deleteSavedVideo,
   listSavedVideos,
@@ -19,8 +23,13 @@ import {
   type AspectRatio,
   type BatchQueueItem,
   type ConnectionStatus,
+  type ExtractedPaperQuestion,
+  type GeminiVoiceId,
   type HistoryItem,
   type LessonScene,
+  type PaperStyle,
+  type ParsedPaperData,
+  type PenStyle,
   type RenderQuality,
   type RenderResult,
   type SavedVideoItem,
@@ -34,7 +43,10 @@ import {
   type TeachingTemplate,
   type VideoLength,
   type VisualEngine,
+  type VoiceEngine,
   type VoiceId,
+  type VoicePitch,
+  type VoiceRate,
   type WorkspaceTab,
 } from "./types";
 
@@ -250,7 +262,7 @@ function resolveCompatibleVoice(narrationText: string, selectedVoice: VoiceId): 
 }
 
 function isNonCodeRenderError(errMsg: string): boolean {
-  return /noaudioreceived|edge-tts|voiceover \(edge-tts\)|voice may not be able to speak|cannot reach|blocked by browser|network or proxy timeout|failed to fetch|does not have \/render-scene|ffmpeg stitch error/i.test(
+  return /noaudioreceived|edge-tts|voiceover \(|voice may not be able to speak|cannot reach|blocked by browser|network or proxy timeout|failed to fetch|does not have \/render-scene|ffmpeg stitch error/i.test(
     errMsg
   );
 }
@@ -260,6 +272,11 @@ function resolveNarrationLanguage(voiceId: VoiceId): string {
   return lang === "Multilingual"
     ? "the exact language of the topic prompt (Arabic, Urdu, Hindi, English, etc.)"
     : lang;
+}
+
+function extractBcp47FromVoice(voiceId: VoiceId): string {
+  const match = voiceId.match(/^([a-z]{2}-[A-Z]{2})-/);
+  return match ? match[1] : "en-US";
 }
 
 export default function App() {
@@ -272,6 +289,10 @@ export default function App() {
   const [videoLength, setVideoLength] = useState<VideoLength>("short");
   const [aspectRatio, setAspectRatio] = useState<AspectRatio>("16:9");
   const [voice, setVoice] = useState<VoiceId>("en-US-AndrewNeural");
+  const [voiceEngine, setVoiceEngine] = useState<VoiceEngine>("edge");
+  const [geminiVoice, setGeminiVoice] = useState<GeminiVoiceId>("Kore");
+  const [voiceRate, setVoiceRate] = useState<VoiceRate>("+0%");
+  const [voicePitch, setVoicePitch] = useState<VoicePitch>("+0Hz");
   const [quality, setQuality] = useState<RenderQuality>("l");
   const [enable3D, setEnable3D] = useState(true);
   const [enableSciencePacks, setEnableSciencePacks] = useState(true);
@@ -308,6 +329,11 @@ export default function App() {
   const [visualError, setVisualError] = useState<string | null>(null);
   const [isExpandingScene, setIsExpandingScene] = useState(false);
   const [expandError, setExpandError] = useState<string | null>(null);
+  const [isPolishingPronunciation, setIsPolishingPronunciation] = useState(false);
+  const [polishError, setPolishError] = useState<string | null>(null);
+  const [isPreviewingAudio, setIsPreviewingAudio] = useState(false);
+  const [isAudioPlaying, setIsAudioPlaying] = useState(false);
+  const [audioPreviewError, setAudioPreviewError] = useState<string | null>(null);
 
   // Render & Multi-Scene Pipeline State
   const [isRendering, setIsRendering] = useState(false);
@@ -328,11 +354,26 @@ export default function App() {
   const [fixError, setFixError] = useState<string | null>(null);
   const [fixSummary, setFixSummary] = useState<string | null>(null);
 
+  // PDF Exam Paper Solver + Writing Pen State
+  const [parsedPaper, setParsedPaper] = useState<ParsedPaperData | null>(null);
+  const [paperStyle, setPaperStyle] = useState<PaperStyle>("lined_paper");
+  const [penStyle, setPenStyle] = useState<PenStyle>("stylus");
+  const [paperOutputMode, setPaperOutputMode] = useState<"combined_lesson" | "separate_queue">(
+    "combined_lesson"
+  );
+  const [isParsingPaper, setIsParsingPaper] = useState(false);
+  const [parsePaperError, setParsePaperError] = useState<string | null>(null);
+  const [isSolvingPaper, setIsSolvingPaper] = useState(false);
+  const [solvePaperError, setSolvePaperError] = useState<string | null>(null);
+  const [solveProgress, setSolveProgress] = useState<SolvedPaperProgress | null>(null);
+
   const topicInputRef = useRef<HTMLTextAreaElement | null>(null);
   const renderAbortRef = useRef<AbortController | null>(null);
   const batchAbortRef = useRef<AbortController | null>(null);
+  const paperSolveAbortRef = useRef<AbortController | null>(null);
   const blobUrlRef = useRef<string | null>(null);
   const latestRenderBlobRef = useRef<Blob | null>(null);
+  const audioPreviewRef = useRef<HTMLAudioElement | null>(null);
 
   // Load persisted Saved Videos metadata from IndexedDB on mount
   useEffect(() => {
@@ -452,6 +493,7 @@ export default function App() {
       }
       renderAbortRef.current?.abort();
       batchAbortRef.current?.abort();
+      paperSolveAbortRef.current?.abort();
     };
   }, []);
 
@@ -1150,6 +1192,166 @@ export default function App() {
     return blob;
   };
 
+  const synthesizeExternalAudio = async (
+    text: string,
+    engine: VoiceEngine,
+    effectiveVoice: VoiceId,
+    gemVoice: GeminiVoiceId,
+    rate: VoiceRate,
+    signal?: AbortSignal
+  ): Promise<{ audio_base64: string | null; audio_mime_type: string | null }> => {
+    if (engine === "edge") {
+      return { audio_base64: null, audio_mime_type: null };
+    }
+
+    const endpoint = engine === "elevenlabs" ? "/api/tts/elevenlabs" : "/api/tts/gemini";
+    const body =
+      engine === "elevenlabs"
+        ? { text }
+        : {
+            text,
+            voice: gemVoice,
+            voice_rate: rate,
+            language_code: extractBcp47FromVoice(effectiveVoice),
+          };
+
+    const resp = await fetch(endpoint, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      signal,
+      body: JSON.stringify(body),
+    });
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok) {
+      throw new Error(
+        typeof data?.error === "string"
+          ? data.error
+          : `Voiceover (${engine}) failed with HTTP ${resp.status}.`
+      );
+    }
+    if (typeof data?.audio_base64 !== "string" || !data.audio_base64) {
+      throw new Error(`Voiceover (${engine}) returned empty audio.`);
+    }
+    return {
+      audio_base64: data.audio_base64,
+      audio_mime_type: typeof data.mime_type === "string" ? data.mime_type : "audio/wav",
+    };
+  };
+
+  const handleStopAudioPreview = () => {
+    if (audioPreviewRef.current) {
+      audioPreviewRef.current.pause();
+      audioPreviewRef.current.src = "";
+      audioPreviewRef.current = null;
+    }
+    setIsAudioPlaying(false);
+  };
+
+  const handlePreviewAudio = async () => {
+    const activeScene = mode === "lesson" ? scenes[activeSceneIndex] : undefined;
+    const rawNarration = mode === "lesson" ? activeScene?.narration ?? "" : narration;
+    const cleaned = sanitizeNarrationForTts(rawNarration);
+    if (!cleaned || isPreviewingAudio) return;
+
+    handleStopAudioPreview();
+    setIsPreviewingAudio(true);
+    setAudioPreviewError(null);
+
+    try {
+      const effectiveVoice = resolveCompatibleVoice(cleaned, voice);
+      const previewEngine: VoiceEngine = voiceEngine === "elevenlabs" ? "elevenlabs" : "gemini";
+      const result = await synthesizeExternalAudio(
+        cleaned,
+        previewEngine,
+        effectiveVoice,
+        geminiVoice,
+        voiceRate
+      );
+      if (!result.audio_base64) {
+        throw new Error("No preview audio returned.");
+      }
+      const mime = result.audio_mime_type || "audio/wav";
+      const audio = new Audio(`data:${mime};base64,${result.audio_base64}`);
+      audioPreviewRef.current = audio;
+      audio.onended = () => {
+        setIsAudioPlaying(false);
+        audioPreviewRef.current = null;
+      };
+      audio.onerror = () => {
+        setIsAudioPlaying(false);
+        setAudioPreviewError("Browser could not play the synthesized audio preview.");
+        audioPreviewRef.current = null;
+      };
+      await audio.play();
+      setIsAudioPlaying(true);
+    } catch (err) {
+      setAudioPreviewError(err instanceof Error ? err.message : "Could not synthesize audio preview.");
+    } finally {
+      setIsPreviewingAudio(false);
+    }
+  };
+
+  const handlePolishPronunciation = async () => {
+    const isLesson = mode === "lesson";
+    const targetIdx = isLesson ? activeSceneIndex : null;
+    const activeScene = targetIdx !== null ? scenes[targetIdx] : undefined;
+    const currentText = isLesson ? activeScene?.narration ?? "" : narration;
+    if (!currentText.trim() || isPolishingPronunciation) return;
+
+    setIsPolishingPronunciation(true);
+    setPolishError(null);
+    setFixSummary(null);
+
+    try {
+      const response = await fetch("/api/polish-pronunciation", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          narration: currentText,
+          narration_language: resolveNarrationLanguage(voice),
+        }),
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        throw new Error(
+          typeof data?.error === "string"
+            ? data.error
+            : `Pronunciation polish failed with HTTP ${response.status}.`
+        );
+      }
+      const polished = String(data.polished_narration ?? "").trim();
+      if (!polished) {
+        throw new Error("Gemini returned empty polished narration.");
+      }
+
+      if (targetIdx !== null && activeScene) {
+        setScenes((prev) => {
+          const next = prev.map((s, idx) =>
+            idx === targetIdx ? { ...s, narration: polished } : s
+          );
+          if (activeProjectId) {
+            syncHistoryItem(activeProjectId, { scenes: next });
+          }
+          return next;
+        });
+      } else {
+        setNarration(polished);
+        if (activeProjectId) {
+          syncHistoryItem(activeProjectId, { narration: polished });
+        }
+      }
+      setFixSummary(
+        typeof data.polish_summary === "string" && data.polish_summary.trim()
+          ? data.polish_summary.trim()
+          : "Polished pronunciation and added Arabic vowel marks (Tashkeel) where needed."
+      );
+    } catch (err) {
+      setPolishError(err instanceof Error ? err.message : "Could not polish pronunciation.");
+    } finally {
+      setIsPolishingPronunciation(false);
+    }
+  };
+
   const renderSingleClip = async (
     clipNarration: string,
     clipCode: string,
@@ -1179,18 +1381,32 @@ export default function App() {
     const startedAt = performance.now();
     const cleanedNarration = sanitizeNarrationForTts(clipNarration);
     const effectiveVoice = resolveCompatibleVoice(cleanedNarration, voice);
-    const payload = {
-      narration: cleanedNarration || clipNarration,
-      manim_code: clipCode,
-      voice: effectiveVoice,
-      quality,
-      scene_name: "GeneratedScene",
-      aspect_ratio: aspectRatio,
-      subtitles,
-      svg_diagram: svgDiagram ?? null,
-    };
 
     try {
+      const extAudio = await synthesizeExternalAudio(
+        cleanedNarration || clipNarration,
+        voiceEngine,
+        effectiveVoice,
+        geminiVoice,
+        voiceRate,
+        controller.signal
+      );
+
+      const payload = {
+        narration: cleanedNarration || clipNarration,
+        manim_code: clipCode,
+        voice: effectiveVoice,
+        voice_rate: voiceRate,
+        voice_pitch: voicePitch,
+        audio_base64: extAudio.audio_base64,
+        audio_mime_type: extAudio.audio_mime_type,
+        quality,
+        scene_name: "GeneratedScene",
+        aspect_ratio: aspectRatio,
+        subtitles,
+        svg_diagram: svgDiagram ?? null,
+      };
+
       // Try async background job first so Cloudflare/Traefik never time out single clips either
       const jobResp = await fetch(`${base}/jobs/render-scene`, {
         method: "POST",
@@ -1366,12 +1582,37 @@ export default function App() {
           const cleanedNarration = sanitizeNarrationForTts(workingScenes[i].narration);
           const effectiveVoice = resolveCompatibleVoice(cleanedNarration, voice);
 
+          let extAudio: { audio_base64: string | null; audio_mime_type: string | null } = {
+            audio_base64: null,
+            audio_mime_type: null,
+          };
+          if (voiceEngine !== "edge") {
+            try {
+              extAudio = await synthesizeExternalAudio(
+                cleanedNarration || workingScenes[i].narration,
+                voiceEngine,
+                effectiveVoice,
+                geminiVoice,
+                voiceRate,
+                controller.signal
+              );
+            } catch (ttsErr) {
+              if (ttsErr instanceof DOMException && ttsErr.name === "AbortError") return;
+              lastErr = ttsErr instanceof Error ? ttsErr.message : String(ttsErr);
+              break;
+            }
+          }
+
           const outcome = await renderSceneClipOnBackend(
             base,
             {
               narration: cleanedNarration || workingScenes[i].narration,
               manim_code: currentCode,
               voice: effectiveVoice,
+              voice_rate: voiceRate,
+              voice_pitch: voicePitch,
+              audio_base64: extAudio.audio_base64,
+              audio_mime_type: extAudio.audio_mime_type,
               quality,
               scene_name: "GeneratedScene",
               aspect_ratio: aspectRatio,
@@ -1515,6 +1756,10 @@ export default function App() {
       const proj = items[i];
       const itemMode: StudioMode = proj.mode === "single" ? "single" : "lesson";
       const itemVoice: VoiceId = proj.voice ?? voice;
+      const itemVoiceEngine: VoiceEngine = proj.voiceEngine ?? voiceEngine;
+      const itemGeminiVoice: GeminiVoiceId = proj.geminiVoice ?? geminiVoice;
+      const itemVoiceRate: VoiceRate = proj.voiceRate ?? voiceRate;
+      const itemVoicePitch: VoicePitch = proj.voicePitch ?? voicePitch;
       const itemQuality: RenderQuality = proj.quality ?? quality;
       const itemAspect: AspectRatio = proj.aspectRatio ?? aspectRatio;
       const itemSubtitles: boolean = proj.subtitles ?? subtitles;
@@ -1710,12 +1955,37 @@ export default function App() {
             if (controller.signal.aborted) break;
             const cleanedSceneNar = sanitizeNarrationForTts(workingScenes[sIdx].narration);
             const effectiveSceneVoice = resolveCompatibleVoice(cleanedSceneNar, itemVoice);
+            let extSceneAudio: { audio_base64: string | null; audio_mime_type: string | null } = {
+              audio_base64: null,
+              audio_mime_type: null,
+            };
+            if (itemVoiceEngine !== "edge") {
+              try {
+                extSceneAudio = await synthesizeExternalAudio(
+                  cleanedSceneNar || workingScenes[sIdx].narration,
+                  itemVoiceEngine,
+                  effectiveSceneVoice,
+                  itemGeminiVoice,
+                  itemVoiceRate,
+                  controller.signal
+                );
+              } catch (ttsErr) {
+                if (ttsErr instanceof DOMException && ttsErr.name === "AbortError") break;
+                sceneErr = ttsErr instanceof Error ? ttsErr.message : String(ttsErr);
+                break;
+              }
+            }
+
             const outcome = await renderSceneClipOnBackend(
               base,
               {
                 narration: cleanedSceneNar || workingScenes[sIdx].narration,
                 manim_code: currentCode,
                 voice: effectiveSceneVoice,
+                voice_rate: itemVoiceRate,
+                voice_pitch: itemVoicePitch,
+                audio_base64: extSceneAudio.audio_base64,
+                audio_mime_type: extSceneAudio.audio_mime_type,
                 quality: itemQuality,
                 scene_name: "GeneratedScene",
                 aspect_ratio: itemAspect,
@@ -1846,6 +2116,10 @@ export default function App() {
       teachingTemplate,
       length: videoLength,
       voice,
+      voiceEngine,
+      geminiVoice,
+      voiceRate,
+      voicePitch,
       quality,
       aspectRatio,
       subtitles,
@@ -1867,6 +2141,10 @@ export default function App() {
       teachingTemplate,
       length: videoLength,
       voice,
+      voiceEngine,
+      geminiVoice,
+      voiceRate,
+      voicePitch,
       quality,
       aspectRatio,
       subtitles,
@@ -1896,6 +2174,10 @@ export default function App() {
       teachingTemplate,
       length: videoLength,
       voice,
+      voiceEngine,
+      geminiVoice,
+      voiceRate,
+      voicePitch,
       quality,
       aspectRatio,
       subtitles,
@@ -2229,6 +2511,359 @@ export default function App() {
     }
   };
 
+  // PDF / Exam Paper Upload & Extraction Handlers
+  const applyParsedPaperPayload = (data: Record<string, unknown>, fallbackName: string) => {
+    const rawList = Array.isArray(data.questions) ? data.questions : [];
+    const questions: ExtractedPaperQuestion[] = rawList.map((q: unknown, idx: number) => {
+      const rec = (q && typeof q === "object" ? q : {}) as Record<string, unknown>;
+      return {
+        id: createId("pq"),
+        number: typeof rec.number === "string" && rec.number.trim() ? rec.number.trim() : `Q${idx + 1}`,
+        title: typeof rec.title === "string" && rec.title.trim() ? rec.title.trim() : `Question ${idx + 1}`,
+        questionText: typeof rec.question_text === "string" ? rec.question_text.trim() : "",
+        difficulty:
+          rec.difficulty === "easy" || rec.difficulty === "hard" ? rec.difficulty : "medium",
+        hasDiagram: Boolean(rec.has_diagram),
+        diagramDescription:
+          typeof rec.diagram_description === "string" ? rec.diagram_description.trim() : "",
+        selected: true,
+      };
+    });
+
+    const detectedSubj = (typeof data.detected_subject === "string"
+      ? data.detected_subject
+      : "auto") as ScienceSubject;
+
+    setParsedPaper({
+      fileName: typeof data.file_name === "string" && data.file_name ? data.file_name : fallbackName,
+      paperTitle:
+        typeof data.paper_title === "string" && data.paper_title.trim()
+          ? data.paper_title.trim()
+          : fallbackName.replace(/\.[^.]+$/, ""),
+      detectedSubject: detectedSubj,
+      detectedLanguage:
+        typeof data.detected_language === "string" && data.detected_language.trim()
+          ? data.detected_language.trim()
+          : "English",
+      summary:
+        typeof data.summary === "string" && data.summary.trim()
+          ? data.summary.trim()
+          : `Extracted ${questions.length} question(s) ready for step-by-step solving.`,
+      questions,
+    });
+    if (detectedSubj !== "auto") {
+      setSubject(detectedSubj);
+    }
+    setSolvePaperError(null);
+    setSolveProgress(null);
+  };
+
+  const handleUploadPaperFile = async (file: File) => {
+    const allowedMimes = new Set([
+      "application/pdf",
+      "image/png",
+      "image/jpeg",
+      "image/webp",
+    ]);
+    const mime = file.type.toLowerCase();
+    if (!allowedMimes.has(mime)) {
+      setParsePaperError(
+        "Unsupported file type. Please upload a PDF, PNG, JPEG, or WebP exam paper."
+      );
+      return;
+    }
+    if (file.size > 12 * 1024 * 1024) {
+      setParsePaperError("File is larger than 12 MB. Please upload a smaller PDF or photo.");
+      return;
+    }
+
+    setIsParsingPaper(true);
+    setParsePaperError(null);
+    setSolvePaperError(null);
+
+    try {
+      const dataUrl = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result ?? ""));
+        reader.onerror = () => reject(new Error("Could not read the selected file."));
+        reader.readAsDataURL(file);
+      });
+
+      const resp = await fetch("/api/parse-paper", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          file_base64: dataUrl,
+          mime_type: mime,
+          file_name: file.name,
+        }),
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok) {
+        throw new Error(
+          typeof data?.error === "string"
+            ? data.error
+            : `Paper analysis failed with HTTP ${resp.status}.`
+        );
+      }
+      applyParsedPaperPayload(data, file.name);
+    } catch (err) {
+      setParsePaperError(
+        err instanceof Error ? err.message : "Could not analyze the uploaded paper."
+      );
+    } finally {
+      setIsParsingPaper(false);
+    }
+  };
+
+  const handleParseRawPaperText = async (rawText: string) => {
+    if (!rawText.trim() || isParsingPaper) return;
+    setIsParsingPaper(true);
+    setParsePaperError(null);
+    setSolvePaperError(null);
+
+    try {
+      const resp = await fetch("/api/parse-paper", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          raw_text: rawText.trim(),
+          file_name: "Pasted Exam Paper",
+        }),
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok) {
+        throw new Error(
+          typeof data?.error === "string"
+            ? data.error
+            : `Question extraction failed with HTTP ${resp.status}.`
+        );
+      }
+      applyParsedPaperPayload(data, "Pasted Exam Paper");
+    } catch (err) {
+      setParsePaperError(
+        err instanceof Error ? err.message : "Could not extract questions from the pasted text."
+      );
+    } finally {
+      setIsParsingPaper(false);
+    }
+  };
+
+  const handleSolveSelectedPaperQuestions = async () => {
+    if (!parsedPaper || isSolvingPaper) return;
+    const selectedQuestions = parsedPaper.questions.filter(
+      (q) => q.selected && q.questionText.trim()
+    );
+    if (selectedQuestions.length === 0) return;
+
+    paperSolveAbortRef.current?.abort();
+    const controller = new AbortController();
+    paperSolveAbortRef.current = controller;
+
+    setIsSolvingPaper(true);
+    setSolvePaperError(null);
+    setFixSummary(null);
+
+    const solvedScenes: LessonScene[] = [];
+    const completedAnswers: Array<{
+      questionId: string;
+      number: string;
+      answerSummary: string;
+    }> = [];
+    const narrationLanguage = resolveNarrationLanguage(voice);
+    const activeSubj =
+      parsedPaper.detectedSubject !== "auto" ? parsedPaper.detectedSubject : subject;
+
+    try {
+      for (let i = 0; i < selectedQuestions.length; i++) {
+        if (controller.signal.aborted) break;
+        const q = selectedQuestions[i];
+        setSolveProgress({
+          total: selectedQuestions.length,
+          currentIndex: i,
+          currentLabel: `${q.number}: ${q.title}`,
+          completedAnswers: [...completedAnswers],
+        });
+
+        const resp = await fetch("/api/solve-paper-question", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          signal: controller.signal,
+          body: JSON.stringify({
+            number: q.number,
+            title: q.title,
+            question_text: q.questionText,
+            diagram_description: q.hasDiagram ? q.diagramDescription ?? "" : "",
+            paper_title: parsedPaper.paperTitle,
+            subject: activeSubj,
+            paper_style: paperStyle,
+            pen_style: penStyle,
+            aspect_ratio: aspectRatio,
+            narration_language: narrationLanguage,
+          }),
+        });
+
+        const data = await resp.json().catch(() => ({}));
+        if (!resp.ok) {
+          throw new Error(
+            typeof data?.error === "string"
+              ? data.error
+              : `Solving ${q.number} failed with HTTP ${resp.status}.`
+          );
+        }
+
+        const sceneObj: LessonScene = {
+          id: createId("scene"),
+          title:
+            typeof data.title === "string" && data.title.trim()
+              ? data.title.trim()
+              : `${q.number}: ${q.title}`,
+          role: "derivation",
+          sceneType: "2d",
+          visualEngine: "manim_2d",
+          visualPlan:
+            typeof data.visual_plan === "string" && data.visual_plan.trim()
+              ? data.visual_plan.trim()
+              : `Step-by-step writing-pen solution for ${q.number}.`,
+          narration: String(data.narration ?? "").trim(),
+          manimCode: String(data.manim_code ?? "").trim(),
+        };
+
+        solvedScenes.push(sceneObj);
+        completedAnswers.push({
+          questionId: q.id,
+          number: q.number,
+          answerSummary: typeof data.answer_summary === "string" ? data.answer_summary.trim() : "",
+        });
+        setSolveProgress({
+          total: selectedQuestions.length,
+          currentIndex: i,
+          currentLabel: `${q.number}: ${q.title}`,
+          completedAnswers: [...completedAnswers],
+        });
+      }
+
+      if (controller.signal.aborted || solvedScenes.length === 0) return;
+
+      const now = new Date().toISOString();
+
+      if (paperOutputMode === "separate_queue") {
+        const newHistoryItems: HistoryItem[] = [];
+        const newQueueItems: BatchQueueItem[] = [];
+
+        solvedScenes.forEach((sc, idx) => {
+          const q = selectedQuestions[idx];
+          const projId = createId("proj");
+          const itemTitle = `${parsedPaper.paperTitle} — ${sc.title}`;
+          newHistoryItems.push({
+            id: projId,
+            mode: "single",
+            topic: q.questionText,
+            lessonTitle: itemTitle,
+            subject: activeSubj,
+            teachingTemplate: "deep_problem_solver",
+            length: "medium",
+            voice,
+            voiceEngine,
+            geminiVoice,
+            voiceRate,
+            voicePitch,
+            quality,
+            aspectRatio,
+            enable3D: false,
+            enableSciencePacks: false,
+            subtitles,
+            narration: sc.narration,
+            manimCode: sc.manimCode,
+            scenes: [],
+            createdAt: now,
+            updatedAt: now,
+          });
+          newQueueItems.push({
+            id: createId("batch"),
+            projectId: projId,
+            mode: "single",
+            topic: q.questionText,
+            lessonTitle: itemTitle,
+            subject: activeSubj,
+            teachingTemplate: "deep_problem_solver",
+            length: "medium",
+            voice,
+            voiceEngine,
+            geminiVoice,
+            voiceRate,
+            voicePitch,
+            quality,
+            aspectRatio,
+            subtitles,
+            status: "pending",
+            sceneCount: 1,
+            narration: sc.narration,
+            manimCode: sc.manimCode,
+            createdAt: now,
+          });
+        });
+
+        setHistory((prev) => [...newHistoryItems, ...prev].slice(0, 50));
+        setBatchItems((prev) => [...prev, ...newQueueItems]);
+        setActiveTab("batch");
+        setMobileView("workspace");
+      } else {
+        const newId = createId("proj");
+        const finalLessonTitle = parsedPaper.paperTitle || "Solved Exam Paper";
+        const newItem: HistoryItem = {
+          id: newId,
+          mode: "lesson",
+          topic: `${finalLessonTitle} (${solvedScenes.length} solved paper questions with Writing Pen)`,
+          lessonTitle: finalLessonTitle,
+          subject: activeSubj,
+          teachingTemplate: "deep_problem_solver",
+          length: solvedScenes.length >= 6 ? "long" : solvedScenes.length >= 4 ? "medium" : "short",
+          voice,
+          voiceEngine,
+          geminiVoice,
+          voiceRate,
+          voicePitch,
+          quality,
+          aspectRatio,
+          enable3D: false,
+          enableSciencePacks: false,
+          subtitles,
+          narration: solvedScenes[0].narration,
+          manimCode: solvedScenes[0].manimCode,
+          scenes: solvedScenes,
+          createdAt: now,
+          updatedAt: now,
+        };
+        setMode("lesson");
+        setTopic(newItem.topic);
+        setLessonTitle(finalLessonTitle);
+        setSubject(activeSubj);
+        setScenes(solvedScenes);
+        setActiveSceneIndex(0);
+        setNarration(solvedScenes[0].narration);
+        setManimCode(solvedScenes[0].manimCode);
+        setActiveProjectId(newId);
+        setHistory((prev) => [newItem, ...prev].slice(0, 50));
+        replaceBlobUrl(null);
+        setFixSummary(
+          `Solved ${solvedScenes.length} paper question(s) with Writing Pen animation! Review any step below or click Render Full Lesson.`
+        );
+        setActiveTab("editor");
+        setMobileView("workspace");
+      }
+    } catch (err) {
+      if (err instanceof DOMException && err.name === "AbortError") {
+        return;
+      }
+      setSolvePaperError(
+        err instanceof Error ? err.message : "Failed while solving paper questions."
+      );
+    } finally {
+      setIsSolvingPaper(false);
+    }
+  };
+
   const handleNewProject = () => {
     renderAbortRef.current?.abort();
     setIsRendering(false);
@@ -2362,6 +2997,14 @@ export default function App() {
             onAspectRatioChange={setAspectRatio}
             voice={voice}
             onVoiceChange={setVoice}
+            voiceEngine={voiceEngine}
+            onVoiceEngineChange={setVoiceEngine}
+            geminiVoice={geminiVoice}
+            onGeminiVoiceChange={setGeminiVoice}
+            voiceRate={voiceRate}
+            onVoiceRateChange={setVoiceRate}
+            voicePitch={voicePitch}
+            onVoicePitchChange={setVoicePitch}
             quality={quality}
             onQualityChange={setQuality}
             enable3D={enable3D}
@@ -2385,6 +3028,11 @@ export default function App() {
             onGenerate={handleGenerate}
             onQueueTopic={handleQueueDraftTopic}
             queueCount={batchItems.length}
+            onOpenPdfPaperSolver={() => {
+              setActiveTab("paper");
+              setMobileView("workspace");
+            }}
+            parsedPaperQuestionCount={parsedPaper?.questions.length ?? 0}
           />
         </div>
 
@@ -2410,6 +3058,28 @@ export default function App() {
               >
                 Script &amp; Code
                 {activeTab === "editor" && (
+                  <span className="absolute inset-x-0 bottom-0 h-0.5 bg-[#FF6B00]" />
+                )}
+              </button>
+
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeTab === "paper"}
+                onClick={() => setActiveTab("paper")}
+                className={`relative py-3.5 text-sm font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:text-white ${
+                  activeTab === "paper"
+                    ? "text-white"
+                    : "text-slate-400 hover:text-slate-200"
+                }`}
+              >
+                <span>PDF Paper Solver</span>
+                {parsedPaper && parsedPaper.questions.length > 0 && (
+                  <span className="ml-1.5 text-xs text-[#FF6B00] font-semibold tabular-nums">
+                    {parsedPaper.questions.length}
+                  </span>
+                )}
+                {activeTab === "paper" && (
                   <span className="absolute inset-x-0 bottom-0 h-0.5 bg-[#FF6B00]" />
                 )}
               </button>
@@ -2550,6 +3220,14 @@ export default function App() {
                 isExpandingScene={isExpandingScene}
                 expandError={expandError}
                 onExpandScene={handleExpandScene}
+                isPolishingPronunciation={isPolishingPronunciation}
+                polishError={polishError}
+                onPolishPronunciation={() => void handlePolishPronunciation()}
+                isPreviewingAudio={isPreviewingAudio}
+                isAudioPlaying={isAudioPlaying}
+                audioPreviewError={audioPreviewError}
+                onPreviewAudio={() => void handlePreviewAudio()}
+                onStopAudioPreview={handleStopAudioPreview}
                 voice={voice}
                 quality={quality}
                 aspectRatio={aspectRatio}
@@ -2561,6 +3239,109 @@ export default function App() {
                 onQueueCurrentProject={handleQueueCurrentProject}
                 onStartBlank={handleStartBlank}
                 onFocusTopic={() => handleSelectStep(1)}
+              />
+            )}
+
+            {activeTab === "paper" && (
+              <PdfPaperSolverTab
+                parsedPaper={parsedPaper}
+                paperStyle={paperStyle}
+                onPaperStyleChange={setPaperStyle}
+                penStyle={penStyle}
+                onPenStyleChange={setPenStyle}
+                outputMode={paperOutputMode}
+                onOutputModeChange={setPaperOutputMode}
+                aspectRatio={aspectRatio}
+                voice={voice}
+                isParsingPaper={isParsingPaper}
+                parsePaperError={parsePaperError}
+                isSolvingPaper={isSolvingPaper}
+                solvePaperError={solvePaperError}
+                solveProgress={solveProgress}
+                onUploadPaperFile={(file) => void handleUploadPaperFile(file)}
+                onParseRawPaperText={(rawText) => void handleParseRawPaperText(rawText)}
+                onUpdatePaperTitle={(nextTitle) =>
+                  setParsedPaper((prev) => (prev ? { ...prev, paperTitle: nextTitle } : prev))
+                }
+                onToggleQuestion={(id) =>
+                  setParsedPaper((prev) =>
+                    prev
+                      ? {
+                          ...prev,
+                          questions: prev.questions.map((q) =>
+                            q.id === id ? { ...q, selected: !q.selected } : q
+                          ),
+                        }
+                      : prev
+                  )
+                }
+                onSelectAllQuestions={(selected) =>
+                  setParsedPaper((prev) =>
+                    prev
+                      ? {
+                          ...prev,
+                          questions: prev.questions.map((q) => ({ ...q, selected })),
+                        }
+                      : prev
+                  )
+                }
+                onUpdateQuestion={(id, updates) =>
+                  setParsedPaper((prev) =>
+                    prev
+                      ? {
+                          ...prev,
+                          questions: prev.questions.map((q) =>
+                            q.id === id ? { ...q, ...updates } : q
+                          ),
+                        }
+                      : prev
+                  )
+                }
+                onAddManualQuestion={() =>
+                  setParsedPaper((prev) =>
+                    prev
+                      ? {
+                          ...prev,
+                          questions: [
+                            ...prev.questions,
+                            {
+                              id: createId("pq"),
+                              number: `Q${prev.questions.length + 1}`,
+                              title: `Custom Question ${prev.questions.length + 1}`,
+                              questionText: "",
+                              difficulty: "medium",
+                              hasDiagram: false,
+                              diagramDescription: "",
+                              selected: true,
+                            },
+                          ],
+                        }
+                      : prev
+                  )
+                }
+                onRemoveQuestion={(id) =>
+                  setParsedPaper((prev) =>
+                    prev
+                      ? {
+                          ...prev,
+                          questions: prev.questions.filter((q) => q.id !== id),
+                        }
+                      : prev
+                  )
+                }
+                onClearPaper={() => {
+                  paperSolveAbortRef.current?.abort();
+                  setIsSolvingPaper(false);
+                  setParsedPaper(null);
+                  setParsePaperError(null);
+                  setSolvePaperError(null);
+                  setSolveProgress(null);
+                }}
+                onSolveSelected={() => void handleSolveSelectedPaperQuestions()}
+                onCancelSolve={() => {
+                  paperSolveAbortRef.current?.abort();
+                  setIsSolvingPaper(false);
+                }}
               />
             )}
 

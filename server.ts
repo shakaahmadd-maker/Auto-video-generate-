@@ -9,7 +9,11 @@ import { GoogleGenAI } from "@google/genai";
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-const MODEL_ID = "gemini-helium";
+const MODEL_ID = "gemini-3.5-flash-lite";
+const TTS_MODEL_ID = "gemini-3.8-flash-lite-tts";
+
+let cachedAudioAi: GoogleGenAI | null = null;
+let cachedAudioAiKey = "";
 
 function getGeminiClient(): GoogleGenAI {
   const apiKey = process.env.GEMINI_API_KEY;
@@ -22,6 +26,24 @@ function getGeminiClient(): GoogleGenAI {
     apiKey,
     httpOptions: { headers: { "User-Agent": "aistudio-build" } },
   });
+}
+
+function getGeminiAudioClient(): GoogleGenAI {
+  const apiKey = process.env.GEMINI_API_KEY;
+  if (!apiKey || apiKey === "MY_GEMINI_API_KEY") {
+    throw new Error(
+      "GEMINI_API_KEY is not configured. Please add a valid Gemini API key in Settings > Secrets."
+    );
+  }
+  if (!cachedAudioAi || cachedAudioAiKey !== apiKey) {
+    cachedAudioAiKey = apiKey;
+    cachedAudioAi = new GoogleGenAI({
+      apiKey,
+      apiVersion: "v1beta",
+      httpOptions: { headers: { "User-Agent": "aistudio-build" } },
+    });
+  }
+  return cachedAudioAi;
 }
 
 function formatGeminiError(err: unknown): { status: number; message: string } {
@@ -96,10 +118,11 @@ const GENERATE_SYSTEM_INSTRUCTION = `You are an expert educational video scriptw
 Your task is to generate two synchronized outputs as strictly valid JSON: "narration" and "manim_code".
 
 RULES FOR "narration":
-1. Write plain, engaging, natural spoken voiceover suitable for Edge-TTS in the requested Narration Language (default English).
+1. Write plain, engaging, natural spoken voiceover suitable for neural TTS in the requested Narration Language (default English).
 2. NEVER include markdown formatting (no *, **, #, backticks, or bullet lists), stage directions (no [pause], (visual: ...), [music]), timestamps, or speaker labels (no "Narrator:").
-3. Spell out math expressions naturally as spoken words in the narration language.
-4. Match the requested target duration accurately assuming ~2.5 words per second:
+3. Spell out math expressions, symbols, and abbreviations naturally as spoken words in the narration language.
+4. PRONUNCIATION CLARITY: Whenever writing Arabic narration (or Arabic vocabulary words), include accurate full Arabic Tashkeel / Harakat (فَتْحَة، ضَمَّة، كَسْرَة، سُكُون، شَدَّة، تَنْوِين) so TTS pronounces every word accurately without guessing vowels. For Urdu/Hindi, use natural punctuation (commas, full stops) for clear teacher phrasing.
+5. Match the requested target duration accurately assuming ~2.5 words per second:
    - Short (15-25s): roughly 40 to 60 words.
    - Medium (30-45s): roughly 75 to 110 words.
    - Long (45-60s): roughly 120 to 160 words.
@@ -138,8 +161,9 @@ TEACHING STYLE (HUMAN TUTOR ON A BOARD):
    - "visual_3d": True 3D spatial visualization using ThreeDScene (when 3D is enabled and helpful for spatial concepts; skip 3D for pure language/grammar lessons unless 3D helps).
    - "recap": Crisp takeaway summary or mini practice quiz that locks in the big idea.
 3. For each scene's "narration":
-   - Write warm, conversational, human-tutor voiceover in the requested Narration Language suitable for Edge-TTS (~25 to 55 words per scene, ~10 to 22 seconds per scene).
+   - Write warm, conversational, human-tutor voiceover in the requested Narration Language suitable for neural TTS (~25 to 55 words per scene, ~10 to 22 seconds per scene).
    - If the subject is Language Learning and the user is teaching a foreign language (e.g. teaching Spanish or Arabic with an English voice, or teaching English with an Urdu/Hindi voice), speak naturally in the requested Narration Language while clearly pronouncing key target phrases.
+   - PRONUNCIATION CLARITY: Whenever writing Arabic narration (or Arabic example words), include accurate full Arabic Tashkeel / Harakat (فَتْحَة، ضَمَّة، كَسْرَة، سُكُون، شَدَّة) so TTS engines pronounce every Arabic syllable accurately!
    - NEVER include markdown (*, #, backticks), stage directions ([pause]), timestamps, or speaker labels.
    - Spell out math & chemical symbols naturally in speech.
 
@@ -176,11 +200,11 @@ You will receive broken Manim Python code and the exact error message or traceba
 RULES:
 1. Diagnose the root cause from the traceback and repair the Python code so it renders cleanly in Manim Community Edition.
 2. Preserve the educational visual goal, pacing, and structure of the original scene.
-3. Keep \`from manim import *\` and ensure there is exactly one Scene class named \`GeneratedScene(Scene)\` (or \`GeneratedScene(ThreeDScene)\` for 3D scenes).
+3. Keep \`from manim import *\` and ensure there is exactly one Scene class named \`GeneratedScene(Scene)\` (or \`GeneratedScene(ThreeDScene)\` for 3D scenes, or \`GeneratedScene(MovingCameraScene)\` for Paper & Writing Pen scenes).
 4. Replace any failing \`MathTex\` / \`Tex\` / LaTeX calls with \`Text(...)\` using clean Unicode math characters (², ³, √, π, Δ, ×, →).
 5. Replace any deprecated ManimGL calls (\`ShowCreation\` -> \`Create\`, \`TextMobject\` -> \`Text\`, \`FadeInFrom\` -> \`FadeIn(..., shift=...)\`, \`get_graph\` -> \`plot\`, etc.).
 6. If a third-party science pack (\`manim_physics\`, \`rdkit\`) or \`SVGMobject("diagram.svg")\` failed due to a missing module, version mismatch, or SVG parsing issue, replace that failing part with pure, rock-solid core Manim CE geometry + \`Text()\` so it renders reliably without errors.
-7. For ThreeDScene errors, ensure 2D HUD text uses \`self.add_fixed_in_frame_mobjects(...)\`, 3D coordinates are 3-element arrays \`[x, y, z]\`, and \`Surface\` uses valid \`u_range\` / \`v_range\` arguments.
+7. For ThreeDScene errors, ensure 2D HUD text uses \`self.add_fixed_in_frame_mobjects(...)\`, 3D coordinates are 3-element arrays \`[x, y, z]\`, and \`Surface\` uses valid \`u_range\` / \`v_range\` arguments. For Paper & Writing Pen scenes, keep the \`setup_paper\`, \`build_writing_pen\`, \`pen_write\`, \`pen_draw\`, \`pen_box_answer\`, and \`scroll_paper_if_needed\` helpers intact.
 8. Return strictly valid JSON with "manim_code" (the full repaired Python script) and "fix_summary" (a concise 1-sentence plain-English explanation of what was fixed).`;
 
 const VISUAL_3D_SYSTEM_INSTRUCTION = `You are a scientific 3D visualization architect.
@@ -223,12 +247,339 @@ RULES:
    - If scene_type is "2d": \`class GeneratedScene(Scene):\`.
 4. NEVER use \`MathTex()\` or \`Tex()\`. Always use \`Text(...)\` with crisp Unicode symbols (², ³, √, π, Δ, ×, ÷, →, ±, ≈) and \`font="Noto Sans"\` for non-Latin/RTL/CJK scripts.
 5. Prevent overlap: explicitly \`FadeOut\` the previous board beat before introducing the new worked example or step, and respect the requested aspect ratio bounds (16:9 width <= 13, 9:16 width <= 5.5, 1:1 width <= 7.2).
-6. For "narration": plain natural spoken teacher voiceover in the requested Narration Language with NO markdown, NO stage directions, NO speaker labels.
+6. For "narration": plain natural spoken teacher voiceover in the requested Narration Language with NO markdown, NO stage directions, NO speaker labels. If writing Arabic, include accurate full Arabic Tashkeel (vowel diacritics) for crisp TTS pronunciation.
 7. Return strictly valid JSON with "narration", "manim_code", "visual_plan" (1 updated sentence), and "expansion_summary" (1 short sentence explaining what extra example or steps were added).`;
+
+const PRONUNCIATION_POLISH_SYSTEM_INSTRUCTION = `You are an expert multilingual broadcast pronunciation coach and Arabic/Urdu/Hindi/English TTS script specialist.
+
+Your task is to optimize a voiceover narration script so neural TTS engines (Edge-TTS, Gemini TTS, ElevenLabs) pronounce EVERY word accurately, smoothly, and with natural teacher pacing.
+
+RULES:
+1. Preserve the EXACT meaning, language, and approximate length of the script. Do NOT translate to a different language.
+2. ARABIC TASHKEEL (CRITICAL): If the text contains Arabic words or sentences, add accurate, grammatically correct full Arabic Tashkeel / Harakat (فَتْحَة، ضَمَّة، كَسْرَة، سُكُون، شَدَّة، تَنْوِين) on Arabic words so TTS pronounces every vowel and case ending accurately!
+3. URDU / HINDI / OTHER LANGUAGES: Fix awkward spelling, insert natural commas/periods for breathing pauses, and ensure technical/math terms are written smoothly for spoken speech.
+4. MATH & SYMBOLS: Convert raw math/code symbols into natural spoken words in the script's language (e.g. "x² + y² = z²" -> "x squared plus y squared equals z squared" in English, or natural Arabic/Urdu spoken equivalent).
+5. STRICTLY remove any markdown (*, **, #, backticks), stage directions ([pause], (smile)), speaker labels ("Narrator:"), or unpronounceable formatting.
+6. Return strictly valid JSON with "polished_narration" and "polish_summary" (1 concise plain-English sentence explaining what pronunciation improvements were applied).`;
+
+const PAPER_PEN_PYTHON_PRELUDE = `# --- ManimStudio Paper & Writing Pen Engine (Self-Contained Manim CE) ---
+import numpy as np
+
+PAPER_PALETTES = {
+    "lined_paper": {
+        "bg": "#FDFBF7",
+        "line": "#CBD5E1",
+        "margin": "#F87171",
+        "header_bg": "#EFF6FF",
+        "header_stroke": "#2563EB",
+        "ink": "#0F172A",
+        "step_ink": "#1E3A8A",
+        "accent": "#DC2626",
+        "answer": "#047857",
+        "highlight": "#FEF08A",
+        "muted": "#475569",
+    },
+    "whiteboard": {
+        "bg": "#FFFFFF",
+        "line": "#E2E8F0",
+        "margin": "#CBD5E1",
+        "header_bg": "#F8FAFC",
+        "header_stroke": "#0F172A",
+        "ink": "#0F172A",
+        "step_ink": "#1D4ED8",
+        "accent": "#EA580C",
+        "answer": "#059669",
+        "highlight": "#FDE047",
+        "muted": "#475569",
+    },
+    "chalkboard": {
+        "bg": "#0F172A",
+        "line": "#1E293B",
+        "margin": "#334155",
+        "header_bg": "#1E293B",
+        "header_stroke": "#38BDF8",
+        "ink": "#F8FAFC",
+        "step_ink": "#38BDF8",
+        "accent": "#FACC15",
+        "answer": "#34D399",
+        "highlight": "#F59E0B",
+        "muted": "#94A3B8",
+    },
+}
+
+
+def paper_text(text_str, font_size=28, color="#0F172A", max_width=None, is_rtl=False):
+    kwargs = {"font_size": font_size, "color": color}
+    if is_rtl:
+        kwargs["font"] = "Noto Sans"
+    t = Text(str(text_str), **kwargs)
+    if max_width is not None and t.width > max_width:
+        t.scale_to_fit_width(max_width)
+    return t
+
+
+def setup_paper(scene, style="lined_paper", header_text="Question 1", is_rtl=False):
+    palette = PAPER_PALETTES.get(style, PAPER_PALETTES["lined_paper"])
+    scene.camera.background_color = palette["bg"]
+    fw = float(scene.camera.frame_width)
+    fh = float(scene.camera.frame_height)
+
+    bg_group = VGroup()
+    if style == "lined_paper":
+        y = fh / 2.0 - 1.05
+        while y > -18.0:
+            ln = Line(
+                [-fw / 2.0 + 0.15, y, 0],
+                [fw / 2.0 - 0.15, y, 0],
+                color=palette["line"],
+                stroke_width=1.1,
+                stroke_opacity=0.65,
+            )
+            bg_group.add(ln)
+            y -= 0.58
+        margin_x = (-fw / 2.0 + 0.9) if not is_rtl else (fw / 2.0 - 0.9)
+        margin_line = Line(
+            [margin_x, fh / 2.0, 0],
+            [margin_x, -18.5, 0],
+            color=palette["margin"],
+            stroke_width=1.8,
+            stroke_opacity=0.55,
+        )
+        bg_group.add(margin_line)
+    elif style == "whiteboard":
+        top_bar = Line(
+            [-fw / 2.0 + 0.2, fh / 2.0 - 0.12, 0],
+            [fw / 2.0 - 0.2, fh / 2.0 - 0.12, 0],
+            color=palette["line"],
+            stroke_width=3,
+        )
+        bg_group.add(top_bar)
+
+    bg_group.set_z_index(-10)
+    scene.add(bg_group)
+
+    header_box = RoundedRectangle(
+        width=fw - 1.1,
+        height=0.72,
+        corner_radius=0.14,
+        color=palette["header_stroke"],
+        fill_color=palette["header_bg"],
+        fill_opacity=0.95,
+        stroke_width=2.0,
+    )
+    header_box.move_to([0, fh / 2.0 - 0.52, 0])
+    header_label = paper_text(
+        header_text,
+        font_size=26,
+        color=palette["ink"],
+        max_width=fw - 1.6,
+        is_rtl=is_rtl,
+    )
+    header_label.move_to(header_box.get_center())
+    header_group = VGroup(header_box, header_label)
+    header_group.set_z_index(5)
+    scene.play(FadeIn(header_group, shift=DOWN * 0.15), run_time=0.55)
+    return palette, header_group
+
+
+def build_writing_pen(pen_style="stylus", ink_color="#1E3A8A"):
+    nib = Polygon(
+        [0.0, 0.0, 0.0],
+        [0.14, 0.28, 0.0],
+        [0.28, 0.14, 0.0],
+        color="#334155",
+        fill_color="#CBD5E1",
+        fill_opacity=1.0,
+        stroke_width=1.4,
+    )
+    grip = Polygon(
+        [0.14, 0.28, 0.0],
+        [0.28, 0.14, 0.0],
+        [0.52, 0.38, 0.0],
+        [0.38, 0.52, 0.0],
+        color="#1E293B",
+        fill_color="#334155",
+        fill_opacity=1.0,
+        stroke_width=1.4,
+    )
+    body = Polygon(
+        [0.38, 0.52, 0.0],
+        [0.52, 0.38, 0.0],
+        [1.46, 1.32, 0.0],
+        [1.32, 1.46, 0.0],
+        color="#0F172A",
+        fill_color=ink_color,
+        fill_opacity=1.0,
+        stroke_width=1.4,
+    )
+    cap = Polygon(
+        [1.32, 1.46, 0.0],
+        [1.46, 1.32, 0.0],
+        [1.62, 1.48, 0.0],
+        [1.48, 1.62, 0.0],
+        color="#0F172A",
+        fill_color="#F59E0B",
+        fill_opacity=1.0,
+        stroke_width=1.4,
+    )
+    tip_dot = Dot([0.0, 0.0, 0.0], radius=0.032, color=ink_color)
+    if pen_style == "hand_pen":
+        palm = RoundedRectangle(
+            width=1.12,
+            height=0.84,
+            corner_radius=0.34,
+            color="#A46B47",
+            fill_color="#F1C29B",
+            fill_opacity=0.96,
+            stroke_width=1.5,
+        ).rotate(35 * DEGREES).move_to([1.34, 1.06, 0])
+        finger = RoundedRectangle(
+            width=0.68,
+            height=0.23,
+            corner_radius=0.11,
+            color="#A46B47",
+            fill_color="#E8B088",
+            fill_opacity=0.96,
+            stroke_width=1.4,
+        ).rotate(44 * DEGREES).move_to([0.82, 0.62, 0])
+        thumb = RoundedRectangle(
+            width=0.58,
+            height=0.24,
+            corner_radius=0.11,
+            color="#A46B47",
+            fill_color="#F1C29B",
+            fill_opacity=0.96,
+            stroke_width=1.4,
+        ).rotate(44 * DEGREES).move_to([0.62, 0.78, 0])
+        pen = VGroup(palm, body, grip, nib, cap, finger, thumb, tip_dot)
+    else:
+        pen = VGroup(body, grip, nib, cap, tip_dot)
+    pen.set_z_index(100)
+    pen._added_to_scene = False
+    return pen
+
+
+def move_pen_tip(pen, point):
+    tip = pen[-1].get_center()
+    pen.shift(np.array(point, dtype=float) - tip)
+
+
+def _safe_stroke_point(mobj, alpha, rtl=False):
+    leaves = [m for m in mobj.family_members_with_points() if m.has_points()]
+    if not leaves:
+        return mobj.get_center()
+    if rtl:
+        leaves = list(reversed(leaves))
+    clamped = min(0.9999, max(0.0, float(alpha)))
+    scaled = clamped * len(leaves)
+    idx = min(len(leaves) - 1, int(scaled))
+    local_a = min(1.0, max(0.0, scaled - idx))
+    return leaves[idx].point_from_proportion(local_a)
+
+
+def pen_write(scene, pen, mobj, run_time=1.8, rtl=False, use_create=False):
+    start_pt = _safe_stroke_point(mobj, 0.0, rtl=rtl)
+    if not getattr(pen, "_added_to_scene", False):
+        move_pen_tip(pen, start_pt + RIGHT * 0.4 + UP * 0.3)
+        scene.play(FadeIn(pen, run_time=0.22))
+        pen._added_to_scene = True
+    delta = start_pt - pen[-1].get_center()
+    if np.linalg.norm(delta) > 0.04:
+        scene.play(pen.animate.shift(delta), run_time=0.28)
+    anim = Create(mobj) if use_create else Write(mobj)
+    scene.play(
+        anim,
+        UpdateFromAlphaFunc(pen, lambda p, a: move_pen_tip(p, _safe_stroke_point(mobj, a, rtl=rtl))),
+        run_time=max(0.45, float(run_time)),
+    )
+    scene.play(pen.animate.shift(RIGHT * 0.18 + UP * 0.12), run_time=0.14)
+
+
+def pen_draw(scene, pen, mobj, run_time=1.35):
+    pen_write(scene, pen, mobj, run_time=run_time, rtl=False, use_create=True)
+
+
+def pen_box_answer(scene, pen, mobj, color="#047857", run_time=1.1):
+    box = SurroundingRectangle(mobj, color=color, buff=0.16, stroke_width=3.5, corner_radius=0.08)
+    pen_draw(scene, pen, box, run_time=run_time)
+    return box
+
+
+def scroll_paper_if_needed(scene, mobj, margin=1.05):
+    if hasattr(scene.camera, "frame"):
+        frame_bottom = float(scene.camera.frame.get_bottom()[1])
+        obj_bottom = float(mobj.get_bottom()[1])
+        if obj_bottom < frame_bottom + margin:
+            shift_amt = (frame_bottom + margin) - obj_bottom + 0.55
+            scene.play(scene.camera.frame.animate.shift(DOWN * shift_amt), run_time=0.7)
+# --- End Paper & Writing Pen Engine ---
+`;
+
+function injectPaperPenPrelude(rawCode: string): string {
+  const code = rawCode.trim();
+  if (code.includes("def setup_paper(") && code.includes("def pen_write(")) {
+    return code;
+  }
+  const importMatch = code.match(/^from\s+manim\s+import\s+\*\s*$/m);
+  if (importMatch && typeof importMatch.index === "number") {
+    const endIdx = importMatch.index + importMatch[0].length;
+    return `${code.slice(0, endIdx)}\n\n${PAPER_PEN_PYTHON_PRELUDE}\n${code.slice(endIdx).trimStart()}`;
+  }
+  return `from manim import *\n\n${PAPER_PEN_PYTHON_PRELUDE}\n${code}`;
+}
+
+const PARSE_PAPER_SYSTEM_INSTRUCTION = `You are an expert academic exam-paper digitizer and curriculum analyst.
+You will receive an uploaded PDF worksheet, exam paper, textbook page, or photo/scan (or raw pasted exam text).
+
+YOUR TASK:
+1. Carefully read EVERY page/section of the document, including equations, fractions, exponents, Arabic/Urdu/Hindi/English scripts, multiple-choice options, and diagrams/figures.
+2. Extract EVERY individual question or problem cleanly as a structured JSON list so a tutor can solve each question step-by-step on animated paper.
+3. Preserve all numbers, formulas, units, and sub-parts accurately using crisp Unicode math notation (², ³, √, π, ÷, ×, ≤, ≥, ≠, °, θ, Δ, →) where appropriate.
+4. If a question references a diagram, triangle, graph, circuit, or figure, set "has_diagram": true and write a concise, accurate "diagram_description" (e.g., "Right triangle ABC with base 6 cm, height 8 cm, right angle at B").
+5. Detect the best matching subject from: "mathematics", "physics", "chemistry", "biology", "computer_science", "language_learning", "astronomy", "history_geography", "economics_business", or "auto".
+6. Extract up to 15 distinct questions in logical paper order. If a document has only 1 long problem, return 1 question.
+7. Return strictly valid JSON matching the schema.`;
+
+const PAPER_PEN_SOLVER_SYSTEM_INSTRUCTION = `You are a beloved master tutor solving an exam/homework paper live on a sheet of paper with a writing pen, powered by Manim Community Edition (Manim CE v0.18+).
+
+You will receive ONE specific question from a student/teacher paper, along with the desired Paper Style, Pen Style, Aspect Ratio, and Narration Language.
+
+CRITICAL ENGINE RULES — YOU HAVE PRE-INSTALLED HELPER FUNCTIONS ALREADY DEFINED IN THE FILE:
+- \`setup_paper(self, style=..., header_text=..., is_rtl=...)\` -> returns \`(palette, header_group)\` where \`palette\` has keys: \`"ink"\`, \`"step_ink"\`, \`"accent"\`, \`"answer"\`, \`"highlight"\`, \`"muted"\`.
+- \`build_writing_pen(pen_style=..., ink_color=palette["step_ink"])\` -> returns \`pen\` (a tilted writing pen or hand-holding-pen whose nib tracks every stroke!).
+- \`paper_text(text_str, font_size=26, color=palette["ink"], max_width=..., is_rtl=...)\` -> creates crisp Manim \`Text\` auto-scaled so it NEVER overflows the paper width!
+- \`pen_write(self, pen, mobj, run_time=1.8, rtl=...)\` -> moves the pen nib to the text and writes it stroke-by-stroke!
+- \`pen_draw(self, pen, mobj, run_time=1.3)\` -> draws shapes, lines, underlines, arrows, triangles, circles, or diagrams with the pen nib tracking!
+- \`pen_box_answer(self, pen, mobj, color=palette["answer"])\` -> boxes the final answer cleanly with the pen!
+- \`scroll_paper_if_needed(self, mobj)\` -> smoothly scrolls the camera down the paper sheet whenever the solution gets long!
+
+RULES FOR "manim_code":
+1. Start with \`from manim import *\` and define ONLY \`class GeneratedScene(MovingCameraScene):\` implementing \`def construct(self):\`. Do NOT redefine \`setup_paper\`, \`build_writing_pen\`, \`pen_write\`, \`pen_draw\`, \`pen_box_answer\`, \`scroll_paper_if_needed\`, or \`paper_text\` — they are automatically injected above your class!
+2. NEVER use \`MathTex()\` or \`Tex()\`. ALWAYS use \`paper_text(...)\` with clean Unicode math symbols (², ³, √, π, Δ, ×, ÷, ±, ≈, ≤, ≥, →, °, θ).
+3. FIRST verify the mathematical/scientific solution carefully so the final answer is 100% CORRECT!
+4. Layout like a real neat teacher solving on paper:
+   - Call \`palette, header = setup_paper(self, style="...", header_text="...", is_rtl=...)\`
+   - Call \`pen = build_writing_pen(pen_style="...", ink_color=palette["step_ink"])\`
+   - Compute safe layout anchors from \`fw = float(self.camera.frame_width)\`, \`max_w = fw - 2.1\`, \`left_x = -fw / 2.0 + 1.25\` (or right-aligned if Arabic/Urdu \`is_rtl=True\`).
+   - Write the Question statement cleanly below the header (\`next_to(header, DOWN, buff=0.32)\`), align to margin, and animate with \`pen_write(self, pen, q_text, run_time=1.6, rtl=is_rtl)\`.
+   - If the question involves geometry, graphs, forces, or a diagram, draw a neat clean diagram on the right side (or below the question on 9:16) using Manim primitives (\`Polygon\`, \`RightAngle\`, \`Circle\`, \`Line\`, \`Arrow\`, \`Axes\`) animated with \`pen_draw(self, pen, shape, run_time=1.4)\` + labeled with \`pen_write\`.
+   - Write EVERY solution step vertically one by one:
+     - Label each step clearly (e.g., \`Given:\`, \`Step 1: ...\`, \`Step 2: ...\`, \`Step 3: ...\`, \`Final Answer: ...\`) in \`palette["step_ink"]\` or \`palette["ink"]\`.
+     - Position each new line strictly below the previous line (\`.next_to(prev_line, DOWN, buff=0.34, aligned_edge=LEFT)\` for LTR or \`RIGHT\` for RTL).
+     - Call \`scroll_paper_if_needed(self, current_line)\` BEFORE calling \`pen_write(self, pen, current_line, ...)\` so the camera smoothly pans down before writing!
+     - Use \`pen_draw(self, pen, Underline(...))\` or \`Indicate(...)\` to emphasize key algebra/logic moves, and ALWAYS finish by boxing the final answer with \`pen_box_answer(self, pen, final_ans, color=palette["answer"])\`!
+   - Fade out the pen gently at the end (\`self.play(FadeOut(pen), run_time=0.4)\`) and \`self.wait(1.5)\`.
+5. Pacing: include natural \`run_time\` (1.2s–2.4s per line) and \`self.wait(0.6–1.2)\` pauses so the animation roughly matches the spoken narration (~25 to 50 seconds).
+
+RULES FOR "narration":
+1. Warm, patient, encouraging teacher voiceover in the requested Narration Language explaining EVERY step out loud in exact sync with what the pen is writing on the paper (~70 to 135 words).
+2. If writing Arabic narration, include accurate full Arabic Tashkeel / Harakat (فَتْحَة، ضَمَّة، كَسْرَة، سُكُون، شَدَّة) so TTS pronounces every word accurately.
+3. Spell out math expressions naturally as spoken words. NO markdown (*, #, backticks), NO stage directions ([pause]), NO speaker labels.
+4. Return strictly valid JSON with "title", "visual_plan", "answer_summary", "narration", and "manim_code".`;
 
 async function createServer() {
   const app = express();
-  app.use(express.json({ limit: "4mb" }));
+  app.use(express.json({ limit: "25mb" }));
 
   // Generate Single-Scene Narration + Manim Code via server-side Gemini API
   app.post("/api/generate", async (req: Request, res: Response) => {
@@ -984,6 +1335,602 @@ async function createServer() {
           typeof parsed.expansion_summary === "string" && parsed.expansion_summary.trim()
             ? parsed.expansion_summary.trim()
             : "Expanded this scene with deeper step-by-step explanation and an extra worked example.",
+      });
+    } catch (err) {
+      const { status, message } = formatGeminiError(err);
+      res.status(status).json({ error: message });
+    }
+  });
+
+  // Polish Narration for Accurate TTS Pronunciation (adds full Arabic Tashkeel, smooth math speech & phrasing)
+  app.post("/api/polish-pronunciation", async (req: Request, res: Response) => {
+    try {
+      const narration = typeof req.body?.narration === "string" ? req.body.narration.trim() : "";
+      const narrationLanguage =
+        typeof req.body?.narration_language === "string" && req.body.narration_language.trim()
+          ? req.body.narration_language.trim().slice(0, 80)
+          : "Auto-detect";
+
+      if (!narration) {
+        res.status(400).json({ error: "Write or generate narration first before polishing pronunciation." });
+        return;
+      }
+
+      const ai = getGeminiClient();
+      const interaction = await runWithRetry(() =>
+        ai.interactions.create({
+          model: MODEL_ID,
+          system_instruction: PRONUNCIATION_POLISH_SYSTEM_INSTRUCTION,
+          input: [
+            `Target Narration Language: ${narrationLanguage}`,
+            `Polish the following narration for maximum TTS pronunciation accuracy (add full accurate Arabic Tashkeel/Harakat if Arabic is present, spell out symbols naturally, and add smooth teacher pauses):`,
+            ``,
+            narration.slice(0, 5000),
+            ``,
+            `Return strictly valid JSON with "polished_narration" and "polish_summary".`,
+          ].join("\n"),
+          store: false,
+          response_format: {
+            type: "text",
+            mime_type: "application/json",
+            schema: {
+              type: "object",
+              properties: {
+                polished_narration: {
+                  type: "string",
+                  description: "Pronunciation-optimized narration with Arabic Tashkeel where applicable.",
+                },
+                polish_summary: {
+                  type: "string",
+                  description: "Concise 1-sentence explanation of pronunciation improvements made.",
+                },
+              },
+              required: ["polished_narration", "polish_summary"],
+            },
+          },
+        })
+      );
+
+      const parsed = parseJsonPayload<{
+        polished_narration?: unknown;
+        polish_summary?: unknown;
+      }>(interaction.output_text);
+
+      if (typeof parsed.polished_narration !== "string" || !parsed.polished_narration.trim()) {
+        res.status(502).json({ error: "Gemini returned an empty polished narration. Please try again." });
+        return;
+      }
+
+      res.json({
+        polished_narration: parsed.polished_narration.trim(),
+        polish_summary:
+          typeof parsed.polish_summary === "string" && parsed.polish_summary.trim()
+            ? parsed.polish_summary.trim()
+            : "Polished pronunciation and vocalization for clearer speech synthesis.",
+      });
+    } catch (err) {
+      const { status, message } = formatGeminiError(err);
+      res.status(status).json({ error: message });
+    }
+  });
+
+  // Synthesize Ultra-Natural Teacher Speech via Gemini TTS (gemini-3.8-flash-lite-tts on v1beta)
+  app.post("/api/tts/gemini", async (req: Request, res: Response) => {
+    try {
+      const text = typeof req.body?.text === "string" ? req.body.text.trim() : "";
+      const voiceRaw = typeof req.body?.voice === "string" ? req.body.voice.trim() : "Kore";
+      const validVoices = new Set(["Kore", "Puck", "Charon", "Fenrir", "Zephyr"]);
+      const voice = validVoices.has(voiceRaw) ? voiceRaw : "Kore";
+      const rateRaw = typeof req.body?.voice_rate === "string" ? req.body.voice_rate.trim() : "+0%";
+      const languageCode =
+        typeof req.body?.language_code === "string" && req.body.language_code.trim()
+          ? req.body.language_code.trim().slice(0, 20)
+          : "en-US";
+
+      if (!text) {
+        res.status(400).json({ error: "Narration text is required for Gemini TTS." });
+        return;
+      }
+
+      let paceHint = "clear, warm, well-paced educational tutor";
+      if (rateRaw.startsWith("-")) {
+        paceHint = "slow, patient, clearly articulated educational tutor with gentle pauses";
+      } else if (rateRaw.startsWith("+") && rateRaw !== "+0%") {
+        paceHint = "energetic, crisp, slightly brisk educational tutor";
+      }
+
+      const audioAi = getGeminiAudioClient();
+      const interaction = await runWithRetry(() =>
+        audioAi.interactions.create({
+          model: TTS_MODEL_ID,
+          input: [
+            {
+              type: "text",
+              text: text.slice(0, 4500),
+              annotations: [
+                {
+                  type: "speech_metadata",
+                  style: paceHint,
+                },
+              ],
+            },
+          ],
+          response_format: { type: "audio" },
+          generation_config: {
+            speech_config: [
+              {
+                language: languageCode,
+                voice,
+              },
+            ],
+          },
+          store: false,
+        })
+      );
+
+      const audio = interaction.output_audio;
+      if (!audio?.data) {
+        res.status(502).json({
+          error: "Gemini TTS completed without returning audio data. Please try again or switch voice.",
+        });
+        return;
+      }
+
+      res.json({
+        audio_base64: audio.data,
+        mime_type: audio.mime_type || "audio/wav",
+      });
+    } catch (err) {
+      const { status, message } = formatGeminiError(err);
+      res.status(status).json({ error: `Voiceover (Gemini TTS) failed: ${message}` });
+    }
+  });
+
+  // Synthesize Studio Multilingual Speech via ElevenLabs (server-side ELEVENLABS_API_KEY)
+  app.post("/api/tts/elevenlabs", async (req: Request, res: Response) => {
+    try {
+      const apiKey = (process.env.ELEVENLABS_API_KEY || "").trim();
+      if (!apiKey) {
+        res.status(400).json({
+          error:
+            "Voiceover (ElevenLabs) requires ELEVENLABS_API_KEY in your server environment variables (Dokploy / .env). Switch to Edge-TTS (Free) or Gemini AI TTS to synthesize immediately.",
+        });
+        return;
+      }
+
+      const text = typeof req.body?.text === "string" ? req.body.text.trim() : "";
+      const voiceIdRaw =
+        typeof req.body?.voice_id === "string" && /^[a-zA-Z0-9]{10,40}$/.test(req.body.voice_id.trim())
+          ? req.body.voice_id.trim()
+          : "pNInz6obpgDQGcFmaJgB"; // Default Adam multilingual voice
+
+      if (!text) {
+        res.status(400).json({ error: "Narration text is required for ElevenLabs TTS." });
+        return;
+      }
+
+      const upstream = await fetch(
+        `https://api.elevenlabs.io/v1/text-to-speech/${encodeURIComponent(voiceIdRaw)}`,
+        {
+          method: "POST",
+          headers: {
+            "xi-api-key": apiKey,
+            "Content-Type": "application/json",
+            Accept: "audio/mpeg",
+          },
+          body: JSON.stringify({
+            text: text.slice(0, 4500),
+            model_id: "eleven_multilingual_v2",
+            voice_settings: {
+              stability: 0.52,
+              similarity_boost: 0.78,
+              style: 0.15,
+              use_speaker_boost: true,
+            },
+          }),
+          signal: AbortSignal.timeout(45_000),
+        }
+      );
+
+      if (!upstream.ok) {
+        const errBody = await upstream.text().catch(() => "");
+        res.status(upstream.status).json({
+          error: `Voiceover (ElevenLabs) failed (HTTP ${upstream.status}): ${errBody.slice(0, 400)}`,
+        });
+        return;
+      }
+
+      const buf = Buffer.from(await upstream.arrayBuffer());
+      res.json({
+        audio_base64: buf.toString("base64"),
+        mime_type: "audio/mpeg",
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      res.status(502).json({ error: `Voiceover (ElevenLabs) failed: ${msg}` });
+    }
+  });
+
+  // PDF / Exam Paper Parser: Extracts every question from uploaded PDF, scan image, or pasted paper text
+  app.post("/api/parse-paper", async (req: Request, res: Response) => {
+    try {
+      const allowedMimes = new Set([
+        "application/pdf",
+        "image/png",
+        "image/jpeg",
+        "image/webp",
+      ]);
+
+      const rawText = typeof req.body?.raw_text === "string" ? req.body.raw_text.trim() : "";
+      const fileBase64Raw =
+        typeof req.body?.file_base64 === "string" ? req.body.file_base64.trim() : "";
+      const mimeType =
+        typeof req.body?.mime_type === "string" ? req.body.mime_type.trim().toLowerCase() : "";
+      const fileName =
+        typeof req.body?.file_name === "string" && req.body.file_name.trim()
+          ? req.body.file_name.trim().slice(0, 120)
+          : rawText
+            ? "Pasted Exam Paper"
+            : "Uploaded Paper";
+
+      if (!fileBase64Raw && !rawText) {
+        res.status(400).json({
+          error: "Please upload a PDF/image paper or paste exam questions text.",
+        });
+        return;
+      }
+
+      const ai = getGeminiClient();
+      const inputBlocks: Array<
+        | { type: "document"; mime_type: string; data: string }
+        | { type: "image"; mime_type: string; data: string }
+        | { type: "text"; text: string }
+      > = [];
+
+      if (fileBase64Raw) {
+        if (!allowedMimes.has(mimeType)) {
+          res.status(400).json({
+            error: "Unsupported file format. Please upload a PDF, PNG, JPEG, or WebP paper.",
+          });
+          return;
+        }
+        // Strip optional data URL prefix if present
+        const pureBase64 = fileBase64Raw.replace(/^data:[^;]+;base64,/i, "");
+        // Enforce 12 MB raw decoded size cap (~16.5M base64 chars)
+        if (pureBase64.length > 16_800_000) {
+          res.status(413).json({
+            error: "File is too large. Please upload a PDF or image under 12 MB.",
+          });
+          return;
+        }
+        if (mimeType === "application/pdf") {
+          inputBlocks.push({
+            type: "document",
+            mime_type: "application/pdf",
+            data: pureBase64,
+          });
+        } else {
+          inputBlocks.push({
+            type: "image",
+            mime_type: mimeType,
+            data: pureBase64,
+          });
+        }
+        inputBlocks.push({
+          type: "text",
+          text: `Read this uploaded exam paper / worksheet ("${fileName}") carefully and extract every question in order so we can solve each question step-by-step with an animated writing pen on paper. Return strictly valid JSON.`,
+        });
+      } else {
+        inputBlocks.push({
+          type: "text",
+          text: `Extract every question in order from the following exam paper / worksheet text so we can solve each question step-by-step with an animated writing pen on paper:\n\n${rawText.slice(0, 30_000)}\n\nReturn strictly valid JSON.`,
+        });
+      }
+
+      const interaction = await runWithRetry(() =>
+        ai.interactions.create({
+          model: MODEL_ID,
+          system_instruction: PARSE_PAPER_SYSTEM_INSTRUCTION,
+          input: inputBlocks,
+          store: false,
+          response_format: {
+            type: "text",
+            mime_type: "application/json",
+            schema: {
+              type: "object",
+              properties: {
+                paper_title: {
+                  type: "string",
+                  description: "Short descriptive title for this worksheet or exam paper.",
+                },
+                detected_subject: {
+                  type: "string",
+                  enum: [
+                    "auto",
+                    "mathematics",
+                    "physics",
+                    "chemistry",
+                    "biology",
+                    "computer_science",
+                    "language_learning",
+                    "astronomy",
+                    "history_geography",
+                    "economics_business",
+                  ],
+                },
+                detected_language: {
+                  type: "string",
+                  description: "Primary language of the paper (e.g. English, Arabic, Urdu, Hindi).",
+                },
+                summary: {
+                  type: "string",
+                  description: "One-sentence summary of what this paper covers.",
+                },
+                questions: {
+                  type: "array",
+                  items: {
+                    type: "object",
+                    properties: {
+                      number: {
+                        type: "string",
+                        description: "Question label such as Q1, Q2, 1a, etc.",
+                      },
+                      title: {
+                        type: "string",
+                        description: "Short 3-7 word topic label for this question.",
+                      },
+                      question_text: {
+                        type: "string",
+                        description:
+                          "Full exact question statement with numbers, formulas, and sub-parts.",
+                      },
+                      difficulty: {
+                        type: "string",
+                        enum: ["easy", "medium", "hard"],
+                      },
+                      has_diagram: { type: "boolean" },
+                      diagram_description: {
+                        type: "string",
+                        description:
+                          "Concise description of any triangle, graph, circuit, or figure in the question (or empty string).",
+                      },
+                    },
+                    required: ["number", "title", "question_text", "difficulty", "has_diagram"],
+                  },
+                },
+              },
+              required: [
+                "paper_title",
+                "detected_subject",
+                "detected_language",
+                "summary",
+                "questions",
+              ],
+            },
+          },
+        })
+      );
+
+      const parsed = parseJsonPayload<{
+        paper_title?: unknown;
+        detected_subject?: unknown;
+        detected_language?: unknown;
+        summary?: unknown;
+        questions?: Array<{
+          number?: unknown;
+          title?: unknown;
+          question_text?: unknown;
+          difficulty?: unknown;
+          has_diagram?: unknown;
+          diagram_description?: unknown;
+        }>;
+      }>(interaction.output_text);
+
+      const rawQuestions = Array.isArray(parsed.questions) ? parsed.questions : [];
+      const cleanedQuestions = rawQuestions
+        .filter((q) => typeof q?.question_text === "string" && q.question_text.trim())
+        .slice(0, 15)
+        .map((q, idx) => ({
+          number:
+            typeof q.number === "string" && q.number.trim()
+              ? q.number.trim().slice(0, 16)
+              : `Q${idx + 1}`,
+          title:
+            typeof q.title === "string" && q.title.trim()
+              ? q.title.trim().slice(0, 80)
+              : `Question ${idx + 1}`,
+          question_text: String(q.question_text).trim().slice(0, 2000),
+          difficulty:
+            q.difficulty === "easy" || q.difficulty === "hard" ? q.difficulty : "medium",
+          has_diagram: Boolean(q.has_diagram),
+          diagram_description:
+            typeof q.diagram_description === "string" && q.diagram_description.trim()
+              ? q.diagram_description.trim().slice(0, 500)
+              : "",
+        }));
+
+      if (cleanedQuestions.length === 0) {
+        res.status(422).json({
+          error:
+            "Could not detect clear questions in this file. Try a clearer PDF/photo or paste the question text directly.",
+        });
+        return;
+      }
+
+      res.json({
+        file_name: fileName,
+        paper_title:
+          typeof parsed.paper_title === "string" && parsed.paper_title.trim()
+            ? parsed.paper_title.trim().slice(0, 100)
+            : fileName.replace(/\.[^.]+$/, ""),
+        detected_subject:
+          typeof parsed.detected_subject === "string" ? parsed.detected_subject : "auto",
+        detected_language:
+          typeof parsed.detected_language === "string" && parsed.detected_language.trim()
+            ? parsed.detected_language.trim().slice(0, 50)
+            : "English",
+        summary:
+          typeof parsed.summary === "string" && parsed.summary.trim()
+            ? parsed.summary.trim().slice(0, 300)
+            : `Extracted ${cleanedQuestions.length} question(s) ready for step-by-step solving.`,
+        questions: cleanedQuestions,
+      });
+    } catch (err) {
+      const { status, message } = formatGeminiError(err);
+      res.status(status).json({ error: message });
+    }
+  });
+
+  // Solve ONE Exam Paper Question Step-by-Step with Writing Pen Manim Animation
+  app.post("/api/solve-paper-question", async (req: Request, res: Response) => {
+    try {
+      const questionNumber =
+        typeof req.body?.number === "string" && req.body.number.trim()
+          ? req.body.number.trim().slice(0, 20)
+          : "Q1";
+      const questionTitle =
+        typeof req.body?.title === "string" && req.body.title.trim()
+          ? req.body.title.trim().slice(0, 100)
+          : "Exam Question";
+      const questionText =
+        typeof req.body?.question_text === "string" ? req.body.question_text.trim() : "";
+      const diagramDescription =
+        typeof req.body?.diagram_description === "string"
+          ? req.body.diagram_description.trim().slice(0, 600)
+          : "";
+      const paperTitle =
+        typeof req.body?.paper_title === "string" && req.body.paper_title.trim()
+          ? req.body.paper_title.trim().slice(0, 100)
+          : "Exam Paper Solution";
+      const subject =
+        typeof req.body?.subject === "string" && req.body.subject.trim()
+          ? req.body.subject.trim().slice(0, 50)
+          : "mathematics";
+      const paperStyle =
+        req.body?.paper_style === "whiteboard" || req.body?.paper_style === "chalkboard"
+          ? req.body.paper_style
+          : "lined_paper";
+      const penStyle = req.body?.pen_style === "hand_pen" ? "hand_pen" : "stylus";
+      const aspectRatio =
+        req.body?.aspect_ratio === "9:16"
+          ? "9:16"
+          : req.body?.aspect_ratio === "1:1"
+            ? "1:1"
+            : "16:9";
+      const narrationLanguage =
+        typeof req.body?.narration_language === "string" && req.body.narration_language.trim()
+          ? req.body.narration_language.trim().slice(0, 60)
+          : "English";
+
+      if (!questionText) {
+        res.status(400).json({ error: "Question text is required to solve this problem." });
+        return;
+      }
+
+      const isRtlScript =
+        /arabic|urdu/i.test(narrationLanguage) ||
+        /[\u0600-\u06FF]/.test(questionText);
+
+      const ai = getGeminiClient();
+
+      const interaction = await runWithRetry(() =>
+        ai.interactions.create({
+          model: MODEL_ID,
+          system_instruction: PAPER_PEN_SOLVER_SYSTEM_INSTRUCTION,
+          input: [
+            `Solve this exam paper question step-by-step on animated paper with a writing pen.`,
+            ``,
+            `Paper Title: ${paperTitle}`,
+            `Subject: ${subject}`,
+            `Question Number: ${questionNumber}`,
+            `Question Topic: ${questionTitle}`,
+            `Full Question: ${questionText.slice(0, 2200)}`,
+            diagramDescription ? `Diagram in Question: ${diagramDescription}` : "",
+            `Paper Style (pass exact string to setup_paper): "${paperStyle}"`,
+            `Pen Style (pass exact string to build_writing_pen): "${penStyle}"`,
+            `RTL Text Mode (pass exact boolean to setup_paper, paper_text, pen_write): ${isRtlScript ? "True" : "False"}`,
+            `Aspect Ratio: ${aspectRatio}`,
+            `Narration Language: ${narrationLanguage}`,
+            ``,
+            `Remember: use MovingCameraScene, setup_paper(...), build_writing_pen(...), paper_text(...), scroll_paper_if_needed(...), pen_write(...), pen_draw(...), and pen_box_answer(...).`,
+            `Return strictly valid JSON matching the schema.`,
+          ]
+            .filter(Boolean)
+            .join("\n"),
+          store: false,
+          response_format: {
+            type: "text",
+            mime_type: "application/json",
+            schema: {
+              type: "object",
+              properties: {
+                title: {
+                  type: "string",
+                  description: "Scene title (e.g. 'Q1: Solve Quadratic Equation').",
+                },
+                visual_plan: {
+                  type: "string",
+                  description: "One-sentence summary of the paper-and-pen step-by-step walkthrough.",
+                },
+                answer_summary: {
+                  type: "string",
+                  description: "Crisp final answer (e.g. 'x = 4 or x = -2').",
+                },
+                narration: {
+                  type: "string",
+                  description:
+                    "Warm, clear step-by-step teacher voiceover in the requested narration language without markdown or stage directions.",
+                },
+                manim_code: {
+                  type: "string",
+                  description:
+                    "Complete Manim CE Python script defining class GeneratedScene(MovingCameraScene) using the Paper & Pen helpers.",
+                },
+              },
+              required: ["title", "visual_plan", "answer_summary", "narration", "manim_code"],
+            },
+          },
+        })
+      );
+
+      const parsed = parseJsonPayload<{
+        title?: unknown;
+        visual_plan?: unknown;
+        answer_summary?: unknown;
+        narration?: unknown;
+        manim_code?: unknown;
+      }>(interaction.output_text);
+
+      if (
+        typeof parsed.narration !== "string" ||
+        !parsed.narration.trim() ||
+        typeof parsed.manim_code !== "string" ||
+        !parsed.manim_code.trim()
+      ) {
+        res.status(502).json({
+          error: `Gemini returned an incomplete solution for ${questionNumber}. Please try again.`,
+        });
+        return;
+      }
+
+      const fullRunnableCode = injectPaperPenPrelude(parsed.manim_code);
+
+      res.json({
+        title:
+          typeof parsed.title === "string" && parsed.title.trim()
+            ? parsed.title.trim()
+            : `${questionNumber}: ${questionTitle}`,
+        role: "derivation",
+        scene_type: "2d",
+        visual_engine: "manim_2d",
+        visual_plan:
+          typeof parsed.visual_plan === "string" && parsed.visual_plan.trim()
+            ? parsed.visual_plan.trim()
+            : `Step-by-step writing-pen solution on ${paperStyle} for ${questionNumber}.`,
+        answer_summary:
+          typeof parsed.answer_summary === "string" ? parsed.answer_summary.trim() : "",
+        narration: parsed.narration.trim(),
+        manim_code: fullRunnableCode,
       });
     } catch (err) {
       const { status, message } = formatGeminiError(err);

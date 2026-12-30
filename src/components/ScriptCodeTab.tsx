@@ -13,7 +13,9 @@ import {
   Play,
   Plus,
   Sparkles,
+  Square,
   Trash2,
+  Volume2,
 } from "lucide-react";
 import { Science3DViewer } from "./Science3DViewer";
 import { SvgDiagramPreview } from "./SvgDiagramPreview";
@@ -60,6 +62,14 @@ interface ScriptCodeTabProps {
   isExpandingScene: boolean;
   expandError: string | null;
   onExpandScene: () => void;
+  isPolishingPronunciation: boolean;
+  polishError: string | null;
+  onPolishPronunciation: () => void;
+  isPreviewingAudio: boolean;
+  isAudioPlaying: boolean;
+  audioPreviewError: string | null;
+  onPreviewAudio: () => void;
+  onStopAudioPreview: () => void;
   voice: VoiceId;
   quality: RenderQuality;
   aspectRatio: AspectRatio;
@@ -99,6 +109,14 @@ export function ScriptCodeTab({
   isExpandingScene,
   expandError,
   onExpandScene,
+  isPolishingPronunciation,
+  polishError,
+  onPolishPronunciation,
+  isPreviewingAudio,
+  isAudioPlaying,
+  audioPreviewError,
+  onPreviewAudio,
+  onStopAudioPreview,
   voice,
   quality,
   aspectRatio,
@@ -625,24 +643,73 @@ export function ScriptCodeTab({
               </div>
             </div>
 
-            <button
-              type="button"
-              onClick={handleCopyNarration}
-              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-xs font-medium text-slate-300 hover:text-white bg-slate-800/60 hover:bg-slate-800 border border-slate-700/70 transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#FF6B00]"
-            >
-              {copiedNarration ? (
-                <>
-                  <Check className="w-3.5 h-3.5 text-emerald-400" aria-hidden="true" />
-                  <span>Copied</span>
-                </>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={onPolishPronunciation}
+                disabled={isPolishingPronunciation || !currentNarration.trim()}
+                title="Add full Arabic Tashkeel (حركات) and smooth spoken phrasing for better TTS pronunciation"
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-xs font-medium text-slate-200 hover:text-white bg-slate-800/80 hover:bg-slate-800 border border-slate-700/80 disabled:opacity-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                {isPolishingPronunciation ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin text-[#FF6B00]" aria-hidden="true" />
+                ) : (
+                  <Sparkles className="w-3.5 h-3.5 text-[#FF6B00]" aria-hidden="true" />
+                )}
+                <span>{isPolishingPronunciation ? "Polishing..." : "Polish Pronunciation"}</span>
+              </button>
+
+              {isAudioPlaying ? (
+                <button
+                  type="button"
+                  onClick={onStopAudioPreview}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-xs font-medium text-white bg-[#FF6B00] hover:bg-[#EA580C] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <Square className="w-3 h-3 fill-current" aria-hidden="true" />
+                  <span>Stop Audio</span>
+                </button>
               ) : (
-                <>
-                  <Copy className="w-3.5 h-3.5" aria-hidden="true" />
-                  <span>Copy Script</span>
-                </>
+                <button
+                  type="button"
+                  onClick={onPreviewAudio}
+                  disabled={isPreviewingAudio || !currentNarration.trim()}
+                  title="Listen to how this narration sounds before rendering video"
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-xs font-medium text-slate-200 hover:text-white bg-slate-800/80 hover:bg-slate-800 border border-slate-700/80 disabled:opacity-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  {isPreviewingAudio ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin text-emerald-400" aria-hidden="true" />
+                  ) : (
+                    <Volume2 className="w-3.5 h-3.5 text-emerald-400" aria-hidden="true" />
+                  )}
+                  <span>{isPreviewingAudio ? "Synthesizing..." : "Listen"}</span>
+                </button>
               )}
-            </button>
+
+              <button
+                type="button"
+                onClick={handleCopyNarration}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-xs font-medium text-slate-300 hover:text-white bg-slate-800/60 hover:bg-slate-800 border border-slate-700/70 transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#FF6B00]"
+              >
+                {copiedNarration ? (
+                  <>
+                    <Check className="w-3.5 h-3.5 text-emerald-400" aria-hidden="true" />
+                    <span>Copied</span>
+                  </>
+                ) : (
+                  <>
+                    <Copy className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>Copy Script</span>
+                  </>
+                )}
+              </button>
+            </div>
           </div>
+
+          {(polishError || audioPreviewError) && (
+            <p role="alert" className="text-xs text-red-400">
+              {polishError || audioPreviewError}
+            </p>
+          )}
 
           <textarea
             id="narration-editor"

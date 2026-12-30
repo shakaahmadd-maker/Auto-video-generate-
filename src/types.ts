@@ -63,7 +63,112 @@ export type VoiceId =
   | "ja-JP-KeitaNeural"
   | "tr-TR-AhmetNeural";
 
-export type WorkspaceTab = "editor" | "render" | "videos" | "history" | "backend" | "batch";
+export type VoiceEngine = "edge" | "gemini" | "elevenlabs";
+
+export type GeminiVoiceId = "Kore" | "Puck" | "Charon" | "Fenrir" | "Zephyr";
+
+export type VoiceRate = "-15%" | "-8%" | "+0%" | "+10%" | "+18%";
+
+export type VoicePitch = "-4Hz" | "+0Hz" | "+4Hz";
+
+export const GEMINI_VOICE_OPTIONS: Array<{
+  id: GeminiVoiceId;
+  label: string;
+  tone: string;
+}> = [
+  { id: "Kore", label: "Kore — Clear Tutor (Female)", tone: "Warm & articulate" },
+  { id: "Puck", label: "Puck — Upbeat Explainer (Male)", tone: "Engaging & lively" },
+  { id: "Charon", label: "Charon — Deep Lecturer (Male)", tone: "Calm & authoritative" },
+  { id: "Fenrir", label: "Fenrir — Confident Narrator (Male)", tone: "Crisp & expressive" },
+  { id: "Zephyr", label: "Zephyr — Friendly Guide (Female)", tone: "Bright & clear" },
+];
+
+export const VOICE_RATE_OPTIONS: Array<{ id: VoiceRate; label: string }> = [
+  { id: "-15%", label: "0.85x Slow" },
+  { id: "-8%", label: "0.92x Clear" },
+  { id: "+0%", label: "1.0x Normal" },
+  { id: "+10%", label: "1.1x Brisk" },
+  { id: "+18%", label: "1.18x Fast" },
+];
+
+export const VOICE_PITCH_OPTIONS: Array<{ id: VoicePitch; label: string }> = [
+  { id: "-4Hz", label: "Deep" },
+  { id: "+0Hz", label: "Natural" },
+  { id: "+4Hz", label: "Bright" },
+];
+
+export type WorkspaceTab = "editor" | "paper" | "render" | "videos" | "history" | "backend" | "batch";
+
+export type PaperStyle = "lined_paper" | "whiteboard" | "chalkboard";
+
+export type PenStyle = "stylus" | "hand_pen";
+
+export interface ExtractedPaperQuestion {
+  id: string;
+  number: string;
+  title: string;
+  questionText: string;
+  difficulty: "easy" | "medium" | "hard";
+  hasDiagram: boolean;
+  diagramDescription?: string;
+  selected: boolean;
+}
+
+export interface ParsedPaperData {
+  fileName: string;
+  paperTitle: string;
+  detectedSubject: ScienceSubject;
+  detectedLanguage: string;
+  summary: string;
+  questions: ExtractedPaperQuestion[];
+}
+
+export const PAPER_STYLE_OPTIONS: Array<{
+  id: PaperStyle;
+  label: string;
+  description: string;
+  swatchBg: string;
+  swatchInk: string;
+}> = [
+  {
+    id: "lined_paper",
+    label: "Notebook / Exam Paper",
+    description: "Warm cream ruled paper, red margin line & navy/blue pen ink",
+    swatchBg: "#FDFBF7",
+    swatchInk: "#1E3A8A",
+  },
+  {
+    id: "whiteboard",
+    label: "Clean Whiteboard",
+    description: "Bright crisp whiteboard with black, blue & orange markers",
+    swatchBg: "#FFFFFF",
+    swatchInk: "#0F172A",
+  },
+  {
+    id: "chalkboard",
+    label: "Dark Chalkboard",
+    description: "Deep slate board with high-contrast chalk & glowing stylus ink",
+    swatchBg: "#0F172A",
+    swatchInk: "#38BDF8",
+  },
+];
+
+export const PEN_STYLE_OPTIONS: Array<{
+  id: PenStyle;
+  label: string;
+  description: string;
+}> = [
+  {
+    id: "stylus",
+    label: "Sleek Writing Pen",
+    description: "Precision tilted pen nib tracing every equation and diagram",
+  },
+  {
+    id: "hand_pen",
+    label: "Hand Holding Pen",
+    description: "Tutor hand holding a pen writing live on the paper sheet",
+  },
+];
 
 export type BatchItemStatus = "pending" | "generating" | "rendering" | "done" | "failed";
 
@@ -76,6 +181,10 @@ export interface BatchQueueItem {
   teachingTemplate?: TeachingTemplate;
   length?: VideoLength;
   voice?: VoiceId;
+  voiceEngine?: VoiceEngine;
+  geminiVoice?: GeminiVoiceId;
+  voiceRate?: VoiceRate;
+  voicePitch?: VoicePitch;
   quality?: RenderQuality;
   aspectRatio?: AspectRatio;
   subtitles?: boolean;
@@ -424,6 +533,10 @@ export interface HistoryItem {
   teachingTemplate?: TeachingTemplate;
   length: VideoLength;
   voice: VoiceId;
+  voiceEngine?: VoiceEngine;
+  geminiVoice?: GeminiVoiceId;
+  voiceRate?: VoiceRate;
+  voicePitch?: VoicePitch;
   quality: RenderQuality;
   aspectRatio: AspectRatio;
   enable3D: boolean;
