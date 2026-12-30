@@ -6,6 +6,14 @@ import { RenderPreviewTab } from "./components/RenderPreviewTab";
 import { HistoryTab } from "./components/HistoryTab";
 import { BackendSetupTab } from "./components/BackendSetupTab";
 import { BatchQueueTab } from "./components/BatchQueueTab";
+import { SavedVideosTab } from "./components/SavedVideosTab";
+import {
+  clearSavedVideos,
+  deleteSavedVideo,
+  listSavedVideos,
+  renameSavedVideo,
+  saveVideoToLibrary,
+} from "./utils/videoLibrary";
 import {
   VOICE_OPTIONS,
   type AspectRatio,
@@ -15,6 +23,7 @@ import {
   type LessonScene,
   type RenderQuality,
   type RenderResult,
+  type SavedVideoItem,
   type SceneRenderProgress,
   type SceneRole,
   type SceneType,
@@ -309,6 +318,11 @@ export default function App() {
   const [renderError, setRenderError] = useState<string | null>(null);
   const [failedSceneIndex, setFailedSceneIndex] = useState<number | null>(null);
 
+  // Saved Videos Library State (IndexedDB persistent MP4 storage)
+  const [savedVideos, setSavedVideos] = useState<SavedVideoItem[]>([]);
+  const [isLoadingSavedVideos, setIsLoadingSavedVideos] = useState(true);
+  const [isSavingVideo, setIsSavingVideo] = useState(false);
+
   // Manual Auto-Fix State
   const [isFixingCode, setIsFixingCode] = useState(false);
   const [fixError, setFixError] = useState<string | null>(null);
@@ -318,6 +332,25 @@ export default function App() {
   const renderAbortRef = useRef<AbortController | null>(null);
   const batchAbortRef = useRef<AbortController | null>(null);
   const blobUrlRef = useRef<string | null>(null);
+  const latestRenderBlobRef = useRef<Blob | null>(null);
+
+  // Load persisted Saved Videos metadata from IndexedDB on mount
+  useEffect(() => {
+    let cancelled = false;
+    listSavedVideos()
+      .then((items) => {
+        if (!cancelled) setSavedVideos(items);
+      })
+      .catch(() => {
+        // IndexedDB unavailable in restricted browsing context
+      })
+      .finally(() => {
+        if (!cancelled) setIsLoadingSavedVideos(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   // Sync Day / Night theme class on <html> and persist preference
   useEffect(() => {
@@ -1218,16 +1251,47 @@ export default function App() {
         return;
       }
 
+      const durationMs = Math.round(performance.now() - startedAt);
+      const renderedAt = new Date().toISOString();
       const url = URL.createObjectURL(blob);
+      latestRenderBlobRef.current = blob;
+
+      let savedVideoId: string | undefined;
+      try {
+        const videoRecord: SavedVideoItem = {
+          id: createId("vid"),
+          title:
+            sceneIdxForError !== null && scenes[sceneIdxForError]
+              ? `${lessonTitle || topic || "Lesson"} — ${scenes[sceneIdxForError].title}`
+              : lessonTitle || topic || "Rendered Explainer Video",
+          topic: topic || lessonTitle || "",
+          projectId: activeProjectId ?? undefined,
+          subject,
+          voice: effectiveVoice,
+          quality,
+          aspectRatio,
+          sceneCount: 1,
+          fileSizeBytes: blob.size,
+          renderDurationMs: durationMs,
+          savedAt: renderedAt,
+        };
+        await saveVideoToLibrary(videoRecord, blob);
+        savedVideoId = videoRecord.id;
+        setSavedVideos((prev) => [videoRecord, ...prev]);
+      } catch {
+        // Non-fatal: video is still playable and downloadable immediately
+      }
+
       replaceBlobUrl({
         blobUrl: url,
         fileSizeBytes: blob.size,
-        durationMs: Math.round(performance.now() - startedAt),
-        voice,
+        durationMs,
+        voice: effectiveVoice,
         quality,
         aspectRatio,
         sceneCount: 1,
-        renderedAt: new Date().toISOString(),
+        renderedAt,
+        savedVideoId,
       });
     } catch (err) {
       if (err instanceof DOMException && err.name === "AbortError") {
@@ -1382,16 +1446,44 @@ export default function App() {
 
       const blob = await stitchClipsOnBackend(base, clipIds, controller.signal);
 
+      const durationMs = Math.round(performance.now() - startedAt);
+      const renderedAt = new Date().toISOString();
       const url = URL.createObjectURL(blob);
+      latestRenderBlobRef.current = blob;
+
+      let savedVideoId: string | undefined;
+      try {
+        const videoRecord: SavedVideoItem = {
+          id: createId("vid"),
+          title: lessonTitle || topic || "Rendered Lesson Video",
+          topic: topic || lessonTitle || "",
+          projectId: activeProjectId ?? undefined,
+          subject,
+          voice,
+          quality,
+          aspectRatio,
+          sceneCount: clipIds.length,
+          fileSizeBytes: blob.size,
+          renderDurationMs: durationMs,
+          savedAt: renderedAt,
+        };
+        await saveVideoToLibrary(videoRecord, blob);
+        savedVideoId = videoRecord.id;
+        setSavedVideos((prev) => [videoRecord, ...prev]);
+      } catch {
+        // Non-fatal: video is still playable and downloadable immediately
+      }
+
       replaceBlobUrl({
         blobUrl: url,
         fileSizeBytes: blob.size,
-        durationMs: Math.round(performance.now() - startedAt),
+        durationMs,
         voice,
         quality,
         aspectRatio,
         sceneCount: clipIds.length,
-        renderedAt: new Date().toISOString(),
+        renderedAt,
+        savedVideoId,
       });
     } catch (err) {
       if (err instanceof DOMException && err.name === "AbortError") {
@@ -1669,24 +1761,14 @@ export default function App() {
         const blob = await stitchClipsOnBackend(base, clipIds, controller.signal);
         const blobUrl = URL.createObjectURL(blob);
 
-        setBatchItems((prev) =>
-          prev.map((item, idx) =>
-            idx === i
-              ? {
-                  ...item,
-                  status: "done",
-                  renderedBlobUrl: blobUrl,
-                  scenes: itemMode === "lesson" ? workingScenes : item.scenes,
-                }
-              : item
-          )
-        );
-
+        let linkedProjectId = proj.projectId;
         // Save newly generated project into Projects library automatically (avoid duplicate if already linked)
-        if (!proj.projectId) {
+        if (!linkedProjectId) {
           const now = new Date().toISOString();
+          const newProjId = createId("proj");
+          linkedProjectId = newProjId;
           const histItem: HistoryItem = {
-            id: createId("proj"),
+            id: newProjId,
             mode: itemMode,
             topic: proj.topic,
             lessonTitle: lessonTitleStr,
@@ -1707,6 +1789,42 @@ export default function App() {
           };
           setHistory((prev) => [histItem, ...prev].slice(0, 50));
         }
+
+        // Auto-save completed sequential queue video into persistent Saved Videos library
+        try {
+          const videoRecord: SavedVideoItem = {
+            id: createId("vid"),
+            title: lessonTitleStr || proj.topic || "Queued Lesson Video",
+            topic: proj.topic,
+            projectId: linkedProjectId,
+            subject: itemSubject,
+            voice: itemVoice,
+            quality: itemQuality,
+            aspectRatio: itemAspect,
+            sceneCount: clipIds.length,
+            fileSizeBytes: blob.size,
+            renderDurationMs: 0,
+            savedAt: new Date().toISOString(),
+          };
+          await saveVideoToLibrary(videoRecord, blob);
+          setSavedVideos((prev) => [videoRecord, ...prev]);
+        } catch {
+          // Non-fatal if browser storage quota is exceeded
+        }
+
+        setBatchItems((prev) =>
+          prev.map((item, idx) =>
+            idx === i
+              ? {
+                  ...item,
+                  projectId: linkedProjectId,
+                  status: "done",
+                  renderedBlobUrl: blobUrl,
+                  scenes: itemMode === "lesson" ? workingScenes : item.scenes,
+                }
+              : item
+          )
+        );
       } catch (err) {
         if (controller.signal.aborted) break;
         const msg = formatRenderNetworkError(base, "/render-scene", err);
@@ -2057,6 +2175,60 @@ export default function App() {
     setActiveProjectId(null);
   };
 
+  const handleSaveCurrentRender = async () => {
+    if (!renderResult || !latestRenderBlobRef.current || isSavingVideo) return;
+    setIsSavingVideo(true);
+    try {
+      const videoRecord: SavedVideoItem = {
+        id: createId("vid"),
+        title: lessonTitle || topic || "Rendered Explainer Video",
+        topic: topic || lessonTitle || "",
+        projectId: activeProjectId ?? undefined,
+        subject,
+        voice: renderResult.voice,
+        quality: renderResult.quality,
+        aspectRatio: renderResult.aspectRatio,
+        sceneCount: renderResult.sceneCount,
+        fileSizeBytes: renderResult.fileSizeBytes,
+        renderDurationMs: renderResult.durationMs,
+        savedAt: new Date().toISOString(),
+      };
+      await saveVideoToLibrary(videoRecord, latestRenderBlobRef.current);
+      setSavedVideos((prev) => [videoRecord, ...prev]);
+      setRenderResult((prev) => (prev ? { ...prev, savedVideoId: videoRecord.id } : prev));
+    } finally {
+      setIsSavingVideo(false);
+    }
+  };
+
+  const handleRenameSavedVideo = async (id: string, nextTitle: string) => {
+    await renameSavedVideo(id, nextTitle);
+    setSavedVideos((prev) =>
+      prev.map((v) => (v.id === id ? { ...v, title: nextTitle } : v))
+    );
+  };
+
+  const handleDeleteSavedVideo = async (id: string) => {
+    await deleteSavedVideo(id);
+    setSavedVideos((prev) => prev.filter((v) => v.id !== id));
+    setRenderResult((prev) =>
+      prev && prev.savedVideoId === id ? { ...prev, savedVideoId: undefined } : prev
+    );
+  };
+
+  const handleClearSavedVideos = async () => {
+    await clearSavedVideos();
+    setSavedVideos([]);
+    setRenderResult((prev) => (prev ? { ...prev, savedVideoId: undefined } : prev));
+  };
+
+  const handleOpenSavedVideoProject = (projectId: string) => {
+    const found = history.find((item) => item.id === projectId);
+    if (found) {
+      handleSelectHistory(found);
+    }
+  };
+
   const handleNewProject = () => {
     renderAbortRef.current?.abort();
     setIsRendering(false);
@@ -2262,6 +2434,28 @@ export default function App() {
               <button
                 type="button"
                 role="tab"
+                aria-selected={activeTab === "videos"}
+                onClick={() => setActiveTab("videos")}
+                className={`relative py-3.5 text-sm font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:text-white ${
+                  activeTab === "videos"
+                    ? "text-white"
+                    : "text-slate-400 hover:text-slate-200"
+                }`}
+              >
+                <span>Saved Videos</span>
+                {savedVideos.length > 0 && (
+                  <span className="ml-1.5 text-xs text-slate-500 tabular-nums">
+                    {savedVideos.length}
+                  </span>
+                )}
+                {activeTab === "videos" && (
+                  <span className="absolute inset-x-0 bottom-0 h-0.5 bg-[#FF6B00]" />
+                )}
+              </button>
+
+              <button
+                type="button"
+                role="tab"
                 aria-selected={activeTab === "batch"}
                 onClick={() => setActiveTab("batch")}
                 className={`relative py-3.5 text-sm font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:text-white ${
@@ -2398,6 +2592,28 @@ export default function App() {
                 onAutoFix={handleManualAutoFix}
                 onGoToEditor={() => setActiveTab("editor")}
                 onOpenBackendSetup={() => setActiveTab("backend")}
+                isCurrentRenderSaved={Boolean(
+                  renderResult?.savedVideoId &&
+                    savedVideos.some((v) => v.id === renderResult.savedVideoId)
+                )}
+                isSavingVideo={isSavingVideo}
+                onSaveCurrentRender={() => void handleSaveCurrentRender()}
+                onOpenSavedVideos={() => setActiveTab("videos")}
+              />
+            )}
+
+            {activeTab === "videos" && (
+              <SavedVideosTab
+                videos={savedVideos}
+                isLoading={isLoadingSavedVideos}
+                onRename={handleRenameSavedVideo}
+                onDelete={handleDeleteSavedVideo}
+                onClearAll={handleClearSavedVideos}
+                onOpenProject={handleOpenSavedVideoProject}
+                hasProject={(projectId) =>
+                  Boolean(projectId && history.some((h) => h.id === projectId))
+                }
+                onGoToRender={() => setActiveTab("render")}
               />
             )}
 

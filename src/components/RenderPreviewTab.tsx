@@ -1,5 +1,7 @@
 import {
   AlertTriangle,
+  BookmarkCheck,
+  BookmarkPlus,
   CheckCircle2,
   Download,
   Film,
@@ -45,6 +47,10 @@ interface RenderPreviewTabProps {
   onAutoFix: () => void;
   onGoToEditor: () => void;
   onOpenBackendSetup: () => void;
+  isCurrentRenderSaved: boolean;
+  isSavingVideo: boolean;
+  onSaveCurrentRender: () => void;
+  onOpenSavedVideos: () => void;
 }
 
 function formatBytes(bytes: number): string {
@@ -95,6 +101,10 @@ export function RenderPreviewTab({
   onAutoFix,
   onGoToEditor,
   onOpenBackendSetup,
+  isCurrentRenderSaved,
+  isSavingVideo,
+  onSaveCurrentRender,
+  onOpenSavedVideos,
 }: RenderPreviewTabProps) {
   const selectedVoice = VOICE_OPTIONS.find((v) => v.id === voice);
   const qualityText = quality === "l" ? "480p Fast Draft (l)" : "720p Medium (m)";
@@ -582,6 +592,31 @@ export function RenderPreviewTab({
                 <Download className="w-4 h-4" aria-hidden="true" />
                 <span>Download MP4</span>
               </a>
+
+              {isCurrentRenderSaved ? (
+                <button
+                  type="button"
+                  onClick={onOpenSavedVideos}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-lg text-sm font-medium text-emerald-300 bg-emerald-950/25 hover:bg-emerald-950/40 border border-emerald-900/70 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <BookmarkCheck className="w-4 h-4" aria-hidden="true" />
+                  <span>Saved in Library</span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={onSaveCurrentRender}
+                  disabled={isSavingVideo}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-lg text-sm font-medium text-slate-200 bg-slate-800/80 hover:bg-slate-800 border border-slate-700/80 disabled:opacity-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  {isSavingVideo ? (
+                    <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
+                  ) : (
+                    <BookmarkPlus className="w-4 h-4" aria-hidden="true" />
+                  )}
+                  <span>{isSavingVideo ? "Saving..." : "Save Video"}</span>
+                </button>
+              )}
 
               <button
                 type="button"

@@ -63,7 +63,7 @@ export type VoiceId =
   | "ja-JP-KeitaNeural"
   | "tr-TR-AhmetNeural";
 
-export type WorkspaceTab = "editor" | "render" | "history" | "backend" | "batch";
+export type WorkspaceTab = "editor" | "render" | "videos" | "history" | "backend" | "batch";
 
 export type BatchItemStatus = "pending" | "generating" | "rendering" | "done" | "failed";
 
@@ -453,4 +453,21 @@ export interface RenderResult {
   aspectRatio: AspectRatio;
   sceneCount: number;
   renderedAt: string;
+  savedVideoId?: string;
 }
+
+export interface SavedVideoItem {
+  id: string;
+  title: string;
+  topic: string;
+  projectId?: string;
+  subject: ScienceSubject;
+  voice: VoiceId;
+  quality: RenderQuality;
+  aspectRatio: AspectRatio;
+  sceneCount: number;
+  fileSizeBytes: number;
+  renderDurationMs: number;
+  savedAt: string;
+}
+
