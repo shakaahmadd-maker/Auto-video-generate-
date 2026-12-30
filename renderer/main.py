@@ -8,11 +8,13 @@ import ast
 import asyncio
 import base64
 import glob
+import html as html_lib
 import importlib.util
 import json
 import os
 import re
 import shutil
+import sqlite3
 import subprocess
 import tempfile
 import time
@@ -21,12 +23,12 @@ from pathlib import Path
 from typing import List, Literal, Optional
 
 import edge_tts
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel
 
-app = FastAPI(title="ManimStudio Hybrid Free Render Engine", version="4.2.0")
+app = FastAPI(title="ManimStudio Hybrid Free Render Engine", version="5.0.0")
 
 cors_raw = os.getenv("CORS_ORIGINS", "*").strip()
 allow_origins = ["*"] if cors_raw == "*" else [o.strip() for o in cors_raw.split(",") if o.strip()]
@@ -52,6 +54,102 @@ async def _unhandled_exception_handler(_request: Request, exc: Exception):
 
 CLIPS_DIR = Path(tempfile.gettempdir()) / "manimstudio_clips"
 CLIPS_DIR.mkdir(parents=True, exist_ok=True)
+
+
+def _resolve_persistent_data_dir() -> Path:
+    preferred = Path(os.getenv("DATA_DIR", "/app/data"))
+    try:
+        preferred.mkdir(parents=True, exist_ok=True)
+        probe = preferred / ".write_probe"
+        probe.write_text("ok", encoding="utf-8")
+        probe.unlink(missing_ok=True)
+        return preferred
+    except Exception:
+        fallback = Path(tempfile.gettempdir()) / "manimstudio_data"
+        fallback.mkdir(parents=True, exist_ok=True)
+        return fallback
+
+
+DATA_DIR = _resolve_persistent_data_dir()
+VIDEOS_DIR = DATA_DIR / "videos"
+THUMBS_DIR = DATA_DIR / "thumbnails"
+LOGOS_DIR = DATA_DIR / "logos"
+for _d in (VIDEOS_DIR, THUMBS_DIR, LOGOS_DIR):
+    _d.mkdir(parents=True, exist_ok=True)
+
+DB_PATH = DATA_DIR / "manimstudio.db"
+
+
+def _db_connect() -> sqlite3.Connection:
+    conn = sqlite3.connect(str(DB_PATH), timeout=30.0)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA journal_mode=WAL;")
+    return conn
+
+
+def _init_db() -> None:
+    with _db_connect() as conn:
+        conn.executescript(
+            """
+            CREATE TABLE IF NOT EXISTS brand_settings (
+                id INTEGER PRIMARY KEY CHECK (id = 1),
+                channel_name TEXT NOT NULL DEFAULT 'ManimStudio Academy',
+                badge_text TEXT NOT NULL DEFAULT 'STEP-BY-STEP SOLVED',
+                accent_color TEXT NOT NULL DEFAULT '#6366f1',
+                thumbnail_style TEXT NOT NULL DEFAULT 'bold_youtube',
+                logo_filename TEXT DEFAULT NULL,
+                logo_mime TEXT DEFAULT NULL,
+                updated_at INTEGER NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS campaigns (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                status TEXT NOT NULL DEFAULT 'completed',
+                total_papers INTEGER NOT NULL DEFAULT 0,
+                completed_papers INTEGER NOT NULL DEFAULT 0,
+                total_videos INTEGER NOT NULL DEFAULT 0,
+                platforms_json TEXT NOT NULL DEFAULT '[]',
+                config_json TEXT NOT NULL DEFAULT '{}',
+                created_at INTEGER NOT NULL,
+                updated_at INTEGER NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS saved_videos (
+                id TEXT PRIMARY KEY,
+                title TEXT NOT NULL,
+                filename TEXT NOT NULL,
+                aspect_ratio TEXT NOT NULL DEFAULT '16:9',
+                voice TEXT NOT NULL DEFAULT '',
+                quality TEXT NOT NULL DEFAULT 'l',
+                scene_count INTEGER NOT NULL DEFAULT 1,
+                size_bytes INTEGER NOT NULL DEFAULT 0,
+                duration_sec REAL NOT NULL DEFAULT 0,
+                kind TEXT NOT NULL DEFAULT 'lesson',
+                platform TEXT NOT NULL DEFAULT 'youtube_16x9',
+                campaign_id TEXT DEFAULT NULL,
+                campaign_name TEXT DEFAULT NULL,
+                paper_title TEXT DEFAULT NULL,
+                question_number TEXT DEFAULT NULL,
+                chapters_text TEXT DEFAULT NULL,
+                video_file TEXT NOT NULL,
+                thumb_file TEXT DEFAULT NULL,
+                created_at INTEGER NOT NULL
+            );
+            """
+        )
+        now_ms = int(time.time() * 1000)
+        conn.execute(
+            """
+            INSERT OR IGNORE INTO brand_settings (id, channel_name, badge_text, accent_color, thumbnail_style, updated_at)
+            VALUES (1, 'ManimStudio Academy', 'STEP-BY-STEP SOLVED', '#6366f1', 'bold_youtube', ?)
+            """,
+            (now_ms,),
+        )
+        conn.commit()
+
+
+_init_db()
 
 MAX_CONCURRENT_RENDERS = max(1, int(os.getenv("MAX_CONCURRENT_RENDERS", "2")))
 CLIP_TTL_SECONDS = max(300, int(os.getenv("CLIP_TTL_SECONDS", "7200")))
@@ -937,7 +1035,16 @@ async def _render_single_clip(req: RenderRequest, output_mp4: Path) -> float:
                 "format=yuv420p",
             ]
 
-            if video_duration < target_dur:
+            if req.engine == "manim" and video_duration > 1.5 and target_dur > video_duration + 0.6:
+                # Smoothly pace Manim writing to match longer narration instead of freezing 25-35s at the end
+                stretch = min(2.45, max(1.0, (target_dur - 1.0) / video_duration))
+                stretched_dur = video_duration * stretch
+                if stretch > 1.03:
+                    vf_filters.insert(0, f"setpts={stretch:.4f}*PTS")
+                remaining_pad = target_dur - stretched_dur
+                if remaining_pad > 0.08:
+                    vf_filters.insert(1 if stretch > 1.03 else 0, f"tpad=stop_mode=clone:stop_duration={remaining_pad:.3f}")
+            elif video_duration < target_dur:
                 pad_sec = round(target_dur - video_duration, 3)
                 vf_filters.insert(0, f"tpad=stop_mode=clone:stop_duration={pad_sec}")
             elif req.engine == "manim" and video_duration > target_dur + 0.8:
@@ -946,7 +1053,7 @@ async def _render_single_clip(req: RenderRequest, output_mp4: Path) -> float:
 
             if req.subtitles and srt_path.exists() and srt_path.stat().st_size > 0:
                 escaped_srt = str(srt_path).replace("\\", "/").replace(":", "\\:")
-                style = "FontName=Noto Sans,FontSize=16,PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000,BackColour=&H88000000,BorderStyle=3,Outline=1,Shadow=0,MarginV=16"
+                style = "FontName=Noto Sans,FontSize=15,PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000,BackColour=&H75000000,BorderStyle=3,Outline=1,Shadow=0,MarginV=12"
                 vf_filters.append(f"subtitles='{escaped_srt}':force_style='{style}'")
 
             ffmpeg_cmd = [
@@ -994,7 +1101,7 @@ def root():
     return {
         "service": "ManimStudio Hybrid Free Render Engine",
         "status": "ok",
-        "version": "4.2.0",
+        "version": "5.0.0",
         "health": "/health",
     }
 
@@ -1003,7 +1110,7 @@ def root():
 def health():
     return {
         "status": "ok",
-        "version": "4.2.0",
+        "version": "5.0.0",
         "capabilities": [
             "single_scene",
             "multi_scene",
@@ -1021,6 +1128,10 @@ def health():
             "phase2_science_packs",
             "svg_diagrams",
             "multilingual_noto_fonts",
+            "sqlite_database",
+            "auto_thumbnails",
+            "channel_branding",
+            "multi_platform_campaigns",
         ],
         "tools": {
             "manim": shutil.which("manim") is not None,
@@ -1033,6 +1144,10 @@ def health():
             "rdkit": _has_pkg("rdkit"),
             "scipy": _has_pkg("scipy"),
             "numpy": _has_pkg("numpy"),
+        },
+        "database": {
+            "engine": "sqlite",
+            "data_dir": str(DATA_DIR),
         },
         "vps": {
             "max_concurrent_renders": MAX_CONCURRENT_RENDERS,
@@ -1416,3 +1531,836 @@ async def stitch_scenes(req: StitchRequest):
         media_type="video/mp4",
         filename="manimstudio-lesson.mp4",
     )
+
+
+# ==============================================================================
+# DOKPLOY PERSISTENT SQLITE DATABASE + LOGO BRANDING + AUTO THUMBNAILS API
+# ==============================================================================
+
+class BrandUpdateRequest(BaseModel):
+    channel_name: str = "ManimStudio Academy"
+    badge_text: str = "STEP-BY-STEP SOLVED"
+    accent_color: str = "#6366f1"
+    thumbnail_style: Literal["bold_youtube", "clean_exam", "dark_studio"] = "bold_youtube"
+
+
+class BrandLogoUploadRequest(BaseModel):
+    data_url: str
+
+
+class SaveClipToDbRequest(BaseModel):
+    clip_id: str
+    title: str
+    filename: str = "video.mp4"
+    aspect_ratio: Literal["16:9", "9:16", "1:1"] = "16:9"
+    voice: str = ""
+    quality: Literal["l", "m"] = "l"
+    scene_count: int = 1
+    kind: Literal["full_paper", "question_short", "lesson"] = "lesson"
+    platform: str = "youtube_16x9"
+    campaign_id: Optional[str] = None
+    campaign_name: Optional[str] = None
+    paper_title: Optional[str] = None
+    question_number: Optional[str] = None
+    chapters_text: Optional[str] = None
+    auto_thumbnail: bool = True
+    embed_thumbnail: bool = True
+
+
+class UploadVideoToDbRequest(BaseModel):
+    video_base64: str
+    title: str
+    filename: str = "video.mp4"
+    aspect_ratio: Literal["16:9", "9:16", "1:1"] = "16:9"
+    voice: str = ""
+    quality: Literal["l", "m"] = "l"
+    scene_count: int = 1
+    kind: Literal["full_paper", "question_short", "lesson"] = "lesson"
+    platform: str = "youtube_16x9"
+    campaign_id: Optional[str] = None
+    campaign_name: Optional[str] = None
+    paper_title: Optional[str] = None
+    question_number: Optional[str] = None
+    chapters_text: Optional[str] = None
+    auto_thumbnail: bool = True
+    embed_thumbnail: bool = True
+
+
+class RenameVideoRequest(BaseModel):
+    title: str
+
+
+class UpsertCampaignRequest(BaseModel):
+    id: str
+    name: str
+    status: str = "completed"
+    total_papers: int = 0
+    completed_papers: int = 0
+    total_videos: int = 0
+    platforms: List[str] = []
+    config: dict = {}
+    created_at: Optional[int] = None
+
+
+def _safe_id(raw: str) -> str:
+    cleaned = re.sub(r"[^a-zA-Z0-9_-]", "", raw or "")
+    if not cleaned:
+        raise HTTPException(status_code=400, detail="Invalid identifier.")
+    return cleaned[:64]
+
+
+def _get_brand_row() -> dict:
+    with _db_connect() as conn:
+        row = conn.execute("SELECT * FROM brand_settings WHERE id = 1").fetchone()
+        if not row:
+            return {
+                "channel_name": "ManimStudio Academy",
+                "badge_text": "STEP-BY-STEP SOLVED",
+                "accent_color": "#6366f1",
+                "thumbnail_style": "bold_youtube",
+                "has_logo": False,
+                "logo_filename": None,
+                "logo_mime": None,
+                "updated_at": int(time.time() * 1000),
+            }
+        logo_fn = row["logo_filename"]
+        has_logo = bool(logo_fn and (LOGOS_DIR / logo_fn).exists())
+        return {
+            "channel_name": row["channel_name"],
+            "badge_text": row["badge_text"],
+            "accent_color": row["accent_color"],
+            "thumbnail_style": row["thumbnail_style"],
+            "has_logo": has_logo,
+            "logo_filename": logo_fn if has_logo else None,
+            "logo_mime": row["logo_mime"] if has_logo else None,
+            "updated_at": row["updated_at"],
+        }
+
+
+def _format_duration_badge(sec: float) -> str:
+    total = max(0, int(round(sec)))
+    mins, rem = divmod(total, 60)
+    hrs, mins = divmod(mins, 60)
+    if hrs > 0:
+        return f"{hrs}:{mins:02d}:{rem:02d}"
+    return f"{mins}:{rem:02d}"
+
+
+def _build_thumbnail_html(
+    *,
+    width: int,
+    height: int,
+    aspect_ratio: str,
+    title: str,
+    subtitle: str,
+    badge_text: str,
+    duration_label: str,
+    channel_name: str,
+    accent_color: str,
+    thumbnail_style: str,
+    frame_data_url: str,
+    logo_data_url: Optional[str],
+) -> str:
+    safe_title = html_lib.escape((title or "Exam Paper Solution")[:88])
+    safe_sub = html_lib.escape((subtitle or "")[:72])
+    safe_badge = html_lib.escape((badge_text or "SOLVED")[:34])
+    safe_channel = html_lib.escape((channel_name or "ManimStudio Academy")[:42])
+    safe_dur = html_lib.escape(duration_label)
+    accent = accent_color if re.match(r"^#[0-9a-fA-F]{6}$", accent_color or "") else "#6366f1"
+
+    is_vertical = aspect_ratio == "9:16"
+    is_square = aspect_ratio == "1:1"
+
+    if thumbnail_style == "clean_exam":
+        bg_css = "linear-gradient(135deg, #f8fafc 0%, #e2e8f0 100%)"
+        text_color = "#0f172a"
+        sub_color = "#334155"
+        card_border = "rgba(15,23,42,0.14)"
+        brand_bg = "rgba(255,255,255,0.92)"
+    elif thumbnail_style == "dark_studio":
+        bg_css = f"radial-gradient(circle at 18% 20%, {accent}33 0%, #090d16 55%, #020617 100%)"
+        text_color = "#f8fafc"
+        sub_color = "#cbd5e1"
+        card_border = "rgba(255,255,255,0.16)"
+        brand_bg = "rgba(15,23,42,0.86)"
+    else:
+        bg_css = f"linear-gradient(135deg, #0b1120 0%, #111827 52%, {accent}55 100%)"
+        text_color = "#ffffff"
+        sub_color = "#e2e8f0"
+        card_border = "rgba(255,255,255,0.2)"
+        brand_bg = "rgba(15,23,42,0.82)"
+
+    logo_block = (
+        f'<img src="{logo_data_url}" style="height:{64 if is_vertical else 52}px;width:auto;max-width:160px;object-fit:contain;border-radius:12px;" />'
+        if logo_data_url
+        else f'<div style="width:{52 if is_vertical else 44}px;height:{52 if is_vertical else 44}px;border-radius:12px;background:{accent};color:#fff;display:flex;align-items:center;justify-content:center;font-weight:900;font-size:{26 if is_vertical else 22}px;">{html_lib.escape((channel_name or "M")[:1].upper())}</div>'
+    )
+
+    if is_vertical:
+        layout_html = f"""
+        <div style="width:100%;height:100%;display:flex;flex-direction:column;justify-content:space-between;padding:74px 64px;box-sizing:border-box;">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:20px;">
+            <div style="display:flex;align-items:center;gap:18px;background:{brand_bg};padding:14px 24px;border-radius:20px;border:2px solid {card_border};">
+              {logo_block}
+              <div style="font-size:30px;font-weight:800;color:{text_color};letter-spacing:-0.01em;">{safe_channel}</div>
+            </div>
+            <div style="background:{accent};color:#fff;font-size:24px;font-weight:900;padding:14px 26px;border-radius:16px;letter-spacing:0.06em;text-transform:uppercase;">{safe_badge}</div>
+          </div>
+
+          <div style="margin:24px 0;">
+            <div style="font-size:66px;font-weight:900;line-height:1.12;color:{text_color};letter-spacing:-0.025em;text-shadow:0 8px 28px rgba(0,0,0,0.35);">{safe_title}</div>
+            {f'<div style="margin-top:20px;font-size:34px;font-weight:600;color:{sub_color};">{safe_sub}</div>' if safe_sub else ''}
+          </div>
+
+          <div style="position:relative;flex:1;max-height:920px;border-radius:32px;overflow:hidden;border:4px solid {accent};box-shadow:0 24px 60px rgba(0,0,0,0.45);background:#0f172a;">
+            <img src="{frame_data_url}" style="width:100%;height:100%;object-fit:cover;display:block;" />
+            <div style="position:absolute;bottom:24px;right:24px;background:rgba(2,6,23,0.88);color:#fff;font-size:28px;font-weight:800;padding:10px 22px;border-radius:14px;border:1px solid rgba(255,255,255,0.2);">{safe_dur}</div>
+          </div>
+        </div>
+        """
+    elif is_square:
+        layout_html = f"""
+        <div style="width:100%;height:100%;display:flex;flex-direction:column;justify-content:space-between;padding:52px;box-sizing:border-box;">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:16px;">
+            <div style="display:flex;align-items:center;gap:14px;background:{brand_bg};padding:10px 18px;border-radius:16px;border:2px solid {card_border};">
+              {logo_block}
+              <div style="font-size:24px;font-weight:800;color:{text_color};">{safe_channel}</div>
+            </div>
+            <div style="background:{accent};color:#fff;font-size:20px;font-weight:900;padding:10px 20px;border-radius:12px;letter-spacing:0.06em;text-transform:uppercase;">{safe_badge}</div>
+          </div>
+
+          <div style="margin:18px 0;">
+            <div style="font-size:48px;font-weight:900;line-height:1.12;color:{text_color};letter-spacing:-0.02em;">{safe_title}</div>
+            {f'<div style="margin-top:10px;font-size:24px;font-weight:600;color:{sub_color};">{safe_sub}</div>' if safe_sub else ''}
+          </div>
+
+          <div style="position:relative;height:520px;border-radius:24px;overflow:hidden;border:4px solid {accent};box-shadow:0 20px 48px rgba(0,0,0,0.4);background:#0f172a;">
+            <img src="{frame_data_url}" style="width:100%;height:100%;object-fit:cover;display:block;" />
+            <div style="position:absolute;bottom:18px;right:18px;background:rgba(2,6,23,0.88);color:#fff;font-size:22px;font-weight:800;padding:8px 18px;border-radius:12px;">{safe_dur}</div>
+          </div>
+        </div>
+        """
+    else:
+        layout_html = f"""
+        <div style="width:100%;height:100%;display:flex;align-items:stretch;gap:38px;padding:46px 52px;box-sizing:border-box;">
+          <div style="flex:1.05;display:flex;flex-direction:column;justify-content:space-between;min-width:0;">
+            <div style="display:flex;align-items:center;gap:14px;">
+              <div style="display:inline-flex;align-items:center;gap:14px;background:{brand_bg};padding:10px 18px;border-radius:16px;border:2px solid {card_border};">
+                {logo_block}
+                <div style="font-size:22px;font-weight:800;color:{text_color};">{safe_channel}</div>
+              </div>
+            </div>
+
+            <div style="margin:12px 0;">
+              <div style="display:inline-block;background:{accent};color:#fff;font-size:18px;font-weight:900;padding:8px 18px;border-radius:10px;letter-spacing:0.08em;text-transform:uppercase;margin-bottom:18px;">{safe_badge}</div>
+              <div style="font-size:50px;font-weight:900;line-height:1.1;color:{text_color};letter-spacing:-0.025em;text-shadow:0 6px 24px rgba(0,0,0,0.3);">{safe_title}</div>
+              {f'<div style="margin-top:16px;font-size:24px;font-weight:600;color:{sub_color};line-height:1.3;">{safe_sub}</div>' if safe_sub else ''}
+            </div>
+
+            <div style="display:flex;align-items:center;gap:14px;">
+              <div style="height:6px;width:90px;border-radius:999px;background:{accent};"></div>
+              <div style="font-size:19px;font-weight:700;color:{sub_color};">Full Step-by-Step Walkthrough</div>
+            </div>
+          </div>
+
+          <div style="flex:0.98;position:relative;border-radius:24px;overflow:hidden;border:4px solid {accent};box-shadow:0 24px 54px rgba(0,0,0,0.48);background:#0f172a;transform:rotate(-1.2deg);">
+            <img src="{frame_data_url}" style="width:100%;height:100%;object-fit:cover;display:block;" />
+            <div style="position:absolute;bottom:18px;right:18px;background:rgba(2,6,23,0.9);color:#fff;font-size:22px;font-weight:800;padding:8px 18px;border-radius:12px;border:1px solid rgba(255,255,255,0.2);">{safe_dur}</div>
+          </div>
+        </div>
+        """
+
+    return f"""<!DOCTYPE html>
+<html>
+<head>
+<meta charset="UTF-8">
+<style>
+  html, body {{
+    margin: 0;
+    padding: 0;
+    width: {width}px;
+    height: {height}px;
+    overflow: hidden;
+    background: {bg_css};
+    font-family: 'Noto Sans', 'DejaVu Sans', system-ui, -apple-system, sans-serif;
+  }}
+</style>
+</head>
+<body>{layout_html}</body>
+</html>"""
+
+
+async def _generate_video_thumbnail(
+    video_path: Path,
+    thumb_out: Path,
+    *,
+    title: str,
+    subtitle: str,
+    badge_text: str,
+    aspect_ratio: str,
+    duration_sec: float,
+    brand: dict,
+) -> bool:
+    """Extracts a real solved frame and renders a branded studio thumbnail with Playwright."""
+    if aspect_ratio == "9:16":
+        tw, th = 1080, 1920
+    elif aspect_ratio == "1:1":
+        tw, th = 1080, 1080
+    else:
+        tw, th = 1280, 720
+
+    with tempfile.TemporaryDirectory(prefix="manimstudio_thumb_") as tmp:
+        raw_frame = Path(tmp) / "frame.jpg"
+        seek_sec = max(0.2, min(max(0.2, duration_sec - 0.6), duration_sec * 0.55))
+        ff_cmd = [
+            "ffmpeg",
+            "-y",
+            "-ss",
+            f"{seek_sec:.2f}",
+            "-i",
+            str(video_path),
+            "-frames:v",
+            "1",
+            "-q:v",
+            "2",
+            str(raw_frame),
+        ]
+        res = await asyncio.to_thread(_run_cmd, ff_cmd, tmp, 30)
+        if res.returncode != 0 or not raw_frame.exists():
+            # Fallback to first frame
+            ff_first = ["ffmpeg", "-y", "-i", str(video_path), "-frames:v", "1", "-q:v", "2", str(raw_frame)]
+            await asyncio.to_thread(_run_cmd, ff_first, tmp, 30)
+        if not raw_frame.exists():
+            return False
+
+        frame_b64 = base64.b64encode(raw_frame.read_bytes()).decode("ascii")
+        frame_data_url = f"data:image/jpeg;base64,{frame_b64}"
+
+        logo_data_url: Optional[str] = None
+        if brand.get("has_logo") and brand.get("logo_filename"):
+            lp = LOGOS_DIR / str(brand["logo_filename"])
+            if lp.exists():
+                mime = str(brand.get("logo_mime") or "image/png")
+                logo_b64 = base64.b64encode(lp.read_bytes()).decode("ascii")
+                logo_data_url = f"data:{mime};base64,{logo_b64}"
+
+        html_doc = _build_thumbnail_html(
+            width=tw,
+            height=th,
+            aspect_ratio=aspect_ratio,
+            title=title,
+            subtitle=subtitle,
+            badge_text=badge_text or str(brand.get("badge_text") or "SOLVED"),
+            duration_label=_format_duration_badge(duration_sec),
+            channel_name=str(brand.get("channel_name") or "ManimStudio Academy"),
+            accent_color=str(brand.get("accent_color") or "#6366f1"),
+            thumbnail_style=str(brand.get("thumbnail_style") or "bold_youtube"),
+            frame_data_url=frame_data_url,
+            logo_data_url=logo_data_url,
+        )
+
+        try:
+            from playwright.async_api import async_playwright
+
+            async with async_playwright() as pw:
+                browser = await pw.chromium.launch(
+                    headless=True,
+                    args=["--no-sandbox", "--disable-dev-shm-usage", "--disable-gpu"],
+                )
+                context = await browser.new_context(
+                    viewport={"width": tw, "height": th},
+                    device_scale_factor=1,
+                    offline=True,
+                )
+                page = await context.new_page()
+                try:
+                    await page.set_content(html_doc, wait_until="load", timeout=10_000)
+                    await page.screenshot(path=str(thumb_out), type="jpeg", quality=90)
+                finally:
+                    await page.close()
+                    await context.close()
+                    await browser.close()
+            return thumb_out.exists()
+        except Exception:
+            shutil.copyfile(raw_frame, thumb_out)
+            return thumb_out.exists()
+
+
+async def _embed_thumbnail_in_mp4(src_mp4: Path, thumb_jpg: Path, dest_mp4: Path) -> None:
+    """Embeds thumb_jpg directly into MP4 cover art (attached_pic) with faststart."""
+    if not thumb_jpg.exists():
+        shutil.copyfile(src_mp4, dest_mp4)
+        return
+    cmd = [
+        "ffmpeg",
+        "-y",
+        "-i",
+        str(src_mp4),
+        "-i",
+        str(thumb_jpg),
+        "-map",
+        "0:v:0",
+        "-map",
+        "0:a?",
+        "-map",
+        "1:v:0",
+        "-c:v:0",
+        "copy",
+        "-c:a",
+        "copy",
+        "-c:v:1",
+        "mjpeg",
+        "-disposition:v:1",
+        "attached_pic",
+        "-movflags",
+        "+faststart",
+        str(dest_mp4),
+    ]
+    res = await asyncio.to_thread(_run_cmd, cmd, str(dest_mp4.parent), 60)
+    if res.returncode != 0 or not dest_mp4.exists() or dest_mp4.stat().st_size < 1024:
+        shutil.copyfile(src_mp4, dest_mp4)
+
+
+def _row_to_video_dict(row: sqlite3.Row) -> dict:
+    return {
+        "id": row["id"],
+        "title": row["title"],
+        "filename": row["filename"],
+        "aspectRatio": row["aspect_ratio"],
+        "voice": row["voice"],
+        "quality": row["quality"],
+        "sceneCount": row["scene_count"],
+        "sizeBytes": row["size_bytes"],
+        "durationSec": row["duration_sec"],
+        "kind": row["kind"],
+        "platform": row["platform"],
+        "campaignId": row["campaign_id"],
+        "campaignName": row["campaign_name"],
+        "paperTitle": row["paper_title"],
+        "questionNumber": row["question_number"],
+        "chaptersText": row["chapters_text"],
+        "hasThumbnail": bool(row["thumb_file"] and (THUMBS_DIR / row["thumb_file"]).exists()),
+        "storageBackend": "dokploy_db",
+        "createdAt": row["created_at"],
+    }
+
+
+@app.get("/db/brand")
+def get_brand_settings():
+    return JSONResponse(_get_brand_row())
+
+
+@app.post("/db/brand")
+def update_brand_settings(req: BrandUpdateRequest):
+    now_ms = int(time.time() * 1000)
+    accent = req.accent_color if re.match(r"^#[0-9a-fA-F]{6}$", req.accent_color or "") else "#6366f1"
+    with _db_connect() as conn:
+        conn.execute(
+            """
+            UPDATE brand_settings
+            SET channel_name = ?, badge_text = ?, accent_color = ?, thumbnail_style = ?, updated_at = ?
+            WHERE id = 1
+            """,
+            (
+                (req.channel_name or "ManimStudio Academy").strip()[:80],
+                (req.badge_text or "STEP-BY-STEP SOLVED").strip()[:48],
+                accent,
+                req.thumbnail_style,
+                now_ms,
+            ),
+        )
+        conn.commit()
+    return JSONResponse(_get_brand_row())
+
+
+@app.post("/db/brand/logo")
+def upload_brand_logo(req: BrandLogoUploadRequest):
+    raw = (req.data_url or "").strip()
+    m = re.match(r"^data:(image/(?:png|jpeg|jpg|webp|svg\+xml));base64,([A-Za-z0-9+/=\s]+)$", raw)
+    if not m:
+        raise HTTPException(status_code=422, detail="Logo must be a valid PNG, JPG, WebP, or SVG data URL.")
+    mime = m.group(1)
+    ext_map = {
+        "image/png": "png",
+        "image/jpeg": "jpg",
+        "image/jpg": "jpg",
+        "image/webp": "webp",
+        "image/svg+xml": "svg",
+    }
+    ext = ext_map.get(mime, "png")
+    try:
+        img_bytes = base64.b64decode(m.group(2))
+    except Exception as exc:
+        raise HTTPException(status_code=422, detail=f"Invalid base64 logo payload: {exc}")
+    if len(img_bytes) > 5 * 1024 * 1024:
+        raise HTTPException(status_code=413, detail="Logo file exceeds 5 MB limit.")
+
+    # Remove old logos
+    for old in LOGOS_DIR.glob("brand_logo.*"):
+        old.unlink(missing_ok=True)
+    filename = f"brand_logo.{ext}"
+    (LOGOS_DIR / filename).write_bytes(img_bytes)
+    now_ms = int(time.time() * 1000)
+    with _db_connect() as conn:
+        conn.execute(
+            "UPDATE brand_settings SET logo_filename = ?, logo_mime = ?, updated_at = ? WHERE id = 1",
+            (filename, mime, now_ms),
+        )
+        conn.commit()
+    return JSONResponse(_get_brand_row())
+
+
+@app.get("/db/brand/logo")
+def get_brand_logo():
+    brand = _get_brand_row()
+    if not brand.get("has_logo") or not brand.get("logo_filename"):
+        raise HTTPException(status_code=404, detail="No channel logo uploaded.")
+    p = LOGOS_DIR / str(brand["logo_filename"])
+    return FileResponse(
+        path=p,
+        media_type=str(brand.get("logo_mime") or "image/png"),
+        headers={"Cache-Control": "no-cache"},
+    )
+
+
+@app.delete("/db/brand/logo")
+def delete_brand_logo():
+    for old in LOGOS_DIR.glob("brand_logo.*"):
+        old.unlink(missing_ok=True)
+    now_ms = int(time.time() * 1000)
+    with _db_connect() as conn:
+        conn.execute(
+            "UPDATE brand_settings SET logo_filename = NULL, logo_mime = NULL, updated_at = ? WHERE id = 1",
+            (now_ms,),
+        )
+        conn.commit()
+    return JSONResponse(_get_brand_row())
+
+
+@app.get("/db/videos")
+def list_db_videos(
+    campaign_id: Optional[str] = Query(default=None),
+    kind: Optional[str] = Query(default=None),
+    platform: Optional[str] = Query(default=None),
+):
+    clauses: List[str] = []
+    params: List[object] = []
+    if campaign_id:
+        clauses.append("campaign_id = ?")
+        params.append(campaign_id)
+    if kind:
+        clauses.append("kind = ?")
+        params.append(kind)
+    if platform:
+        clauses.append("platform = ?")
+        params.append(platform)
+    where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+    with _db_connect() as conn:
+        rows = conn.execute(
+            f"SELECT * FROM saved_videos {where_sql} ORDER BY created_at DESC",
+            params,
+        ).fetchall()
+    return JSONResponse({"videos": [_row_to_video_dict(r) for r in rows]})
+
+
+async def _persist_mp4_to_db(
+    *,
+    src_mp4: Path,
+    title: str,
+    filename: str,
+    aspect_ratio: str,
+    voice: str,
+    quality: str,
+    scene_count: int,
+    kind: str,
+    platform: str,
+    campaign_id: Optional[str],
+    campaign_name: Optional[str],
+    paper_title: Optional[str],
+    question_number: Optional[str],
+    chapters_text: Optional[str],
+    auto_thumbnail: bool,
+    embed_thumbnail: bool,
+) -> dict:
+    video_id = f"vid_{uuid.uuid4().hex[:16]}"
+    video_file = f"{video_id}.mp4"
+    thumb_file = f"{video_id}.jpg"
+    dest_video = VIDEOS_DIR / video_file
+    dest_thumb = THUMBS_DIR / thumb_file
+
+    duration_sec = _probe_duration(src_mp4)
+    has_thumb = False
+
+    if auto_thumbnail:
+        brand = _get_brand_row()
+        badge = (
+            f"{question_number} SHORT"
+            if kind == "question_short" and question_number
+            else ("FULL PAPER SOLVED" if kind == "full_paper" else str(brand.get("badge_text") or "SOLVED"))
+        )
+        subtitle = paper_title or campaign_name or ""
+        if subtitle.strip().lower() == title.strip().lower():
+            subtitle = f"{scene_count} Questions Explained" if scene_count > 1 else ""
+        has_thumb = await _generate_video_thumbnail(
+            src_mp4,
+            dest_thumb,
+            title=title,
+            subtitle=subtitle,
+            badge_text=badge,
+            aspect_ratio=aspect_ratio,
+            duration_sec=duration_sec,
+            brand=brand,
+        )
+
+    if has_thumb and embed_thumbnail:
+        await _embed_thumbnail_in_mp4(src_mp4, dest_thumb, dest_video)
+    else:
+        shutil.copyfile(src_mp4, dest_video)
+
+    size_bytes = dest_video.stat().st_size if dest_video.exists() else 0
+    created_at = int(time.time() * 1000)
+
+    with _db_connect() as conn:
+        conn.execute(
+            """
+            INSERT INTO saved_videos (
+                id, title, filename, aspect_ratio, voice, quality, scene_count,
+                size_bytes, duration_sec, kind, platform, campaign_id, campaign_name,
+                paper_title, question_number, chapters_text, video_file, thumb_file, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                video_id,
+                (title or "Untitled Video").strip()[:160],
+                (filename or f"{video_id}.mp4").strip()[:180],
+                aspect_ratio,
+                (voice or "")[:120],
+                quality,
+                max(1, int(scene_count)),
+                size_bytes,
+                round(duration_sec, 2),
+                kind,
+                (platform or "youtube_16x9")[:48],
+                campaign_id,
+                campaign_name,
+                paper_title,
+                question_number,
+                chapters_text,
+                video_file,
+                thumb_file if has_thumb else None,
+                created_at,
+            ),
+        )
+        conn.commit()
+        row = conn.execute("SELECT * FROM saved_videos WHERE id = ?", (video_id,)).fetchone()
+    return _row_to_video_dict(row)
+
+
+@app.post("/db/videos/save-from-clip")
+async def save_clip_to_db(req: SaveClipToDbRequest):
+    safe_clip = "".join(ch for ch in req.clip_id if ch.isalnum() or ch == "_")
+    src_mp4 = CLIPS_DIR / f"{safe_clip}.mp4"
+    if not src_mp4.exists():
+        raise HTTPException(status_code=404, detail=f"Rendered clip '{safe_clip}' not found on server.")
+    record = await _persist_mp4_to_db(
+        src_mp4=src_mp4,
+        title=req.title,
+        filename=req.filename,
+        aspect_ratio=req.aspect_ratio,
+        voice=req.voice,
+        quality=req.quality,
+        scene_count=req.scene_count,
+        kind=req.kind,
+        platform=req.platform,
+        campaign_id=req.campaign_id,
+        campaign_name=req.campaign_name,
+        paper_title=req.paper_title,
+        question_number=req.question_number,
+        chapters_text=req.chapters_text,
+        auto_thumbnail=req.auto_thumbnail,
+        embed_thumbnail=req.embed_thumbnail,
+    )
+    return JSONResponse({"video": record})
+
+
+@app.post("/db/videos/upload")
+async def upload_video_to_db(req: UploadVideoToDbRequest):
+    try:
+        raw_bytes = base64.b64decode(req.video_base64.strip())
+    except Exception as exc:
+        raise HTTPException(status_code=422, detail=f"Invalid base64 MP4 upload: {exc}")
+    if not raw_bytes:
+        raise HTTPException(status_code=422, detail="Uploaded video payload is empty.")
+    with tempfile.TemporaryDirectory(prefix="manimstudio_upload_") as tmp:
+        src_mp4 = Path(tmp) / "uploaded.mp4"
+        src_mp4.write_bytes(raw_bytes)
+        record = await _persist_mp4_to_db(
+            src_mp4=src_mp4,
+            title=req.title,
+            filename=req.filename,
+            aspect_ratio=req.aspect_ratio,
+            voice=req.voice,
+            quality=req.quality,
+            scene_count=req.scene_count,
+            kind=req.kind,
+            platform=req.platform,
+            campaign_id=req.campaign_id,
+            campaign_name=req.campaign_name,
+            paper_title=req.paper_title,
+            question_number=req.question_number,
+            chapters_text=req.chapters_text,
+            auto_thumbnail=req.auto_thumbnail,
+            embed_thumbnail=req.embed_thumbnail,
+        )
+    return JSONResponse({"video": record})
+
+
+@app.patch("/db/videos/{video_id}")
+def rename_db_video(video_id: str, req: RenameVideoRequest):
+    vid = _safe_id(video_id)
+    clean_title = (req.title or "").strip()[:160]
+    if not clean_title:
+        raise HTTPException(status_code=422, detail="Title cannot be empty.")
+    with _db_connect() as conn:
+        cur = conn.execute("UPDATE saved_videos SET title = ? WHERE id = ?", (clean_title, vid))
+        conn.commit()
+        if cur.rowcount == 0:
+            raise HTTPException(status_code=404, detail="Video not found in database.")
+        row = conn.execute("SELECT * FROM saved_videos WHERE id = ?", (vid,)).fetchone()
+    return JSONResponse({"video": _row_to_video_dict(row)})
+
+
+@app.delete("/db/videos/{video_id}")
+def delete_db_video(video_id: str):
+    vid = _safe_id(video_id)
+    with _db_connect() as conn:
+        row = conn.execute("SELECT video_file, thumb_file FROM saved_videos WHERE id = ?", (vid,)).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="Video not found in database.")
+        conn.execute("DELETE FROM saved_videos WHERE id = ?", (vid,))
+        conn.commit()
+    if row["video_file"]:
+        (VIDEOS_DIR / row["video_file"]).unlink(missing_ok=True)
+    if row["thumb_file"]:
+        (THUMBS_DIR / row["thumb_file"]).unlink(missing_ok=True)
+    return JSONResponse({"deleted": True, "id": vid})
+
+
+@app.delete("/db/videos")
+def clear_all_db_videos():
+    with _db_connect() as conn:
+        rows = conn.execute("SELECT video_file, thumb_file FROM saved_videos").fetchall()
+        conn.execute("DELETE FROM saved_videos")
+        conn.commit()
+    for row in rows:
+        if row["video_file"]:
+            (VIDEOS_DIR / row["video_file"]).unlink(missing_ok=True)
+        if row["thumb_file"]:
+            (THUMBS_DIR / row["thumb_file"]).unlink(missing_ok=True)
+    return JSONResponse({"cleared": True, "deleted_count": len(rows)})
+
+
+@app.get("/db/videos/{video_id}/stream")
+def stream_db_video(video_id: str):
+    vid = _safe_id(video_id)
+    with _db_connect() as conn:
+        row = conn.execute("SELECT video_file, filename FROM saved_videos WHERE id = ?", (vid,)).fetchone()
+    if not row:
+        raise HTTPException(status_code=404, detail="Video not found in database.")
+    p = VIDEOS_DIR / row["video_file"]
+    if not p.exists():
+        raise HTTPException(status_code=404, detail="Video file missing from Dokploy storage volume.")
+    return FileResponse(path=p, media_type="video/mp4", filename=row["filename"] or f"{vid}.mp4")
+
+
+@app.get("/db/videos/{video_id}/thumbnail")
+def get_db_video_thumbnail(video_id: str):
+    vid = _safe_id(video_id)
+    with _db_connect() as conn:
+        row = conn.execute("SELECT thumb_file FROM saved_videos WHERE id = ?", (vid,)).fetchone()
+    if not row or not row["thumb_file"]:
+        raise HTTPException(status_code=404, detail="Thumbnail not found.")
+    p = THUMBS_DIR / row["thumb_file"]
+    if not p.exists():
+        raise HTTPException(status_code=404, detail="Thumbnail file missing.")
+    return FileResponse(path=p, media_type="image/jpeg", filename=f"{vid}-thumbnail.jpg")
+
+
+@app.get("/db/campaigns")
+def list_db_campaigns():
+    with _db_connect() as conn:
+        rows = conn.execute("SELECT * FROM campaigns ORDER BY updated_at DESC").fetchall()
+    out = []
+    for r in rows:
+        try:
+            platforms = json.loads(r["platforms_json"] or "[]")
+        except Exception:
+            platforms = []
+        try:
+            cfg = json.loads(r["config_json"] or "{}")
+        except Exception:
+            cfg = {}
+        out.append(
+            {
+                "id": r["id"],
+                "name": r["name"],
+                "status": r["status"],
+                "totalPapers": r["total_papers"],
+                "completedPapers": r["completed_papers"],
+                "totalVideos": r["total_videos"],
+                "platforms": platforms,
+                "config": cfg,
+                "createdAt": r["created_at"],
+                "updatedAt": r["updated_at"],
+            }
+        )
+    return JSONResponse({"campaigns": out})
+
+
+@app.post("/db/campaigns")
+def upsert_db_campaign(req: UpsertCampaignRequest):
+    cid = _safe_id(req.id)
+    now_ms = int(time.time() * 1000)
+    created_at = req.created_at or now_ms
+    with _db_connect() as conn:
+        conn.execute(
+            """
+            INSERT INTO campaigns (
+                id, name, status, total_papers, completed_papers, total_videos,
+                platforms_json, config_json, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(id) DO UPDATE SET
+                name = excluded.name,
+                status = excluded.status,
+                total_papers = excluded.total_papers,
+                completed_papers = excluded.completed_papers,
+                total_videos = excluded.total_videos,
+                platforms_json = excluded.platforms_json,
+                config_json = excluded.config_json,
+                updated_at = excluded.updated_at
+            """,
+            (
+                cid,
+                (req.name or "Paper Campaign").strip()[:140],
+                (req.status or "completed")[:32],
+                max(0, int(req.total_papers)),
+                max(0, int(req.completed_papers)),
+                max(0, int(req.total_videos)),
+                json.dumps(req.platforms or []),
+                json.dumps(req.config or {}),
+                created_at,
+                now_ms,
+            ),
+        )
+        conn.commit()
+    return JSONResponse({"saved": True, "id": cid})
+
+
+@app.delete("/db/campaigns/{campaign_id}")
+def delete_db_campaign(campaign_id: str):
+    cid = _safe_id(campaign_id)
+    with _db_connect() as conn:
+        conn.execute("DELETE FROM campaigns WHERE id = ?", (cid,))
+        conn.commit()
+    return JSONResponse({"deleted": True, "id": cid})
+

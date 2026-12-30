@@ -34,9 +34,11 @@ services:
     environment:
       - MAX_CONCURRENT_RENDERS=${MAX_CONCURRENT_RENDERS:-2}
       - CLIP_TTL_SECONDS=${CLIP_TTL_SECONDS:-7200}
+      - DATA_DIR=/app/data
       - CORS_ORIGINS=*
     volumes:
       - manim_clips:/tmp/manimstudio_clips
+      - manim_data:/app/data
     healthcheck:
       test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
       interval: 30s
@@ -46,3 +48,4 @@ services:
 
 volumes:
   manim_clips:
+  manim_data:

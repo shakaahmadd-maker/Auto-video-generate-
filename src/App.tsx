@@ -7,29 +7,43 @@ import { HistoryTab } from "./components/HistoryTab";
 import { BackendSetupTab } from "./components/BackendSetupTab";
 import { BatchQueueTab } from "./components/BatchQueueTab";
 import { SavedVideosTab } from "./components/SavedVideosTab";
+import { CampaignsTab } from "./components/CampaignsTab";
 import {
   PdfPaperSolverTab,
   type SolvedPaperProgress,
 } from "./components/PdfPaperSolverTab";
 import { VideoEditorTab } from "./components/VideoEditorTab";
 import {
-  clearSavedVideos,
-  deleteSavedVideo,
-  getSavedVideoBlob,
-  listSavedVideos,
-  renameSavedVideo,
-  saveVideoToLibrary,
-} from "./utils/videoLibrary";
+  clearAllDokployVideos,
+  deleteDokployBrandLogo,
+  deleteDokployCampaign,
+  deleteDokployVideo,
+  getDokployBrand,
+  getDokployVideoStreamUrl,
+  listDokployCampaigns,
+  listDokployVideos,
+  renameDokployVideo,
+  saveClipToDokployDb,
+  saveDokployBrand,
+  uploadBlobToDokployDb,
+  uploadDokployBrandLogo,
+  upsertDokployCampaign,
+} from "./utils/dokployDb";
 import {
   cropRegionFromPageImage,
   isValidBoundingBox,
   renderPaperFileToPageImages,
 } from "./utils/pdfPageRenderer";
 import {
+  PLATFORM_EXPORT_OPTIONS,
   SPEAKER_PERSONA_OPTIONS,
   VOICE_OPTIONS,
   type AspectRatio,
   type BatchQueueItem,
+  type BrandSettings,
+  type CampaignPaperItem,
+  type CampaignRecord,
+  type CampaignRunProgress,
   type ConnectionStatus,
   type DirectPdfCameraMode,
   type EngineMode,
@@ -42,6 +56,7 @@ import {
   type PaperStyle,
   type ParsedPaperData,
   type PenStyle,
+  type PlatformExportKey,
   type RenderEngine,
   type RenderQuality,
   type RenderResult,
@@ -55,6 +70,7 @@ import {
   type StudioMode,
   type StudioTheme,
   type TeachingTemplate,
+  type ThumbnailStyle,
   type VideoLength,
   type VisualEngine,
   type VoiceEngine,
@@ -483,31 +499,88 @@ export default function App() {
   const [solvePaperError, setSolvePaperError] = useState<string | null>(null);
   const [solveProgress, setSolveProgress] = useState<SolvedPaperProgress | null>(null);
 
+  // Dokploy SQLite Database, Channel Branding & Automated Multi-Paper Campaign State
+  const [dokployDbError, setDokployDbError] = useState<string | null>(null);
+  const [brandSettings, setBrandSettings] = useState<BrandSettings>({
+    channelName: "ManimStudio Academy",
+    badgeText: "STEP-BY-STEP SOLVED",
+    accentColor: "#6366f1",
+    thumbnailStyle: "bold_youtube",
+    hasLogo: false,
+    updatedAt: Date.now(),
+  });
+  const [brandSaving, setBrandSaving] = useState(false);
+  const [brandError, setBrandError] = useState<string | null>(null);
+
+  const [campaignName, setCampaignName] = useState("");
+  const [campaignPaperQueue, setCampaignPaperQueue] = useState<CampaignPaperItem[]>([]);
+  const [campaignSelectedPlatforms, setCampaignSelectedPlatforms] = useState<PlatformExportKey[]>([
+    "full_youtube_16x9",
+    "short_reels_9x16",
+  ]);
+  const [campaignAutoThumbnail, setCampaignAutoThumbnail] = useState(true);
+  const [campaignHistory, setCampaignHistory] = useState<CampaignRecord[]>([]);
+  const [campaignFilterId, setCampaignFilterId] = useState<string | null>(null);
+  const [campaignRunProgress, setCampaignRunProgress] = useState<CampaignRunProgress>({
+    active: false,
+    paused: false,
+    campaignId: "",
+    campaignName: "",
+    paperIndex: 0,
+    totalPapers: 0,
+    activePaperName: "",
+    activeQuestionLabel: "",
+    activeFormatLabel: "",
+    videosSaved: 0,
+    statusMessage: "",
+  });
+
   const topicInputRef = useRef<HTMLTextAreaElement | null>(null);
   const renderAbortRef = useRef<AbortController | null>(null);
   const batchAbortRef = useRef<AbortController | null>(null);
   const paperSolveAbortRef = useRef<AbortController | null>(null);
+  const campaignAbortRef = useRef<AbortController | null>(null);
+  const campaignPausedRef = useRef<boolean>(false);
   const blobUrlRef = useRef<string | null>(null);
   const latestRenderBlobRef = useRef<Blob | null>(null);
   const audioPreviewRef = useRef<HTMLAudioElement | null>(null);
 
-  // Load persisted Saved Videos metadata from IndexedDB on mount
+  // Sync videos, channel logo branding, and campaign history exclusively from Dokploy SQLite DB (NO browser storage)
+  const refreshDokployLibrary = async (targetUrl?: string) => {
+    const base = normalizeUrl(targetUrl ?? backendUrl);
+    if (!base) {
+      setIsLoadingSavedVideos(false);
+      return;
+    }
+    setIsLoadingSavedVideos(true);
+    setDokployDbError(null);
+    try {
+      const [videosList, brand, campaignsList] = await Promise.all([
+        listDokployVideos(base),
+        getDokployBrand(base).catch(() => null),
+        listDokployCampaigns(base).catch(() => [] as CampaignRecord[]),
+      ]);
+      setSavedVideos(videosList);
+      if (brand) setBrandSettings(brand);
+      setCampaignHistory(campaignsList);
+    } catch (err) {
+      setDokployDbError(
+        err instanceof Error
+          ? err.message
+          : "Could not load videos from Dokploy SQLite database. Ensure renderer v5.0.0 is deployed."
+      );
+    } finally {
+      setIsLoadingSavedVideos(false);
+    }
+  };
+
   useEffect(() => {
-    let cancelled = false;
-    listSavedVideos()
-      .then((items) => {
-        if (!cancelled) setSavedVideos(items);
-      })
-      .catch(() => {
-        // IndexedDB unavailable in restricted browsing context
-      })
-      .finally(() => {
-        if (!cancelled) setIsLoadingSavedVideos(false);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, []);
+    if (connectionStatus.state === "connected") {
+      void refreshDokployLibrary(backendUrl);
+    } else {
+      setIsLoadingSavedVideos(false);
+    }
+  }, [connectionStatus.state, backendUrl]);
 
   // Sync Day / Night theme class on <html> and persist preference
   useEffect(() => {
@@ -542,18 +615,22 @@ export default function App() {
         const info = await res.json().catch(() => ({}));
         if (cancelled || info?.status !== "ok") return;
         setBackendUrl("/api/renderer");
+        const caps: string[] = Array.isArray(info?.capabilities) ? info.capabilities : [];
+        const hasDb = caps.includes("sqlite_database");
         const packs: string[] = [];
         if (info?.science_packs?.manim_physics) packs.push("Physics");
         if (info?.science_packs?.rdkit) packs.push("RDKit");
         if (info?.science_packs?.scipy) packs.push("SciPy");
         setConnectionStatus({
           state: "connected",
-          message:
-            packs.length > 0
+          message: hasDb
+            ? "Connected — v5.0 Studio Engine + Dokploy SQLite DB ready"
+            : packs.length > 0
               ? `Connected — Built-in Docker Renderer ready (${packs.join(", ")} + SVG)`
               : "Connected — Built-in Docker Renderer ready",
           supportsMultiScene: true,
           supportsPhase2: true,
+          supportsDatabase: hasDb,
           checkedAt: new Date().toISOString(),
         });
       })
@@ -668,23 +745,27 @@ export default function App() {
         let capsMessage = `Connected — Backend healthy (${response.status} OK)`;
         let supportsMulti = false;
         let supportsPhase2 = false;
+        let supportsDatabase = false;
         try {
           const info = await response.json();
           const caps: string[] = Array.isArray(info?.capabilities) ? info.capabilities : [];
           supportsMulti = caps.includes("multi_scene");
           supportsPhase2 = caps.includes("phase2_science_packs");
+          supportsDatabase = caps.includes("sqlite_database");
           const supportsHybrid = caps.includes("hybrid_motion_html");
           const supportsPaperTutor = caps.includes("beat_synced_paper_tutor");
 
-          if (supportsPaperTutor) {
+          if (supportsDatabase) {
+            capsMessage = "Connected — v5.0 Studio Engine + Dokploy SQLite DB & Auto-Thumbnails ready";
+          } else if (supportsPaperTutor) {
             const hasPlaywright = info?.tools?.playwright !== false;
             capsMessage = hasPlaywright
-              ? "Connected — v4.1 Hybrid & Real Paper Engine ready (Beat-Synced)"
+              ? "Connected — v4.2 Engine ready (redeploy v5.0 for Dokploy SQLite DB & Thumbnails)"
               : "Connected — v4.1 API (redeploy Dockerfile with Playwright)";
           } else if (supportsHybrid) {
             const hasPlaywright = info?.tools?.playwright !== false;
             capsMessage = hasPlaywright
-              ? "Connected — v4.0 Hybrid Engine ready (update to v4.1 for beat-synced paper audio)"
+              ? "Connected — v4.0 Hybrid Engine ready (update to v5.0 for Dokploy DB)"
               : "Connected — v4.0 Hybrid API (redeploy Dockerfile with Playwright for Motion HTML)";
           } else if (supportsPhase2) {
             const packs: string[] = [];
@@ -706,6 +787,7 @@ export default function App() {
           message: capsMessage,
           supportsMultiScene: supportsMulti,
           supportsPhase2,
+          supportsDatabase,
           checkedAt: new Date().toISOString(),
         });
       } else {
@@ -1243,22 +1325,24 @@ export default function App() {
   const handleSaveEditedVideoToLibrary = async (
     title: string,
     blob: Blob,
-    durationSec: number
+    _durationSec: number
   ) => {
-    const item: SavedVideoItem = {
-      id: createId("vid"),
-      title: title.trim() || "Edited Video",
-      topic: title.trim() || "AI Video Editor Export",
-      subject,
+    const base = normalizeUrl(backendUrl);
+    if (!base) {
+      throw new Error("Connect your Dokploy backend first to save videos to the database.");
+    }
+    const cleanTitle = title.trim() || "Edited Video";
+    const saved = await uploadBlobToDokployDb(base, blob, {
+      title: cleanTitle,
+      filename: `${cleanTitle.replace(/[^a-z0-9-_]+/gi, "-").toLowerCase()}.mp4`,
+      aspectRatio,
       voice,
       quality,
-      aspectRatio,
       sceneCount: 1,
-      fileSizeBytes: blob.size,
-      renderDurationMs: Math.max(0, Math.round(durationSec * 1000)),
-      savedAt: new Date().toISOString(),
-    };
-    const saved = await saveVideoToLibrary(item, blob);
+      kind: "lesson",
+      autoThumbnail: campaignAutoThumbnail,
+      embedThumbnail: campaignAutoThumbnail,
+    });
     setSavedVideos((prev) => [saved, ...prev.filter((v) => v.id !== saved.id)]);
   };
 
@@ -1869,28 +1953,25 @@ export default function App() {
 
       let savedVideoId: string | undefined;
       try {
-        const videoRecord: SavedVideoItem = {
-          id: createId("vid"),
-          title:
-            sceneIdxForError !== null && scenes[sceneIdxForError]
-              ? `${lessonTitle || topic || "Lesson"} — ${scenes[sceneIdxForError].title}`
-              : lessonTitle || topic || "Rendered Explainer Video",
-          topic: topic || lessonTitle || "",
-          projectId: activeProjectId ?? undefined,
-          subject,
+        const videoTitle =
+          sceneIdxForError !== null && scenes[sceneIdxForError]
+            ? `${lessonTitle || topic || "Lesson"} — ${scenes[sceneIdxForError].title}`
+            : lessonTitle || topic || "Rendered Explainer Video";
+        const saved = await uploadBlobToDokployDb(base, blob, {
+          title: videoTitle,
+          filename: `${videoTitle.replace(/[^a-z0-9-_]+/gi, "-").toLowerCase().slice(0, 80)}.mp4`,
+          aspectRatio,
           voice: effectiveVoice,
           quality,
-          aspectRatio,
           sceneCount: 1,
-          fileSizeBytes: blob.size,
-          renderDurationMs: durationMs,
-          savedAt: renderedAt,
-        };
-        await saveVideoToLibrary(videoRecord, blob);
-        savedVideoId = videoRecord.id;
-        setSavedVideos((prev) => [videoRecord, ...prev]);
+          kind: "lesson",
+          autoThumbnail: campaignAutoThumbnail,
+          embedThumbnail: campaignAutoThumbnail,
+        });
+        savedVideoId = saved.id;
+        setSavedVideos((prev) => [saved, ...prev.filter((v) => v.id !== saved.id)]);
       } catch {
-        // Non-fatal: video is still playable and downloadable immediately
+        // Non-fatal: video is still playable immediately even if renderer is < v5.0
       }
 
       replaceBlobUrl({
@@ -2113,25 +2194,22 @@ export default function App() {
 
       let savedVideoId: string | undefined;
       try {
-        const videoRecord: SavedVideoItem = {
-          id: createId("vid"),
-          title: lessonTitle || topic || "Rendered Lesson Video",
-          topic: topic || lessonTitle || "",
-          projectId: activeProjectId ?? undefined,
-          subject,
+        const videoTitle = lessonTitle || topic || "Rendered Lesson Video";
+        const saved = await uploadBlobToDokployDb(base, blob, {
+          title: videoTitle,
+          filename: `${videoTitle.replace(/[^a-z0-9-_]+/gi, "-").toLowerCase().slice(0, 80)}.mp4`,
+          aspectRatio,
           voice,
           quality,
-          aspectRatio,
           sceneCount: clipIds.length,
-          fileSizeBytes: blob.size,
-          renderDurationMs: durationMs,
-          savedAt: renderedAt,
-        };
-        await saveVideoToLibrary(videoRecord, blob);
-        savedVideoId = videoRecord.id;
-        setSavedVideos((prev) => [videoRecord, ...prev]);
+          kind: "lesson",
+          autoThumbnail: campaignAutoThumbnail,
+          embedThumbnail: campaignAutoThumbnail,
+        });
+        savedVideoId = saved.id;
+        setSavedVideos((prev) => [saved, ...prev.filter((v) => v.id !== saved.id)]);
       } catch {
-        // Non-fatal: video is still playable and downloadable immediately
+        // Non-fatal: video is still playable immediately even if renderer is < v5.0
       }
 
       replaceBlobUrl({
@@ -2536,26 +2614,23 @@ export default function App() {
           setHistory((prev) => [histItem, ...prev].slice(0, 50));
         }
 
-        // Auto-save completed sequential queue video into persistent Saved Videos library
+        // Auto-save completed sequential queue video permanently into Dokploy SQLite database
         try {
-          const videoRecord: SavedVideoItem = {
-            id: createId("vid"),
-            title: lessonTitleStr || proj.topic || "Queued Lesson Video",
-            topic: proj.topic,
-            projectId: linkedProjectId,
-            subject: itemSubject,
+          const videoTitle = lessonTitleStr || proj.topic || "Queued Lesson Video";
+          const saved = await uploadBlobToDokployDb(base, blob, {
+            title: videoTitle,
+            filename: `${videoTitle.replace(/[^a-z0-9-_]+/gi, "-").toLowerCase().slice(0, 80)}.mp4`,
+            aspectRatio: itemAspect,
             voice: itemVoice,
             quality: itemQuality,
-            aspectRatio: itemAspect,
             sceneCount: clipIds.length,
-            fileSizeBytes: blob.size,
-            renderDurationMs: 0,
-            savedAt: new Date().toISOString(),
-          };
-          await saveVideoToLibrary(videoRecord, blob);
-          setSavedVideos((prev) => [videoRecord, ...prev]);
+            kind: "lesson",
+            autoThumbnail: campaignAutoThumbnail,
+            embedThumbnail: campaignAutoThumbnail,
+          });
+          setSavedVideos((prev) => [saved, ...prev.filter((v) => v.id !== saved.id)]);
         } catch {
-          // Non-fatal if browser storage quota is exceeded
+          // Non-fatal if renderer is < v5.0
         }
 
         setBatchItems((prev) =>
@@ -2973,39 +3048,41 @@ export default function App() {
 
   const handleSaveCurrentRender = async () => {
     if (!renderResult || !latestRenderBlobRef.current || isSavingVideo) return;
+    const base = normalizeUrl(backendUrl);
+    if (!base) {
+      setDokployDbError("Connect your Dokploy backend first to save videos to the database.");
+      return;
+    }
     setIsSavingVideo(true);
     try {
-      const videoRecord: SavedVideoItem = {
-        id: createId("vid"),
-        title: lessonTitle || topic || "Rendered Explainer Video",
-        topic: topic || lessonTitle || "",
-        projectId: activeProjectId ?? undefined,
-        subject,
+      const videoTitle = lessonTitle || topic || "Rendered Explainer Video";
+      const saved = await uploadBlobToDokployDb(base, latestRenderBlobRef.current, {
+        title: videoTitle,
+        filename: `${videoTitle.replace(/[^a-z0-9-_]+/gi, "-").toLowerCase().slice(0, 80)}.mp4`,
+        aspectRatio: renderResult.aspectRatio,
         voice: renderResult.voice,
         quality: renderResult.quality,
-        aspectRatio: renderResult.aspectRatio,
         sceneCount: renderResult.sceneCount,
-        fileSizeBytes: renderResult.fileSizeBytes,
-        renderDurationMs: renderResult.durationMs,
-        savedAt: new Date().toISOString(),
-      };
-      await saveVideoToLibrary(videoRecord, latestRenderBlobRef.current);
-      setSavedVideos((prev) => [videoRecord, ...prev]);
-      setRenderResult((prev) => (prev ? { ...prev, savedVideoId: videoRecord.id } : prev));
+        kind: "lesson",
+        autoThumbnail: campaignAutoThumbnail,
+        embedThumbnail: campaignAutoThumbnail,
+      });
+      setSavedVideos((prev) => [saved, ...prev.filter((v) => v.id !== saved.id)]);
+      setRenderResult((prev) => (prev ? { ...prev, savedVideoId: saved.id } : prev));
     } finally {
       setIsSavingVideo(false);
     }
   };
 
   const handleRenameSavedVideo = async (id: string, nextTitle: string) => {
-    await renameSavedVideo(id, nextTitle);
-    setSavedVideos((prev) =>
-      prev.map((v) => (v.id === id ? { ...v, title: nextTitle } : v))
-    );
+    const base = normalizeUrl(backendUrl);
+    const updated = await renameDokployVideo(base, id, nextTitle);
+    setSavedVideos((prev) => prev.map((v) => (v.id === id ? updated : v)));
   };
 
   const handleDeleteSavedVideo = async (id: string) => {
-    await deleteSavedVideo(id);
+    const base = normalizeUrl(backendUrl);
+    await deleteDokployVideo(base, id);
     setSavedVideos((prev) => prev.filter((v) => v.id !== id));
     setRenderResult((prev) =>
       prev && prev.savedVideoId === id ? { ...prev, savedVideoId: undefined } : prev
@@ -3013,15 +3090,627 @@ export default function App() {
   };
 
   const handleClearSavedVideos = async () => {
-    await clearSavedVideos();
+    const base = normalizeUrl(backendUrl);
+    await clearAllDokployVideos(base);
     setSavedVideos([]);
     setRenderResult((prev) => (prev ? { ...prev, savedVideoId: undefined } : prev));
   };
 
-  const handleOpenSavedVideoProject = (projectId: string) => {
-    const found = history.find((item) => item.id === projectId);
-    if (found) {
-      handleSelectHistory(found);
+  // === DOKPLOY CHANNEL BRANDING & AUTOMATED MULTI-PAPER CAMPAIGN HANDLERS ===
+  const handleSaveBrandSettings = async (payload: {
+    channelName: string;
+    badgeText: string;
+    accentColor: string;
+    thumbnailStyle: ThumbnailStyle;
+  }) => {
+    const base = normalizeUrl(backendUrl);
+    if (!base) return;
+    setBrandSaving(true);
+    setBrandError(null);
+    try {
+      const updated = await saveDokployBrand(base, payload);
+      setBrandSettings(updated);
+    } catch (err) {
+      setBrandError(err instanceof Error ? err.message : "Failed to save brand settings.");
+    } finally {
+      setBrandSaving(false);
+    }
+  };
+
+  const handleUploadBrandLogo = async (dataUrl: string) => {
+    const base = normalizeUrl(backendUrl);
+    if (!base) throw new Error("Connect your Dokploy backend first.");
+    setBrandSaving(true);
+    setBrandError(null);
+    try {
+      const updated = await uploadDokployBrandLogo(base, dataUrl);
+      setBrandSettings(updated);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Failed to upload logo.";
+      setBrandError(msg);
+      throw err;
+    } finally {
+      setBrandSaving(false);
+    }
+  };
+
+  const handleDeleteBrandLogo = async () => {
+    const base = normalizeUrl(backendUrl);
+    if (!base) return;
+    setBrandSaving(true);
+    setBrandError(null);
+    try {
+      const updated = await deleteDokployBrandLogo(base);
+      setBrandSettings(updated);
+    } catch (err) {
+      setBrandError(err instanceof Error ? err.message : "Failed to remove logo.");
+    } finally {
+      setBrandSaving(false);
+    }
+  };
+
+  const handleAddCampaignPapers = (files: FileList | File[]) => {
+    const list = Array.from(files).filter((f) => {
+      const m = f.type || "";
+      return m === "application/pdf" || m.startsWith("image/") || f.name.toLowerCase().endsWith(".pdf");
+    });
+    if (list.length === 0) return;
+    const items: CampaignPaperItem[] = list.map((file) => ({
+      id: createId("cp"),
+      file,
+      name: file.name,
+      sizeBytes: file.size,
+      status: "queued",
+    }));
+    setCampaignPaperQueue((prev) => [...prev, ...items]);
+    if (!campaignName.trim() && list[0]) {
+      setCampaignName(list[0].name.replace(/\.[^.]+$/, "") + (list.length > 1 ? ` + ${list.length - 1} Papers` : ""));
+    }
+  };
+
+  const handleToggleCampaignPlatform = (key: PlatformExportKey) => {
+    setCampaignSelectedPlatforms((prev) =>
+      prev.includes(key) ? prev.filter((k) => k !== key) : [...prev, key]
+    );
+  };
+
+  const handleDeleteCampaignRecord = async (campaignId: string) => {
+    const base = normalizeUrl(backendUrl);
+    if (!base) return;
+    await deleteDokployCampaign(base, campaignId);
+    setCampaignHistory((prev) => prev.filter((c) => c.id !== campaignId));
+  };
+
+  const stitchClipsToClipIdOnServer = async (
+    base: string,
+    clipIds: string[],
+    signal: AbortSignal
+  ): Promise<string> => {
+    if (clipIds.length === 1) return clipIds[0];
+    const jobResp = await fetch(`${base}/jobs/stitch`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      signal,
+      body: JSON.stringify({ clip_ids: clipIds }),
+    });
+    if (!jobResp.ok) {
+      throw new Error(`Stitch job failed: ${await extractBackendError(jobResp)}`);
+    }
+    const jobData = await jobResp.json().catch(() => ({}));
+    if (typeof jobData?.job_id !== "string" || !jobData.job_id) {
+      throw new Error("Stitch job did not return a job_id.");
+    }
+    const polled = await pollRenderJob(base, jobData.job_id, signal);
+    if (!polled.ok) {
+      throw new Error(`FFmpeg Stitch Error: ${polled.error}`);
+    }
+    return polled.clipId;
+  };
+
+  const formatChapterTimestamp = (seconds: number): string => {
+    const s = Math.max(0, Math.floor(seconds));
+    const hrs = Math.floor(s / 3600);
+    const mins = Math.floor((s % 3600) / 60);
+    const rem = s % 60;
+    if (hrs > 0) {
+      return `${hrs}:${String(mins).padStart(2, "0")}:${String(rem).padStart(2, "0")}`;
+    }
+    return `${String(mins).padStart(2, "0")}:${String(rem).padStart(2, "0")}`;
+  };
+
+  const waitWhileCampaignPaused = async (signal: AbortSignal) => {
+    while (campaignPausedRef.current && !signal.aborted) {
+      await new Promise((r) => window.setTimeout(r, 350));
+    }
+  };
+
+  const handleStartCampaign = async () => {
+    const base = normalizeUrl(backendUrl);
+    if (!base || campaignPaperQueue.length === 0 || campaignSelectedPlatforms.length === 0) return;
+
+    const activeOptions = PLATFORM_EXPORT_OPTIONS.filter((o) =>
+      campaignSelectedPlatforms.includes(o.key)
+    );
+    if (activeOptions.length === 0) return;
+
+    const uniqueAspects = Array.from(new Set(activeOptions.map((o) => o.aspectRatio))) as AspectRatio[];
+    const fullFormatOptions = activeOptions.filter((o) => o.kind === "full_paper");
+    const shortFormatOptions = activeOptions.filter((o) => o.kind === "question_short");
+
+    const cid = createId("camp");
+    const campTitle = campaignName.trim() || `Exam Paper Campaign (${new Date().toLocaleDateString()})`;
+    const createdAt = Date.now();
+    const controller = new AbortController();
+    campaignAbortRef.current = controller;
+    campaignPausedRef.current = false;
+
+    const queueSnapshot = campaignPaperQueue.map((p) => ({ ...p }));
+    const totalPapers = queueSnapshot.length;
+    let completedPapers = 0;
+    let totalVideosSaved = 0;
+
+    setCampaignRunProgress({
+      active: true,
+      paused: false,
+      campaignId: cid,
+      campaignName: campTitle,
+      paperIndex: 0,
+      totalPapers,
+      activePaperName: queueSnapshot[0]?.name || "",
+      activeQuestionLabel: "",
+      activeFormatLabel: "",
+      videosSaved: 0,
+      statusMessage: "Initializing campaign in Dokploy SQLite database...",
+    });
+
+    await upsertDokployCampaign(base, {
+      id: cid,
+      name: campTitle,
+      status: "running",
+      totalPapers,
+      completedPapers: 0,
+      totalVideos: 0,
+      platforms: campaignSelectedPlatforms,
+      config: { solverEngine: paperSolverEngine, explainQuestionFirst },
+      createdAt,
+    }).catch(() => undefined);
+
+    const updatePaperStatus = (paperId: string, patch: Partial<CampaignPaperItem>) => {
+      setCampaignPaperQueue((prev) =>
+        prev.map((item) => (item.id === paperId ? { ...item, ...patch } : item))
+      );
+    };
+
+    try {
+      for (let pIdx = 0; pIdx < queueSnapshot.length; pIdx++) {
+        if (controller.signal.aborted) break;
+        await waitWhileCampaignPaused(controller.signal);
+        if (controller.signal.aborted) break;
+
+        const paperItem = queueSnapshot[pIdx];
+        if (paperItem.status === "done") {
+          completedPapers += 1;
+          continue;
+        }
+
+        let paperVideosCount = 0;
+        updatePaperStatus(paperItem.id, {
+          status: "parsing",
+          error: undefined,
+          progressText: "Extracting pages & reading exam questions...",
+        });
+        setCampaignRunProgress((prev) => ({
+          ...prev,
+          paperIndex: pIdx,
+          activePaperName: paperItem.name,
+          activeQuestionLabel: "",
+          activeFormatLabel: "",
+          statusMessage: `Parsing paper ${pIdx + 1}/${totalPapers}: ${paperItem.name}`,
+        }));
+
+        try {
+          // 1. Lazy rasterization of ONE paper at a time so 20-50 PDFs never exhaust RAM
+          const pageImages = await renderPaperFileToPageImages(paperItem.file).catch(() => [] as string[]);
+          const fileDataUrl = await new Promise<string>((resolve, reject) => {
+            const reader = new FileReader();
+            reader.onload = () => resolve(String(reader.result ?? ""));
+            reader.onerror = () => reject(new Error("Could not read PDF/image file."));
+            reader.readAsDataURL(paperItem.file);
+          });
+          const mime =
+            paperItem.file.type ||
+            (paperItem.file.name.toLowerCase().endsWith(".pdf") ? "application/pdf" : "image/png");
+
+          const parseResp = await fetch("/api/parse-paper", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            signal: controller.signal,
+            body: JSON.stringify({
+              file_base64: fileDataUrl,
+              mime_type: mime,
+              file_name: paperItem.name,
+            }),
+          });
+          const parseData = (await parseResp.json().catch(() => ({}))) as Record<string, unknown>;
+          if (!parseResp.ok) {
+            throw new Error(
+              typeof parseData.error === "string" ? parseData.error : `Failed to parse ${paperItem.name}`
+            );
+          }
+
+          const rawQuestions = Array.isArray(parseData.questions) ? parseData.questions : [];
+          if (rawQuestions.length === 0) {
+            throw new Error("No questions detected in this paper.");
+          }
+          const paperTitle =
+            typeof parseData.paper_title === "string" && parseData.paper_title.trim()
+              ? parseData.paper_title.trim()
+              : paperItem.name.replace(/\.[^.]+$/, "");
+          const paperSubject =
+            typeof parseData.subject === "string" && parseData.subject.trim()
+              ? parseData.subject.trim()
+              : subject;
+          const narrationLang = resolveNarrationLanguage(voice);
+          const isRtlScript =
+            voice.startsWith("ar-") || voice.startsWith("ur-") || voice.startsWith("fa-") || voice.startsWith("he-");
+
+          updatePaperStatus(paperItem.id, {
+            status: "solving",
+            questionCount: rawQuestions.length,
+            completedQuestions: 0,
+            progressText: `Found ${rawQuestions.length} questions — solving & exporting...`,
+          });
+
+          // Track clips per aspect ratio for full lengthy video stitching + YouTube chapters
+          const clipsByAspect: Record<AspectRatio, string[]> = {
+            "16:9": [],
+            "9:16": [],
+            "1:1": [],
+          };
+          const chapterEntriesByAspect: Record<AspectRatio, Array<{ startSec: number; label: string }>> = {
+            "16:9": [],
+            "9:16": [],
+            "1:1": [],
+          };
+          const elapsedByAspect: Record<AspectRatio, number> = {
+            "16:9": 0,
+            "9:16": 0,
+            "1:1": 0,
+          };
+
+          for (let qIdx = 0; qIdx < rawQuestions.length; qIdx++) {
+            if (controller.signal.aborted) break;
+            await waitWhileCampaignPaused(controller.signal);
+            if (controller.signal.aborted) break;
+
+            const rq = rawQuestions[qIdx] as Record<string, unknown>;
+            const qNum =
+              typeof rq.number === "string" && rq.number.trim() ? rq.number.trim() : `Q${qIdx + 1}`;
+            const qTitle =
+              typeof rq.title === "string" && rq.title.trim() ? rq.title.trim() : `Question ${qIdx + 1}`;
+            const qText = typeof rq.question_text === "string" ? rq.question_text.trim() : "";
+            const diagramDesc =
+              typeof rq.diagram_description === "string" ? rq.diagram_description.trim() : "";
+            const pageNum = Math.max(1, Math.round(Number(rq.page_number) || 1));
+            const pageImageUrl = pageImages[pageNum - 1] || pageImages[0] || "";
+            const rawBbox = rq.bounding_box as PaperBoundingBox | undefined;
+            const rawQBox = rq.question_box as PaperBoundingBox | undefined;
+
+            let croppedFigureUrl = "";
+            if (pageImageUrl && isValidBoundingBox(rawBbox)) {
+              croppedFigureUrl = (await cropRegionFromPageImage(pageImageUrl, rawBbox).catch(() => "")) || "";
+            }
+
+            const effectiveEngine: PaperSolverEngine =
+              paperSolverEngine === "direct_pdf" && !pageImageUrl ? "paper_html" : paperSolverEngine;
+
+            setCampaignRunProgress((prev) => ({
+              ...prev,
+              activeQuestionLabel: `${qNum} (${qIdx + 1}/${rawQuestions.length})`,
+              activeFormatLabel: "Solving with AI Tutor",
+              statusMessage: `Solving ${qNum}: ${qTitle}`,
+            }));
+            updatePaperStatus(paperItem.id, {
+              status: "solving",
+              completedQuestions: qIdx,
+              progressText: `Solving ${qNum} (${qIdx + 1}/${rawQuestions.length})...`,
+            });
+
+            // Solve ONCE per question!
+            const primaryAspect = uniqueAspects[0] || "16:9";
+            const solveResp = await fetch("/api/solve-paper-question", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              signal: controller.signal,
+              body: JSON.stringify({
+                paper_title: paperTitle,
+                subject: paperSubject,
+                number: qNum,
+                title: qTitle,
+                question_text: qText,
+                diagram_description: diagramDesc,
+                cropped_image_data_url: croppedFigureUrl || undefined,
+                page_image_data_url: pageImageUrl || undefined,
+                page_number: pageNum,
+                question_box: rawQBox || undefined,
+                camera_mode: paperCameraMode,
+                paper_style: paperStyle,
+                pen_style: penStyle,
+                solver_engine: effectiveEngine,
+                aspect_ratio: primaryAspect,
+                narration_language: narrationLang,
+                speaker_persona: speakerPersona,
+                custom_speaker_persona: customSpeakerPersona,
+                explain_question_first: explainQuestionFirst,
+              }),
+            });
+            const solved = (await solveResp.json().catch(() => ({}))) as Record<string, unknown>;
+            if (!solveResp.ok) {
+              throw new Error(
+                typeof solved.error === "string"
+                  ? `${qNum}: ${solved.error}`
+                  : `Failed to solve ${qNum}`
+              );
+            }
+
+            const solvedNarration = sanitizeNarrationForTts(String(solved.narration || ""));
+            const solvedBeats = Array.isArray(solved.narration_beats)
+              ? (solved.narration_beats as unknown[])
+                  .filter((b): b is string => typeof b === "string" && b.trim().length > 0)
+                  .map((b) => sanitizeNarrationForTts(b) || b)
+              : null;
+            const solvedEngine: RenderEngine =
+              solved.engine === "motion_html" ? "motion_html" : "manim";
+            const solvedCode = String(solved.manim_code || "");
+            const planData =
+              solved.plan_data && typeof solved.plan_data === "object"
+                ? (solved.plan_data as Record<string, unknown>)
+                : null;
+
+            const effectiveVoice = resolveCompatibleVoice(solvedNarration, voice);
+
+            // Synthesize external voiceover ONCE per question and reuse across all platform formats!
+            const extAudio = await synthesizeExternalAudio(
+              solvedNarration,
+              voiceEngine,
+              effectiveVoice,
+              geminiVoice,
+              voiceRate,
+              controller.signal,
+              {
+                beats: solvedEngine === "motion_html" ? solvedBeats : null,
+                speakerPersona,
+                customSpeakerPersona,
+                narrationLanguage: resolveNarrationLanguage(effectiveVoice),
+              }
+            );
+
+            // Render across every unique aspect ratio needed (16:9, 9:16, 1:1)
+            for (const ar of uniqueAspects) {
+              if (controller.signal.aborted) break;
+              await waitWhileCampaignPaused(controller.signal);
+
+              setCampaignRunProgress((prev) => ({
+                ...prev,
+                activeFormatLabel: `Rendering ${ar}`,
+                statusMessage: `Rendering ${qNum} in ${ar} format on Dokploy...`,
+              }));
+              updatePaperStatus(paperItem.id, {
+                status: "rendering",
+                progressText: `Rendering ${qNum} (${qIdx + 1}/${rawQuestions.length}) • ${ar}...`,
+              });
+
+              let codeForAspect = solvedCode;
+              if (ar !== primaryAspect && planData && solvedEngine === "motion_html") {
+                const compileResp = await fetch("/api/compile-paper-html", {
+                  method: "POST",
+                  headers: { "Content-Type": "application/json" },
+                  signal: controller.signal,
+                  body: JSON.stringify({
+                    plan_data: planData,
+                    aspect_ratio: ar,
+                    paper_title: paperTitle,
+                    question_number: qNum,
+                    question_title: qTitle,
+                    question_text: qText,
+                    paper_style: paperStyle,
+                    pen_style: penStyle,
+                    camera_mode: paperCameraMode,
+                    is_rtl: isRtlScript,
+                    page_image_data_url: pageImageUrl || undefined,
+                    cropped_image_data_url: croppedFigureUrl || undefined,
+                  }),
+                });
+                if (compileResp.ok) {
+                  const compiled = (await compileResp.json().catch(() => ({}))) as { html?: string };
+                  if (compiled.html) codeForAspect = compiled.html;
+                }
+              }
+
+              const jobResp = await fetch(`${base}/jobs/render-scene`, {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                signal: controller.signal,
+                body: JSON.stringify({
+                  narration: solvedNarration,
+                  narration_beats: solvedBeats,
+                  manim_code: codeForAspect,
+                  engine: solvedEngine,
+                  html_code: solvedEngine === "motion_html" ? codeForAspect : null,
+                  voice: effectiveVoice,
+                  voice_rate: voiceRate,
+                  voice_pitch: voicePitch,
+                  audio_base64: extAudio.audio_base64,
+                  audio_mime_type: extAudio.audio_mime_type,
+                  beat_durations_ms: extAudio.beat_durations_ms,
+                  quality,
+                  scene_name: "GeneratedScene",
+                  aspect_ratio: ar,
+                  subtitles,
+                }),
+              });
+              if (!jobResp.ok) {
+                throw new Error(`${qNum} (${ar}) render failed: ${await extractBackendError(jobResp)}`);
+              }
+              const jobData = await jobResp.json().catch(() => ({}));
+              const polled = await pollRenderJob(base, String(jobData.job_id || ""), controller.signal);
+              if (!polled.ok) {
+                throw new Error(`${qNum} (${ar}) render failed: ${polled.error}`);
+              }
+
+              clipsByAspect[ar].push(polled.clipId);
+              chapterEntriesByAspect[ar].push({
+                startSec: elapsedByAspect[ar],
+                label: `${qNum} — ${qTitle}`,
+              });
+              elapsedByAspect[ar] += polled.durationSec || 25;
+
+              // Immediately extract & save Per-Question Short Video(s) for this aspect ratio into Dokploy DB!
+              const matchingShortFormats = shortFormatOptions.filter((opt) => opt.aspectRatio === ar);
+              for (const shortOpt of matchingShortFormats) {
+                const shortTitle = `${qNum}: ${qTitle} — ${paperTitle}`;
+                const savedShort = await saveClipToDokployDb(base, {
+                  clipId: polled.clipId,
+                  title: shortTitle,
+                  filename: `${paperTitle}-${qNum}-${shortOpt.platformTag}`
+                    .replace(/[^a-z0-9-_]+/gi, "-")
+                    .toLowerCase()
+                    .slice(0, 100) + ".mp4",
+                  aspectRatio: ar,
+                  voice: effectiveVoice,
+                  quality,
+                  sceneCount: 1,
+                  kind: "question_short",
+                  platform: shortOpt.platformTag,
+                  campaignId: cid,
+                  campaignName: campTitle,
+                  paperTitle,
+                  questionNumber: qNum,
+                  autoThumbnail: campaignAutoThumbnail,
+                  embedThumbnail: campaignAutoThumbnail,
+                });
+                paperVideosCount += 1;
+                totalVideosSaved += 1;
+                setSavedVideos((prev) => [savedShort, ...prev]);
+                setCampaignRunProgress((prev) => ({
+                  ...prev,
+                  videosSaved: totalVideosSaved,
+                }));
+              }
+            }
+          }
+
+          if (controller.signal.aborted) break;
+
+          // Stitch & save Full Lengthy Paper Video(s) with YouTube Chapters + Branded Embedded Thumbnail!
+          for (const fullOpt of fullFormatOptions) {
+            const ar = fullOpt.aspectRatio;
+            const clipIdsForFull = clipsByAspect[ar];
+            if (clipIdsForFull.length === 0) continue;
+
+            setCampaignRunProgress((prev) => ({
+              ...prev,
+              activeQuestionLabel: "Full Paper Stitch",
+              activeFormatLabel: fullOpt.shortLabel,
+              statusMessage: `Stitching full lengthy paper (${fullOpt.shortLabel}) & generating cover thumbnail...`,
+            }));
+            updatePaperStatus(paperItem.id, {
+              status: "rendering",
+              progressText: `Stitching full paper (${fullOpt.shortLabel}) & saving to Dokploy DB...`,
+            });
+
+            const stitchedClipId = await stitchClipsToClipIdOnServer(
+              base,
+              clipIdsForFull,
+              controller.signal
+            );
+            const chaptersText = chapterEntriesByAspect[ar]
+              .map((c) => `${formatChapterTimestamp(c.startSec)} ${c.label}`)
+              .join("\n");
+
+            const savedFull = await saveClipToDokployDb(base, {
+              clipId: stitchedClipId,
+              title: `${paperTitle} — Full Paper Solved`,
+              filename: `${paperTitle}-full-${fullOpt.platformTag}`
+                .replace(/[^a-z0-9-_]+/gi, "-")
+                .toLowerCase()
+                .slice(0, 100) + ".mp4",
+              aspectRatio: ar,
+              voice,
+              quality,
+              sceneCount: clipIdsForFull.length,
+              kind: "full_paper",
+              platform: fullOpt.platformTag,
+              campaignId: cid,
+              campaignName: campTitle,
+              paperTitle,
+              chaptersText,
+              autoThumbnail: campaignAutoThumbnail,
+              embedThumbnail: campaignAutoThumbnail,
+            });
+            paperVideosCount += 1;
+            totalVideosSaved += 1;
+            setSavedVideos((prev) => [savedFull, ...prev]);
+            setCampaignRunProgress((prev) => ({
+              ...prev,
+              videosSaved: totalVideosSaved,
+            }));
+          }
+
+          completedPapers += 1;
+          updatePaperStatus(paperItem.id, {
+            status: "done",
+            completedQuestions: rawQuestions.length,
+            generatedVideosCount: paperVideosCount,
+            progressText: `Completed — ${paperVideosCount} video${paperVideosCount === 1 ? "" : "s"} saved to Dokploy DB`,
+          });
+
+          await upsertDokployCampaign(base, {
+            id: cid,
+            name: campTitle,
+            status: completedPapers >= totalPapers ? "completed" : "running",
+            totalPapers,
+            completedPapers,
+            totalVideos: totalVideosSaved,
+            platforms: campaignSelectedPlatforms,
+            config: { solverEngine: paperSolverEngine, explainQuestionFirst },
+            createdAt,
+          }).catch(() => undefined);
+        } catch (paperErr) {
+          if (controller.signal.aborted) break;
+          updatePaperStatus(paperItem.id, {
+            status: "error",
+            error: paperErr instanceof Error ? paperErr.message : "Paper processing failed.",
+          });
+        }
+      }
+    } finally {
+      const finalStatus = controller.signal.aborted
+        ? "stopped"
+        : completedPapers >= totalPapers
+          ? "completed"
+          : "partial";
+      await upsertDokployCampaign(base, {
+        id: cid,
+        name: campTitle,
+        status: finalStatus,
+        totalPapers,
+        completedPapers,
+        totalVideos: totalVideosSaved,
+        platforms: campaignSelectedPlatforms,
+        config: { solverEngine: paperSolverEngine, explainQuestionFirst },
+        createdAt,
+      }).catch(() => undefined);
+      void listDokployCampaigns(base)
+        .then((rows) => setCampaignHistory(rows))
+        .catch(() => undefined);
+
+      setCampaignRunProgress((prev) => ({
+        ...prev,
+        active: false,
+        paused: false,
+        statusMessage: `Finished (${completedPapers}/${totalPapers} papers, ${totalVideosSaved} videos saved to Dokploy DB).`,
+      }));
     }
   };
 
@@ -3707,6 +4396,32 @@ export default function App() {
               <button
                 type="button"
                 role="tab"
+                aria-selected={activeTab === "campaigns"}
+                onClick={() => setActiveTab("campaigns")}
+                className={`relative py-3.5 text-sm font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:text-white ${
+                  activeTab === "campaigns"
+                    ? "text-white"
+                    : "text-slate-400 hover:text-slate-200"
+                }`}
+              >
+                <span>Campaigns</span>
+                {(campaignPaperQueue.length > 0 || campaignRunProgress.active) && (
+                  <span
+                    className={`ml-1.5 text-xs tabular-nums ${
+                      campaignRunProgress.active ? "text-emerald-400 font-semibold" : "text-slate-500"
+                    }`}
+                  >
+                    {campaignRunProgress.active ? "LIVE" : campaignPaperQueue.length}
+                  </span>
+                )}
+                {activeTab === "campaigns" && (
+                  <span className="absolute inset-x-0 bottom-0 h-0.5 bg-[#FF6B00]" />
+                )}
+              </button>
+
+              <button
+                type="button"
+                role="tab"
                 aria-selected={activeTab === "video_editor"}
                 onClick={() => setActiveTab("video_editor")}
                 className={`relative py-3.5 text-sm font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:text-white ${
@@ -3899,8 +4614,81 @@ export default function App() {
                 latestRenderTitle={lessonTitle || topic || "Latest Rendered Video"}
                 savedVideos={savedVideos}
                 onLoadLatestRenderBlob={() => latestRenderBlobRef.current}
-                onLoadSavedVideoBlob={(id) => getSavedVideoBlob(id)}
+                onLoadSavedVideoBlob={async (id) => {
+                  const url = getDokployVideoStreamUrl(normalizeUrl(backendUrl), id);
+                  if (!url) return null;
+                  const r = await fetch(url);
+                  return r.ok ? await r.blob() : null;
+                }}
                 onSaveEditedVideo={handleSaveEditedVideoToLibrary}
+                onOpenBackendSetup={() => {
+                  setActiveTab("backend");
+                  setMobileView("workspace");
+                }}
+              />
+            )}
+
+            {activeTab === "campaigns" && (
+              <CampaignsTab
+                backendUrl={normalizeUrl(backendUrl)}
+                backendConnected={connectionStatus.state === "connected"}
+                brandSettings={brandSettings}
+                brandSaving={brandSaving}
+                brandError={brandError}
+                onSaveBrand={handleSaveBrandSettings}
+                onUploadLogo={handleUploadBrandLogo}
+                onDeleteLogo={handleDeleteBrandLogo}
+                campaignName={campaignName}
+                onChangeCampaignName={setCampaignName}
+                paperQueue={campaignPaperQueue}
+                onAddPapers={handleAddCampaignPapers}
+                onRemovePaper={(paperId) =>
+                  setCampaignPaperQueue((prev) => prev.filter((p) => p.id !== paperId))
+                }
+                onClearPapers={() => setCampaignPaperQueue([])}
+                onRetryFailedPapers={() =>
+                  setCampaignPaperQueue((prev) =>
+                    prev.map((p) =>
+                      p.status === "error"
+                        ? { ...p, status: "queued", error: undefined, progressText: undefined }
+                        : p
+                    )
+                  )
+                }
+                selectedPlatforms={campaignSelectedPlatforms}
+                onTogglePlatform={handleToggleCampaignPlatform}
+                solverEngine={paperSolverEngine}
+                onChangeSolverEngine={setPaperSolverEngine}
+                explainQuestionFirst={explainQuestionFirst}
+                onToggleExplainQuestionFirst={setExplainQuestionFirst}
+                autoThumbnail={campaignAutoThumbnail}
+                onToggleAutoThumbnail={setCampaignAutoThumbnail}
+                activeVoiceSummary={`${
+                  SPEAKER_PERSONA_OPTIONS.find((p) => p.id === speakerPersona)?.shortLabel || "Standard"
+                } • ${
+                  voiceEngine === "gemini"
+                    ? `Gemini ${geminiVoice}`
+                    : voiceEngine === "elevenlabs"
+                      ? "ElevenLabs"
+                      : VOICE_OPTIONS.find((v) => v.id === voice)?.label || voice
+                }`}
+                runProgress={campaignRunProgress}
+                onStartCampaign={() => void handleStartCampaign()}
+                onPauseResumeCampaign={() => {
+                  const next = !campaignPausedRef.current;
+                  campaignPausedRef.current = next;
+                  setCampaignRunProgress((prev) => ({ ...prev, paused: next }));
+                }}
+                onStopCampaign={() => {
+                  campaignPausedRef.current = false;
+                  campaignAbortRef.current?.abort();
+                }}
+                campaignHistory={campaignHistory}
+                onDeleteCampaignRecord={handleDeleteCampaignRecord}
+                onOpenSavedVideosForCampaign={(cid) => {
+                  setCampaignFilterId(cid || null);
+                  setActiveTab("videos");
+                }}
                 onOpenBackendSetup={() => {
                   setActiveTab("backend");
                   setMobileView("workspace");
@@ -4061,16 +4849,25 @@ export default function App() {
 
             {activeTab === "videos" && (
               <SavedVideosTab
+                backendUrl={normalizeUrl(backendUrl)}
+                backendConnected={connectionStatus.state === "connected"}
                 videos={savedVideos}
-                isLoading={isLoadingSavedVideos}
+                loading={isLoadingSavedVideos}
+                error={dokployDbError}
+                activeCampaignFilterId={campaignFilterId}
+                onClearCampaignFilter={() => setCampaignFilterId(null)}
+                onRefresh={() => void refreshDokployLibrary(backendUrl)}
                 onRename={handleRenameSavedVideo}
                 onDelete={handleDeleteSavedVideo}
                 onClearAll={handleClearSavedVideos}
-                onOpenProject={handleOpenSavedVideoProject}
-                hasProject={(projectId) =>
-                  Boolean(projectId && history.some((h) => h.id === projectId))
-                }
-                onGoToRender={() => setActiveTab("render")}
+                onOpenInVideoEditor={(_item, blob) => {
+                  latestRenderBlobRef.current = blob;
+                  setActiveTab("video_editor");
+                }}
+                onOpenBackendSetup={() => {
+                  setActiveTab("backend");
+                  setMobileView("workspace");
+                }}
               />
             )}
 

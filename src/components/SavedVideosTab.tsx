@@ -1,494 +1,576 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import React, { useMemo, useState } from "react";
 import {
+  AlertCircle,
   Check,
+  Copy,
+  Database,
   Download,
+  Edit3,
   Film,
-  FolderOpen,
-  Pencil,
+  Image as ImageIcon,
+  Layers,
+  Loader2,
   Play,
+  RefreshCw,
+  Scissors,
   Search,
+  Sparkles,
   Trash2,
   X,
 } from "lucide-react";
-import { VOICE_OPTIONS, type SavedVideoItem } from "../types";
-import { getSavedVideoBlob } from "../utils/videoLibrary";
+import type { SavedVideoItem, VideoAssetKind } from "../types";
+import {
+  getDokployVideoStreamUrl,
+  getDokployVideoThumbnailUrl,
+} from "../utils/dokployDb";
 
 interface SavedVideosTabProps {
+  backendUrl: string;
+  backendConnected: boolean;
   videos: SavedVideoItem[];
-  isLoading: boolean;
-  onRename: (id: string, nextTitle: string) => Promise<void>;
+  loading: boolean;
+  error: string | null;
+  activeCampaignFilterId?: string | null;
+  onClearCampaignFilter?: () => void;
+  onRefresh: () => void;
+  onRename: (id: string, newTitle: string) => Promise<void>;
   onDelete: (id: string) => Promise<void>;
   onClearAll: () => Promise<void>;
-  onOpenProject?: (projectId: string) => void;
-  hasProject: (projectId?: string) => boolean;
-  onGoToRender: () => void;
+  onOpenInVideoEditor?: (item: SavedVideoItem, blob: Blob) => void;
+  onOpenBackendSetup: () => void;
 }
 
 function formatBytes(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
-  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+  if (!Number.isFinite(bytes) || bytes <= 0) return "0 KB";
+  const mb = bytes / (1024 * 1024);
+  if (mb >= 1) return `${mb.toFixed(2)} MB`;
+  return `${Math.max(1, Math.round(bytes / 1024))} KB`;
 }
 
-function formatSavedDate(iso: string): string {
-  try {
-    return new Date(iso).toLocaleString(undefined, {
-      month: "short",
-      day: "numeric",
-      hour: "numeric",
-      minute: "2-digit",
-    });
-  } catch {
-    return iso;
-  }
+function formatDuration(sec?: number): string {
+  if (!sec || !Number.isFinite(sec) || sec <= 0) return "--:--";
+  const total = Math.round(sec);
+  const mins = Math.floor(total / 60);
+  const rem = total % 60;
+  return `${mins}:${rem.toString().padStart(2, "0")}`;
 }
 
-function slugifyVideoFilename(title: string): string {
-  const cleaned = title
-    .toLowerCase()
-    .replace(/[^a-z0-9\u0600-\u06FF\u0900-\u097F]+/g, "-")
-    .replace(/^-+|-+$/g, "")
-    .slice(0, 52);
-  return cleaned ? `manimstudio-${cleaned}.mp4` : "manimstudio-video.mp4";
-}
-
-export function SavedVideosTab({
+export const SavedVideosTab: React.FC<SavedVideosTabProps> = ({
+  backendUrl,
+  backendConnected,
   videos,
-  isLoading,
+  loading,
+  error,
+  activeCampaignFilterId,
+  onClearCampaignFilter,
+  onRefresh,
   onRename,
   onDelete,
   onClearAll,
-  onOpenProject,
-  hasProject,
-  onGoToRender,
-}: SavedVideosTabProps) {
+  onOpenInVideoEditor,
+  onOpenBackendSetup,
+}) => {
   const [searchQuery, setSearchQuery] = useState("");
-  const [activeVideoId, setActiveVideoId] = useState<string | null>(null);
-  const [activeBlobUrl, setActiveBlobUrl] = useState<string | null>(null);
-  const [playerLoading, setPlayerLoading] = useState(false);
-  const [playerError, setPlayerError] = useState<string | null>(null);
+  const [kindFilter, setKindFilter] = useState<"all" | VideoAssetKind>("all");
+  const [aspectFilter, setAspectFilter] = useState<"all" | "16:9" | "9:16" | "1:1">("all");
+
+  const [playingId, setPlayingId] = useState<string | null>(null);
   const [editingId, setEditingId] = useState<string | null>(null);
-  const [editTitleDraft, setEditTitleDraft] = useState("");
+  const [editingTitle, setEditingTitle] = useState("");
   const [confirmClearAll, setConfirmClearAll] = useState(false);
-  const [downloadingId, setDownloadingId] = useState<string | null>(null);
+  const [busyId, setBusyId] = useState<string | null>(null);
+  const [copiedChaptersId, setCopiedChaptersId] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
 
-  const activeBlobUrlRef = useRef<string | null>(null);
-
-  const revokeActiveBlob = () => {
-    if (activeBlobUrlRef.current) {
-      URL.revokeObjectURL(activeBlobUrlRef.current);
-      activeBlobUrlRef.current = null;
-    }
-    setActiveBlobUrl(null);
-  };
-
-  useEffect(() => {
-    return () => {
-      if (activeBlobUrlRef.current) {
-        URL.revokeObjectURL(activeBlobUrlRef.current);
-      }
-    };
-  }, []);
-
-  // Close player cleanly if active video was deleted
-  useEffect(() => {
-    if (activeVideoId && !videos.some((v) => v.id === activeVideoId)) {
-      setActiveVideoId(null);
-      revokeActiveBlob();
-    }
-  }, [activeVideoId, videos]);
-
-  const activeVideo = useMemo(
-    () => videos.find((v) => v.id === activeVideoId) ?? null,
-    [videos, activeVideoId]
+  const totalBytes = useMemo(
+    () => videos.reduce((acc, v) => acc + (v.fileSizeBytes || 0), 0),
+    [videos]
   );
 
   const filteredVideos = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    if (!q) return videos;
-    return videos.filter(
-      (v) =>
+    return videos.filter((v) => {
+      if (activeCampaignFilterId && v.campaignId !== activeCampaignFilterId) return false;
+      if (kindFilter !== "all" && (v.kind || "lesson") !== kindFilter) return false;
+      if (aspectFilter !== "all" && v.aspectRatio !== aspectFilter) return false;
+      if (!q) return true;
+      return (
         v.title.toLowerCase().includes(q) ||
-        v.topic.toLowerCase().includes(q) ||
-        v.aspectRatio.toLowerCase().includes(q)
-    );
-  }, [videos, searchQuery]);
+        (v.paperTitle || "").toLowerCase().includes(q) ||
+        (v.campaignName || "").toLowerCase().includes(q) ||
+        (v.questionNumber || "").toLowerCase().includes(q) ||
+        (v.platform || "").toLowerCase().includes(q)
+      );
+    });
+  }, [videos, searchQuery, kindFilter, aspectFilter, activeCampaignFilterId]);
 
-  const totalBytes = useMemo(
-    () => videos.reduce((sum, v) => sum + (v.fileSizeBytes || 0), 0),
-    [videos]
-  );
+  const handleDownloadMp4 = (item: SavedVideoItem) => {
+    const url = getDokployVideoStreamUrl(backendUrl, item.id);
+    if (!url) return;
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = item.filename || `${item.title.replace(/[^a-z0-9-_]+/gi, "-")}.mp4`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+  };
 
-  const handlePlayVideo = async (video: SavedVideoItem) => {
-    setActiveVideoId(video.id);
-    setPlayerError(null);
-    setPlayerLoading(true);
-    revokeActiveBlob();
+  const handleDownloadThumbnail = (item: SavedVideoItem) => {
+    const url = getDokployVideoThumbnailUrl(backendUrl, item.id);
+    if (!url) return;
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `${item.title.replace(/[^a-z0-9-_]+/gi, "-")}-thumbnail.jpg`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+  };
 
+  const handleCopyChapters = async (item: SavedVideoItem) => {
+    if (!item.chaptersText) return;
     try {
-      const blob = await getSavedVideoBlob(video.id);
-      if (!blob || blob.size === 0) {
-        setPlayerError("Video file could not be found in browser storage.");
-        return;
-      }
-      const url = URL.createObjectURL(blob);
-      activeBlobUrlRef.current = url;
-      setActiveBlobUrl(url);
+      await navigator.clipboard.writeText(item.chaptersText);
+      setCopiedChaptersId(item.id);
+      setTimeout(() => setCopiedChaptersId(null), 2200);
+    } catch {
+      setActionError("Could not copy chapters to clipboard.");
+    }
+  };
+
+  const handleOpenEditor = async (item: SavedVideoItem) => {
+    if (!onOpenInVideoEditor) return;
+    setBusyId(item.id);
+    setActionError(null);
+    try {
+      const url = getDokployVideoStreamUrl(backendUrl, item.id);
+      const res = await fetch(url);
+      if (!res.ok) throw new Error(`Failed to fetch video from Dokploy DB (HTTP ${res.status})`);
+      const blob = await res.blob();
+      onOpenInVideoEditor(item, blob);
     } catch (err) {
-      setPlayerError(err instanceof Error ? err.message : "Failed to load saved video.");
+      setActionError(err instanceof Error ? err.message : "Failed to load video into editor.");
     } finally {
-      setPlayerLoading(false);
+      setBusyId(null);
     }
   };
 
-  const handleDownloadVideo = async (video: SavedVideoItem) => {
-    setDownloadingId(video.id);
+  const handleSaveRename = async (id: string) => {
+    const next = editingTitle.trim();
+    if (!next) return;
+    setBusyId(id);
+    setActionError(null);
     try {
-      const blob = await getSavedVideoBlob(video.id);
-      if (!blob) return;
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = slugifyVideoFilename(video.title || video.topic);
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-      window.setTimeout(() => URL.revokeObjectURL(url), 4000);
+      await onRename(id, next);
+      setEditingId(null);
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : "Failed to rename video.");
     } finally {
-      setDownloadingId(null);
+      setBusyId(null);
     }
   };
 
-  const handleStartRename = (video: SavedVideoItem) => {
-    setEditingId(video.id);
-    setEditTitleDraft(video.title);
-  };
-
-  const handleCommitRename = async (id: string) => {
-    const trimmed = editTitleDraft.trim();
-    if (trimmed) {
-      await onRename(id, trimmed);
+  const handleDeleteOne = async (id: string) => {
+    setBusyId(id);
+    setActionError(null);
+    try {
+      if (playingId === id) setPlayingId(null);
+      await onDelete(id);
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : "Failed to delete video.");
+    } finally {
+      setBusyId(null);
     }
-    setEditingId(null);
   };
-
-  if (isLoading) {
-    return (
-      <div className="flex-1 flex items-center justify-center p-12 text-sm text-slate-400">
-        Loading saved videos...
-      </div>
-    );
-  }
-
-  if (videos.length === 0) {
-    return (
-      <div className="flex-1 flex flex-col items-center justify-center p-8 sm:p-12 text-center min-h-[480px]">
-        <div className="max-w-md space-y-4">
-          <div className="w-12 h-12 mx-auto rounded-xl bg-slate-900 border border-slate-800 flex items-center justify-center text-slate-400">
-            <Film className="w-6 h-6" aria-hidden="true" />
-          </div>
-          <div className="space-y-2">
-            <h2 className="text-xl font-semibold text-white tracking-tight">No saved videos yet</h2>
-            <p className="text-sm text-slate-400 leading-relaxed">
-              Every video you render—from single lessons or the sequential Project Queue—is
-              automatically saved here in your browser so you can replay or download MP4s anytime,
-              even after refreshing or closing the tab.
-            </p>
-          </div>
-          <div className="pt-2">
-            <button
-              type="button"
-              onClick={onGoToRender}
-              className="px-4 py-2.5 rounded-lg text-sm font-semibold text-white bg-[#FF6B00] hover:bg-[#EA580C] transition-colors cursor-pointer"
-            >
-              Go to Render &amp; Preview
-            </button>
-          </div>
-        </div>
-      </div>
-    );
-  }
 
   return (
-    <div className="p-5 sm:p-6 space-y-6 flex-1">
-      {/* Header & Search Toolbar */}
-      <div className="flex flex-wrap items-center justify-between gap-4">
+    <div className="space-y-5">
+      {/* Header */}
+      <div className="rounded-2xl border border-slate-800 bg-slate-900/70 p-5 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
         <div className="space-y-1">
-          <h2 className="text-lg font-semibold text-white tracking-tight">Saved Videos</h2>
-          <p className="text-xs text-slate-400 tabular-nums">
-            {videos.length} {videos.length === 1 ? "video" : "videos"} saved locally in browser ·{" "}
-            {formatBytes(totalBytes)} total
+          <div className="flex items-center gap-2.5 flex-wrap">
+            <h2 className="text-lg font-bold text-white flex items-center gap-2">
+              <Database className="w-5 h-5 text-emerald-400" />
+              Dokploy Database Video Library
+            </h2>
+            <span className="rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-300">
+              {videos.length} Saved • {formatBytes(totalBytes)} on Server
+            </span>
+          </div>
+          <p className="text-xs text-slate-400">
+            All rendered full papers, per-question shorts, and thumbnails are stored permanently in your Dokploy SQLite database & volume until you delete them (never saved in browser storage).
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2.5">
-          <div className="relative">
-            <Search
-              className="w-3.5 h-3.5 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
-              aria-hidden="true"
-            />
-            <input
-              type="search"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Search saved videos..."
-              className="pl-8 pr-3 py-1.5 w-52 sm:w-64 rounded-lg bg-[#090D14] border border-slate-800 text-xs text-slate-200 placeholder:text-slate-500 focus:outline-none focus:border-[#FF6B00]"
-            />
-          </div>
+        <div className="flex items-center gap-2 flex-wrap">
+          <button
+            type="button"
+            disabled={!backendConnected || loading}
+            onClick={onRefresh}
+            className="inline-flex items-center gap-1.5 rounded-xl border border-slate-700 bg-slate-800/80 hover:bg-slate-800 disabled:opacity-40 px-3 py-2 text-xs font-semibold text-slate-200"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${loading ? "animate-spin" : ""}`} />
+            Refresh DB
+          </button>
 
-          {confirmClearAll ? (
-            <div className="flex items-center gap-1.5">
+          {videos.length > 0 && backendConnected && (
+            confirmClearAll ? (
+              <div className="inline-flex items-center gap-1.5 rounded-xl border border-rose-500/40 bg-rose-500/15 px-3 py-1.5 text-xs">
+                <span className="text-rose-200 font-medium">Delete all from Dokploy DB?</span>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    setConfirmClearAll(false);
+                    setPlayingId(null);
+                    await onClearAll();
+                  }}
+                  className="rounded bg-rose-600 hover:bg-rose-500 px-2 py-0.5 text-[11px] font-bold text-white"
+                >
+                  Confirm
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setConfirmClearAll(false)}
+                  className="rounded bg-slate-800 px-2 py-0.5 text-[11px] text-slate-300"
+                >
+                  Cancel
+                </button>
+              </div>
+            ) : (
               <button
                 type="button"
-                onClick={async () => {
-                  await onClearAll();
-                  setConfirmClearAll(false);
-                }}
-                className="px-2.5 py-1.5 rounded-lg text-xs font-semibold text-white bg-red-600 hover:bg-red-500 transition-colors cursor-pointer"
+                onClick={() => setConfirmClearAll(true)}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-slate-700 hover:border-rose-500/40 bg-slate-900 px-3 py-2 text-xs font-medium text-slate-300 hover:text-rose-300"
               >
-                Confirm Delete All
+                <Trash2 className="w-3.5 h-3.5" />
+                Clear All
               </button>
-              <button
-                type="button"
-                onClick={() => setConfirmClearAll(false)}
-                className="px-2.5 py-1.5 rounded-lg text-xs font-medium text-slate-300 bg-slate-800/80 hover:bg-slate-800 transition-colors cursor-pointer"
-              >
-                Cancel
-              </button>
-            </div>
-          ) : (
-            <button
-              type="button"
-              onClick={() => setConfirmClearAll(true)}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium text-slate-400 hover:text-red-400 bg-slate-900 border border-slate-800 transition-colors cursor-pointer"
-            >
-              <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
-              <span>Clear All</span>
-            </button>
+            )
           )}
         </div>
       </div>
 
-      {/* Inline Video Player when a saved video is opened */}
-      {activeVideo && (
-        <section className="rounded-xl border border-slate-800 bg-[#111827] overflow-hidden">
-          <div className="px-4 py-3 border-b border-slate-800/90 flex flex-wrap items-center justify-between gap-3">
-            <div className="min-w-0">
-              <h3 className="text-sm font-semibold text-white truncate">{activeVideo.title}</h3>
-              <p className="text-xs text-slate-400 tabular-nums">
-                {activeVideo.sceneCount > 1
-                  ? `${activeVideo.sceneCount} scenes`
-                  : "Single scene"}{" "}
-                · {activeVideo.aspectRatio} · {activeVideo.quality === "l" ? "480p" : "720p"} ·{" "}
-                {formatBytes(activeVideo.fileSizeBytes)}
+      {/* Disconnected / Error banners */}
+      {!backendConnected && (
+        <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-start gap-2.5 text-xs text-amber-200">
+            <AlertCircle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+            <div>
+              <p className="font-semibold">Connect Dokploy Database Backend</p>
+              <p className="text-amber-200/80 mt-0.5">
+                Videos are stored exclusively in your Dokploy SQLite database (zero browser storage). Connect your Dokploy renderer URL to view, stream, and manage your saved videos.
               </p>
             </div>
-
-            <div className="flex items-center gap-2 shrink-0">
-              {activeVideo.projectId && hasProject(activeVideo.projectId) && onOpenProject && (
-                <button
-                  type="button"
-                  onClick={() => onOpenProject(activeVideo.projectId!)}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium text-slate-200 bg-slate-800/80 hover:bg-slate-800 border border-slate-700/80 transition-colors cursor-pointer"
-                >
-                  <FolderOpen className="w-3.5 h-3.5" aria-hidden="true" />
-                  <span>Open Project</span>
-                </button>
-              )}
-
-              <button
-                type="button"
-                onClick={() => handleDownloadVideo(activeVideo)}
-                disabled={downloadingId === activeVideo.id}
-                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-semibold text-white bg-[#FF6B00] hover:bg-[#EA580C] disabled:opacity-50 transition-colors cursor-pointer"
-              >
-                <Download className="w-3.5 h-3.5" aria-hidden="true" />
-                <span>Download MP4</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => {
-                  setActiveVideoId(null);
-                  revokeActiveBlob();
-                }}
-                aria-label="Close video player"
-                className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 transition-colors cursor-pointer"
-              >
-                <X className="w-4 h-4" aria-hidden="true" />
-              </button>
-            </div>
           </div>
-
-          <div
-            data-preserve-dark="true"
-            className="bg-black flex items-center justify-center min-h-[260px]"
+          <button
+            type="button"
+            onClick={onOpenBackendSetup}
+            className="shrink-0 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-semibold text-xs px-3.5 py-1.5"
           >
-            {playerLoading ? (
-              <div className="py-16 text-xs text-slate-400">Loading MP4 from browser storage...</div>
-            ) : playerError ? (
-              <div className="py-12 px-6 text-xs text-red-400">{playerError}</div>
-            ) : activeBlobUrl ? (
-              <video
-                key={activeBlobUrl}
-                src={activeBlobUrl}
-                controls
-                autoPlay
-                playsInline
-                className={
-                  activeVideo.aspectRatio === "9:16"
-                    ? "max-h-[540px] aspect-[9/16] bg-black"
-                    : "w-full max-h-[540px] aspect-video bg-black"
-                }
-              />
-            ) : null}
-          </div>
-        </section>
+            Backend Setup
+          </button>
+        </div>
       )}
 
-      {/* Saved Videos Table/List */}
-      {filteredVideos.length === 0 ? (
-        <div className="rounded-xl border border-slate-800 bg-[#111827] p-8 text-center text-sm text-slate-400">
-          No saved videos match &ldquo;{searchQuery}&rdquo;.
+      {(error || actionError) && (
+        <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 px-4 py-3 text-xs text-rose-200 flex items-center gap-2">
+          <AlertCircle className="w-4 h-4 text-rose-400 shrink-0" />
+          <span>{error || actionError}</span>
+        </div>
+      )}
+
+      {/* Filter Toolbar */}
+      <div className="rounded-2xl border border-slate-800 bg-slate-900/60 p-3.5 flex flex-col md:flex-row md:items-center justify-between gap-3">
+        <div className="flex items-center gap-2 flex-wrap">
+          {(
+            [
+              { id: "all", label: "All Videos" },
+              { id: "full_paper", label: "Full Papers" },
+              { id: "question_short", label: "Question Shorts" },
+              { id: "lesson", label: "Studio Lessons" },
+            ] as const
+          ).map((tab) => (
+            <button
+              key={tab.id}
+              type="button"
+              onClick={() => setKindFilter(tab.id)}
+              className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
+                kindFilter === tab.id
+                  ? "bg-indigo-600 text-white"
+                  : "bg-slate-800/70 text-slate-300 hover:bg-slate-800"
+              }`}
+            >
+              {tab.label}
+            </button>
+          ))}
+
+          {activeCampaignFilterId && onClearCampaignFilter && (
+            <button
+              type="button"
+              onClick={onClearCampaignFilter}
+              className="inline-flex items-center gap-1 rounded-lg border border-indigo-500/40 bg-indigo-500/15 px-2.5 py-1.5 text-xs font-semibold text-indigo-200"
+            >
+              Campaign Filter Active
+              <X className="w-3.5 h-3.5" />
+            </button>
+          )}
+        </div>
+
+        <div className="flex items-center gap-2">
+          <select
+            value={aspectFilter}
+            onChange={(e) => setAspectFilter(e.target.value as "all" | "16:9" | "9:16" | "1:1")}
+            className="rounded-xl border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs text-slate-200 focus:border-indigo-500 focus:outline-none"
+          >
+            <option value="all">All Formats</option>
+            <option value="16:9">16:9 YouTube</option>
+            <option value="9:16">9:16 Shorts / Reels</option>
+            <option value="1:1">1:1 Square</option>
+          </select>
+
+          <div className="relative flex-1 sm:w-56">
+            <Search className="w-3.5 h-3.5 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2" />
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="Search title, paper, Q#..."
+              className="w-full rounded-xl border border-slate-700 bg-slate-950 pl-8 pr-3 py-1.5 text-xs text-white placeholder-slate-500 focus:border-indigo-500 focus:outline-none"
+            />
+          </div>
+        </div>
+      </div>
+
+      {/* Video Grid */}
+      {loading && videos.length === 0 ? (
+        <div className="rounded-2xl border border-slate-800 bg-slate-900/40 py-16 text-center">
+          <Loader2 className="w-7 h-7 text-indigo-400 animate-spin mx-auto mb-2" />
+          <p className="text-xs text-slate-400">Loading videos from Dokploy SQLite database...</p>
+        </div>
+      ) : filteredVideos.length === 0 ? (
+        <div className="rounded-2xl border border-slate-800 bg-slate-900/40 py-14 text-center space-y-2">
+          <Film className="w-9 h-9 text-slate-600 mx-auto" />
+          <p className="text-sm font-semibold text-slate-300">No saved videos found</p>
+          <p className="text-xs text-slate-500 max-w-md mx-auto">
+            Render a lesson, solve a paper, or run a Multi-Paper Campaign — every video and its branded thumbnail will automatically save here in your Dokploy database.
+          </p>
         </div>
       ) : (
-        <div className="rounded-xl border border-slate-800 bg-[#111827] divide-y divide-slate-800/80">
-          {filteredVideos.map((video) => {
-            const voiceMeta = VOICE_OPTIONS.find((v) => v.id === video.voice);
-            const isPlaying = activeVideoId === video.id;
-            const isEditing = editingId === video.id;
+        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-5">
+          {filteredVideos.map((item) => {
+            const streamUrl = getDokployVideoStreamUrl(backendUrl, item.id);
+            const thumbUrl = item.hasThumbnail
+              ? getDokployVideoThumbnailUrl(backendUrl, item.id)
+              : "";
+            const isPlaying = playingId === item.id;
+            const isBusy = busyId === item.id;
+            const kindLabel =
+              item.kind === "full_paper"
+                ? "Full Paper"
+                : item.kind === "question_short"
+                  ? item.questionNumber
+                    ? `${item.questionNumber} Short`
+                    : "Question Short"
+                  : "Lesson";
 
             return (
               <div
-                key={video.id}
-                className={`p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4 transition-colors ${
-                  isPlaying ? "bg-slate-900/60" : "hover:bg-slate-900/35"
-                }`}
+                key={item.id}
+                className="rounded-2xl border border-slate-800 bg-slate-900/80 overflow-hidden flex flex-col shadow-lg shadow-slate-950/40"
               >
-                <div className="flex items-start gap-3.5 min-w-0 flex-1">
-                  <button
-                    type="button"
-                    onClick={() => handlePlayVideo(video)}
-                    aria-label={`Play ${video.title}`}
-                    className={`w-11 h-11 rounded-lg flex items-center justify-center shrink-0 border transition-colors cursor-pointer ${
-                      isPlaying
-                        ? "bg-[#FF6B00] border-[#FF6B00] text-white"
-                        : "bg-slate-900 border-slate-800 text-slate-300 hover:border-[#FF6B00] hover:text-[#FF6B00]"
-                    }`}
-                  >
-                    <Play className="w-4 h-4 fill-current" aria-hidden="true" />
-                  </button>
+                {/* Thumbnail or Video Player */}
+                <div className="relative aspect-video bg-slate-950 flex items-center justify-center overflow-hidden">
+                  {isPlaying ? (
+                    <video
+                      src={streamUrl}
+                      poster={thumbUrl || undefined}
+                      controls
+                      autoPlay
+                      playsInline
+                      className="w-full h-full object-contain bg-black"
+                    />
+                  ) : (
+                    <>
+                      {thumbUrl ? (
+                        <img
+                          src={thumbUrl}
+                          alt={item.title}
+                          className="w-full h-full object-cover"
+                        />
+                      ) : (
+                        <div className="flex flex-col items-center justify-center text-slate-600 gap-1.5">
+                          <Film className="w-8 h-8" />
+                          <span className="text-[11px]">MP4 Video</span>
+                        </div>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => setPlayingId(item.id)}
+                        className="absolute inset-0 bg-slate-950/35 hover:bg-slate-950/20 flex items-center justify-center transition group"
+                      >
+                        <span className="w-12 h-12 rounded-full bg-indigo-600/95 group-hover:scale-105 text-white flex items-center justify-center shadow-xl transition">
+                          <Play className="w-5 h-5 ml-0.5" />
+                        </span>
+                      </button>
 
-                  <div className="min-w-0 flex-1 space-y-1">
-                    {isEditing ? (
-                      <div className="flex items-center gap-2 max-w-md">
+                      {/* Overlay badges */}
+                      <div className="absolute top-2.5 left-2.5 flex items-center gap-1.5">
+                        <span
+                          className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[10px] font-bold uppercase ${
+                            item.kind === "question_short"
+                              ? "bg-emerald-500 text-slate-950"
+                              : item.kind === "full_paper"
+                                ? "bg-indigo-600 text-white"
+                                : "bg-slate-800/90 text-slate-200"
+                          }`}
+                        >
+                          {item.kind === "question_short" ? (
+                            <Scissors className="w-2.5 h-2.5" />
+                          ) : (
+                            <Layers className="w-2.5 h-2.5" />
+                          )}
+                          {kindLabel}
+                        </span>
+                        <span className="rounded-md bg-slate-950/85 border border-white/15 px-1.5 py-0.5 text-[10px] font-bold text-white">
+                          {item.aspectRatio}
+                        </span>
+                      </div>
+
+                      <span className="absolute bottom-2 right-2 rounded-md bg-slate-950/90 px-2 py-0.5 text-[11px] font-bold text-white">
+                        {formatDuration(item.durationSec || item.renderDurationMs / 1000)}
+                      </span>
+                    </>
+                  )}
+                </div>
+
+                {/* Card Body */}
+                <div className="p-4 flex-1 flex flex-col justify-between gap-3">
+                  <div className="space-y-1.5">
+                    {editingId === item.id ? (
+                      <div className="flex items-center gap-1.5">
                         <input
                           type="text"
-                          value={editTitleDraft}
-                          onChange={(e) => setEditTitleDraft(e.target.value)}
+                          value={editingTitle}
+                          onChange={(e) => setEditingTitle(e.target.value)}
                           onKeyDown={(e) => {
-                            if (e.key === "Enter") handleCommitRename(video.id);
+                            if (e.key === "Enter") handleSaveRename(item.id);
                             if (e.key === "Escape") setEditingId(null);
                           }}
                           autoFocus
-                          className="flex-1 px-2.5 py-1 rounded-md bg-[#090D14] border border-[#FF6B00] text-sm text-white focus:outline-none"
+                          className="flex-1 rounded-lg border border-indigo-500 bg-slate-950 px-2.5 py-1 text-xs text-white focus:outline-none"
                         />
                         <button
                           type="button"
-                          onClick={() => handleCommitRename(video.id)}
-                          aria-label="Save title"
-                          className="p-1.5 rounded-md bg-[#FF6B00] text-white hover:bg-[#EA580C] cursor-pointer"
+                          onClick={() => handleSaveRename(item.id)}
+                          className="p-1.5 rounded-lg bg-emerald-600 text-white"
                         >
-                          <Check className="w-3.5 h-3.5" aria-hidden="true" />
+                          <Check className="w-3.5 h-3.5" />
                         </button>
                         <button
                           type="button"
                           onClick={() => setEditingId(null)}
-                          aria-label="Cancel rename"
-                          className="p-1.5 rounded-md bg-slate-800 text-slate-300 hover:text-white cursor-pointer"
+                          className="p-1.5 rounded-lg bg-slate-800 text-slate-300"
                         >
-                          <X className="w-3.5 h-3.5" aria-hidden="true" />
+                          <X className="w-3.5 h-3.5" />
                         </button>
                       </div>
                     ) : (
-                      <div className="flex items-center gap-2 min-w-0">
+                      <div className="flex items-start justify-between gap-2">
+                        <h3 className="text-sm font-bold text-white leading-snug line-clamp-2">
+                          {item.title}
+                        </h3>
                         <button
                           type="button"
-                          onClick={() => handlePlayVideo(video)}
-                          className="text-sm font-semibold text-white hover:text-[#FF6B00] truncate text-left transition-colors cursor-pointer"
+                          onClick={() => {
+                            setEditingId(item.id);
+                            setEditingTitle(item.title);
+                          }}
+                          title="Rename"
+                          className="p-1 text-slate-500 hover:text-indigo-300 shrink-0"
                         >
-                          {video.title}
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => handleStartRename(video)}
-                          aria-label={`Rename ${video.title}`}
-                          title="Rename video"
-                          className="p-1 rounded text-slate-500 hover:text-slate-200 transition-colors cursor-pointer shrink-0"
-                        >
-                          <Pencil className="w-3 h-3" aria-hidden="true" />
+                          <Edit3 className="w-3.5 h-3.5" />
                         </button>
                       </div>
                     )}
 
-                    <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-slate-400 tabular-nums">
-                      <span>
-                        {video.sceneCount > 1 ? `${video.sceneCount} scenes` : "Single scene"}
-                      </span>
-                      <span aria-hidden="true" className="text-slate-600">
-                        ·
-                      </span>
-                      <span>{video.aspectRatio}</span>
-                      <span aria-hidden="true" className="text-slate-600">
-                        ·
-                      </span>
-                      <span>{video.quality === "l" ? "480p" : "720p"}</span>
-                      <span aria-hidden="true" className="text-slate-600">
-                        ·
-                      </span>
-                      <span>{voiceMeta?.name ?? video.voice}</span>
-                      <span aria-hidden="true" className="text-slate-600">
-                        ·
-                      </span>
-                      <span>{formatBytes(video.fileSizeBytes)}</span>
-                      <span aria-hidden="true" className="text-slate-600">
-                        ·
-                      </span>
-                      <span className="text-slate-500">{formatSavedDate(video.savedAt)}</span>
+                    <div className="flex items-center gap-2 flex-wrap text-[11px] text-slate-400">
+                      <span>{formatBytes(item.fileSizeBytes)}</span>
+                      <span>•</span>
+                      <span>{item.sceneCount} scene{item.sceneCount === 1 ? "" : "s"}</span>
+                      <span>•</span>
+                      <span>{new Date(item.savedAt).toLocaleDateString()}</span>
                     </div>
+
+                    {item.campaignName && (
+                      <p className="text-[11px] text-indigo-300 truncate">
+                        Campaign: {item.campaignName}
+                      </p>
+                    )}
                   </div>
-                </div>
 
-                <div className="flex items-center gap-2 shrink-0 sm:justify-end">
-                  <button
-                    type="button"
-                    onClick={() => handlePlayVideo(video)}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium text-slate-200 bg-slate-800/80 hover:bg-slate-800 border border-slate-700/80 transition-colors cursor-pointer"
-                  >
-                    <Play className="w-3.5 h-3.5" aria-hidden="true" />
-                    <span>{isPlaying ? "Playing" : "Watch"}</span>
-                  </button>
+                  {/* Card Actions */}
+                  <div className="flex items-center gap-1.5 flex-wrap pt-2 border-t border-slate-800/80">
+                    <button
+                      type="button"
+                      onClick={() => handleDownloadMp4(item)}
+                      className="flex-1 inline-flex items-center justify-center gap-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 px-2.5 py-1.5 text-[11px] font-semibold text-white transition"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      Download MP4
+                    </button>
 
-                  <button
-                    type="button"
-                    onClick={() => handleDownloadVideo(video)}
-                    disabled={downloadingId === video.id}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold text-white bg-[#FF6B00] hover:bg-[#EA580C] disabled:opacity-50 transition-colors cursor-pointer"
-                  >
-                    <Download className="w-3.5 h-3.5" aria-hidden="true" />
-                    <span>Download</span>
-                  </button>
+                    {item.hasThumbnail && (
+                      <button
+                        type="button"
+                        onClick={() => handleDownloadThumbnail(item)}
+                        title="Download Branded Thumbnail JPG"
+                        className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-800/80 hover:bg-slate-800 px-2.5 py-1.5 text-[11px] font-medium text-slate-200"
+                      >
+                        <ImageIcon className="w-3.5 h-3.5 text-pink-400" />
+                        Thumb
+                      </button>
+                    )}
 
-                  <button
-                    type="button"
-                    onClick={() => onDelete(video.id)}
-                    aria-label={`Delete ${video.title}`}
-                    title="Delete saved video"
-                    className="p-1.5 rounded-lg text-slate-400 hover:text-red-400 hover:bg-slate-800/80 transition-colors cursor-pointer"
-                  >
-                    <Trash2 className="w-4 h-4" aria-hidden="true" />
-                  </button>
+                    {item.chaptersText && (
+                      <button
+                        type="button"
+                        onClick={() => handleCopyChapters(item)}
+                        title="Copy YouTube Chapters"
+                        className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-800/80 hover:bg-slate-800 px-2 py-1.5 text-[11px] font-medium text-slate-200"
+                      >
+                        {copiedChaptersId === item.id ? (
+                          <Check className="w-3.5 h-3.5 text-emerald-400" />
+                        ) : (
+                          <Copy className="w-3.5 h-3.5 text-emerald-400" />
+                        )}
+                      </button>
+                    )}
+
+                    {onOpenInVideoEditor && (
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={() => handleOpenEditor(item)}
+                        title="Edit in AI Video Editor"
+                        className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-800/80 hover:bg-slate-800 px-2 py-1.5 text-[11px] font-medium text-slate-200 disabled:opacity-40"
+                      >
+                        {isBusy ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        ) : (
+                          <Sparkles className="w-3.5 h-3.5 text-amber-400" />
+                        )}
+                      </button>
+                    )}
+
+                    <button
+                      type="button"
+                      disabled={isBusy}
+                      onClick={() => handleDeleteOne(item.id)}
+                      title="Delete permanently from Dokploy DB"
+                      className="inline-flex items-center rounded-lg border border-slate-700 hover:border-rose-500/40 bg-slate-900 px-2 py-1.5 text-slate-400 hover:text-rose-400 disabled:opacity-40"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
                 </div>
               </div>
             );
@@ -497,4 +579,4 @@ export function SavedVideosTab({
       )}
     </div>
   );
-}
+};

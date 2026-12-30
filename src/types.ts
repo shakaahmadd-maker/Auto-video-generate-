@@ -215,6 +215,7 @@ export const VOICE_PITCH_OPTIONS: Array<{ id: VoicePitch; label: string }> = [
 export type WorkspaceTab =
   | "editor"
   | "paper"
+  | "campaigns"
   | "video_editor"
   | "render"
   | "videos"
@@ -719,6 +720,7 @@ export interface ConnectionStatus {
   message: string;
   supportsMultiScene?: boolean;
   supportsPhase2?: boolean;
+  supportsDatabase?: boolean;
   checkedAt?: string;
 }
 
@@ -734,10 +736,13 @@ export interface RenderResult {
   savedVideoId?: string;
 }
 
+export type VideoAssetKind = "full_paper" | "question_short" | "lesson";
+
 export interface SavedVideoItem {
   id: string;
   title: string;
   topic: string;
+  filename?: string;
   projectId?: string;
   subject: ScienceSubject;
   voice: VoiceId;
@@ -746,6 +751,152 @@ export interface SavedVideoItem {
   sceneCount: number;
   fileSizeBytes: number;
   renderDurationMs: number;
+  durationSec?: number;
+  kind?: VideoAssetKind;
+  platform?: string;
+  campaignId?: string | null;
+  campaignName?: string | null;
+  paperTitle?: string | null;
+  questionNumber?: string | null;
+  chaptersText?: string | null;
+  hasThumbnail?: boolean;
+  storageBackend?: "dokploy_db";
   savedAt: string;
 }
+
+export type ThumbnailStyle = "bold_youtube" | "clean_exam" | "dark_studio";
+
+export interface BrandSettings {
+  channelName: string;
+  badgeText: string;
+  accentColor: string;
+  thumbnailStyle: ThumbnailStyle;
+  hasLogo: boolean;
+  logoFilename?: string | null;
+  logoMime?: string | null;
+  updatedAt: number;
+}
+
+export type PlatformExportKey =
+  | "full_youtube_16x9"
+  | "full_vertical_9x16"
+  | "full_square_1x1"
+  | "short_reels_9x16"
+  | "short_square_1x1"
+  | "short_clip_16x9";
+
+export interface PlatformExportOption {
+  key: PlatformExportKey;
+  label: string;
+  shortLabel: string;
+  kind: "full_paper" | "question_short";
+  aspectRatio: AspectRatio;
+  platformTag: string;
+  description: string;
+  defaultEnabled: boolean;
+}
+
+export const PLATFORM_EXPORT_OPTIONS: PlatformExportOption[] = [
+  {
+    key: "full_youtube_16x9",
+    label: "YouTube Full Paper (16:9 Widescreen)",
+    shortLabel: "YouTube 16:9 Full",
+    kind: "full_paper",
+    aspectRatio: "16:9",
+    platformTag: "youtube_16x9",
+    description: "Complete lengthy exam paper walkthrough with auto-generated YouTube timestamps & cover thumbnail.",
+    defaultEnabled: true,
+  },
+  {
+    key: "full_vertical_9x16",
+    label: "Full Paper Vertical (9:16 Mobile)",
+    shortLabel: "Mobile 9:16 Full",
+    kind: "full_paper",
+    aspectRatio: "9:16",
+    platformTag: "vertical_full_9x16",
+    description: "Entire paper stitched vertically for mobile-first LMS, Telegram, and WhatsApp channels.",
+    defaultEnabled: false,
+  },
+  {
+    key: "full_square_1x1",
+    label: "Full Paper Square (1:1 Feed)",
+    shortLabel: "Square 1:1 Full",
+    kind: "full_paper",
+    aspectRatio: "1:1",
+    platformTag: "square_full_1x1",
+    description: "Complete paper stitched in 1:1 square format for Facebook / LinkedIn / Instagram feeds.",
+    defaultEnabled: false,
+  },
+  {
+    key: "short_reels_9x16",
+    label: "Per-Question Shorts / Reels / TikTok (9:16)",
+    shortLabel: "Shorts/Reels 9:16",
+    kind: "question_short",
+    aspectRatio: "9:16",
+    platformTag: "shorts_reels_9x16",
+    description: "Automatically extracts a dedicated vertical short video for EVERY single question in the paper.",
+    defaultEnabled: true,
+  },
+  {
+    key: "short_square_1x1",
+    label: "Per-Question Square Clips (1:1 Feed)",
+    shortLabel: "Square 1:1 Clip",
+    kind: "question_short",
+    aspectRatio: "1:1",
+    platformTag: "instagram_square_1x1",
+    description: "Extracts a crisp 1:1 square clip for each question for Instagram, LinkedIn, and Facebook.",
+    defaultEnabled: false,
+  },
+  {
+    key: "short_clip_16x9",
+    label: "Per-Question Landscape Clips (16:9)",
+    shortLabel: "YouTube 16:9 Clip",
+    kind: "question_short",
+    aspectRatio: "16:9",
+    platformTag: "youtube_clip_16x9",
+    description: "Extracts an individual widescreen 16:9 video for each question (great for playlists & LMS modules).",
+    defaultEnabled: false,
+  },
+];
+
+export interface CampaignPaperItem {
+  id: string;
+  file: File;
+  name: string;
+  sizeBytes: number;
+  status: "queued" | "parsing" | "solving" | "rendering" | "done" | "error";
+  progressText?: string;
+  questionCount?: number;
+  completedQuestions?: number;
+  generatedVideosCount?: number;
+  error?: string;
+}
+
+export interface CampaignRecord {
+  id: string;
+  name: string;
+  status: string;
+  totalPapers: number;
+  completedPapers: number;
+  totalVideos: number;
+  platforms: string[];
+  config?: Record<string, unknown>;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface CampaignRunProgress {
+  active: boolean;
+  paused: boolean;
+  campaignId: string;
+  campaignName: string;
+  paperIndex: number;
+  totalPapers: number;
+  activePaperName: string;
+  activeQuestionLabel: string;
+  activeFormatLabel: string;
+  videosSaved: number;
+  statusMessage: string;
+}
+
 

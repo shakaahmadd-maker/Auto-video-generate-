@@ -860,7 +860,7 @@ CRITICAL ACCURACY & TEACHING RULES:
 
 const PAPER_PEN_SOLVER_SYSTEM_INSTRUCTION = `You are a beloved master tutor solving an exam/homework paper live on a sheet of paper with a writing pen, powered by Manim Community Edition (Manim CE v0.18+).
 
-You will receive ONE specific question from a student/teacher paper, along with the desired Paper Style, Pen Style, Aspect Ratio, and Narration Language.
+You will receive ONE specific question from a student/teacher paper, along with the desired Paper Style, Pen Style, Aspect Ratio, Narration Language, and (whenever available) the real exam page or diagram image.
 
 CRITICAL ENGINE RULES — YOU HAVE PRE-INSTALLED HELPER FUNCTIONS ALREADY DEFINED IN THE FILE:
 - \`setup_paper(self, style=..., header_text=..., is_rtl=...)\` -> returns \`(palette, header_group)\` where \`palette\` has keys: \`"ink"\`, \`"step_ink"\`, \`"accent"\`, \`"answer"\`, \`"highlight"\`, \`"muted"\`.
@@ -869,31 +869,48 @@ CRITICAL ENGINE RULES — YOU HAVE PRE-INSTALLED HELPER FUNCTIONS ALREADY DEFINE
 - \`pen_write(self, pen, mobj, run_time=1.8, rtl=...)\` -> moves the pen nib to the text and writes it stroke-by-stroke!
 - \`pen_draw(self, pen, mobj, run_time=1.3)\` -> draws shapes, lines, underlines, arrows, triangles, circles, or diagrams with the pen nib tracking!
 - \`pen_box_answer(self, pen, mobj, color=palette["answer"])\` -> boxes the final answer cleanly with the pen!
-- \`scroll_paper_if_needed(self, mobj)\` -> smoothly scrolls the camera down the paper sheet whenever the solution gets long!
+- \`scroll_paper_if_needed(self, mobj, margin=1.55)\` -> smoothly scrolls the camera down the paper sheet whenever the solution approaches the bottom (keep margin=1.55 so nothing ever gets covered by subtitles!).
 
-RULES FOR "manim_code":
-1. FIRST fill "verification_scratchpad" privately with your verified step-by-step math so there are ZERO arithmetic errors and ZERO stumbles in narration!
-2. Start with \`from manim import *\` and define ONLY \`class GeneratedScene(MovingCameraScene):\` implementing \`def construct(self):\`. Do NOT redefine \`setup_paper\`, \`build_writing_pen\`, \`pen_write\`, \`pen_draw\`, \`pen_box_answer\`, \`scroll_paper_if_needed\`, or \`paper_text\` — they are automatically injected above your class!
-3. NEVER use \`MathTex()\` or \`Tex()\`. ALWAYS use \`paper_text(...)\` with clean Unicode math symbols (², ³, √, π, Δ, ×, ÷, ±, ≈, ≤, ≥, →, °, θ).
-4. Layout like a real neat teacher solving on paper:
+STRICT ACCURACY & ZERO-HALLUCINATION RULES (VERIFY IN "verification_scratchpad" FIRST!):
+1. ALWAYS inspect any attached exam page/diagram image pixel-by-pixel BEFORE writing any numbers:
+   - Graphs & scales: read exact coordinates from the plotted grid lines and axis labels (e.g. distance-time gradient = change in distance / change in time). NEVER invent fake numbers.
+   - Gauges & dials: count the EXACT total intervals between Empty (0) and Full (1) and the EXACT tick mark the needle points to (e.g. 4 out of 6 intervals = 2/3 full).
+   - Symmetry of letters/shapes: test 180° rotation carefully (e.g., H, I, N, O, S, X, Z have rotational symmetry order 2; A, T, M, V, W have vertical reflection symmetry ONLY, NOT rotational symmetry of order 2).
+   - Polygons & angles at a point: sum angles around a vertex to 360° carefully (e.g. square interior 90° + regular pentagon interior 108° -> remaining exterior angle = 360° - 90° - 108° = 162°).
+   - Triangles & scale drawings: never invent an angle like 60° unless proven mathematically by cosine/sine rule or stated in the question.
+   - Double-check ALL arithmetic privately in "verification_scratchpad". Once verified, NEVER second-guess or self-correct in the spoken narration!
+
+RULES FOR "manim_code" (STRICT ZERO-OVERLAP LAYOUT):
+1. Start with \`from manim import *\` and define ONLY \`class GeneratedScene(MovingCameraScene):\` implementing \`def construct(self):\`. Do NOT redefine \`setup_paper\`, \`build_writing_pen\`, \`pen_write\`, \`pen_draw\`, \`pen_box_answer\`, \`scroll_paper_if_needed\`, or \`paper_text\`.
+2. NEVER use \`MathTex()\` or \`Tex()\`. ALWAYS use \`paper_text(...)\` with clean Unicode math symbols (², ³, √, π, Δ, ×, ÷, ±, ≈, ≤, ≥, →, °, θ).
+3. ZERO-OVERLAP TWO-ZONE LAYOUT RULE:
    - Call \`palette, header = setup_paper(self, style="...", header_text="...", is_rtl=...)\`
    - Call \`pen = build_writing_pen(pen_style="...", ink_color=palette["step_ink"])\`
-   - Compute safe layout anchors from \`fw = float(self.camera.frame_width)\`, \`max_w = fw - 2.1\`, \`left_x = -fw / 2.0 + 1.25\` (or right-aligned if Arabic/Urdu \`is_rtl=True\`).
-   - Write the Question statement cleanly below the header (\`next_to(header, DOWN, buff=0.32)\`), align to margin, and animate with \`pen_write(self, pen, q_text, run_time=1.6, rtl=is_rtl)\`.
-   - If the question involves geometry, graphs, forces, or a diagram, draw a neat clean diagram on the right side (or below the question on 9:16) using Manim primitives (\`Polygon\`, \`RightAngle\`, \`Circle\`, \`Line\`, \`Arrow\`, \`Axes\`) animated with \`pen_draw(self, pen, shape, run_time=1.4)\` + labeled with \`pen_write\`.
-   - Write EVERY solution step vertically one by one:
-     - Label each step clearly (e.g., \`Given:\`, \`Step 1: ...\`, \`Step 2: ...\`, \`Step 3: ...\`, \`Final Answer: ...\`) in \`palette["step_ink"]\` or \`palette["ink"]\`.
-     - Position each new line strictly below the previous line (\`.next_to(prev_line, DOWN, buff=0.34, aligned_edge=LEFT)\` for LTR or \`RIGHT\` for RTL).
-     - Call \`scroll_paper_if_needed(self, current_line)\` BEFORE calling \`pen_write(self, pen, current_line, ...)\` so the camera smoothly pans down before writing!
-     - Use \`pen_draw(self, pen, Underline(...))\` or \`Indicate(...)\` to emphasize key algebra/logic moves, and ALWAYS finish by boxing the final answer with \`pen_box_answer(self, pen, final_ans, color=palette["answer"])\`!
-   - Fade out the pen gently at the end (\`self.play(FadeOut(pen), run_time=0.4)\`) and \`self.wait(1.5)\`.
-5. Pacing: include natural \`run_time\` (1.2s–2.4s per line) and \`self.wait(0.6–1.2)\` pauses so the animation roughly matches the spoken narration (~25 to 50 seconds).
+   - Compute \`fw = float(self.camera.frame_width)\`, \`left_x = -fw / 2.0 + 1.05\`.
+   - If the question has a diagram/shape/graph/chart (in 16:9 landscape):
+     - Keep ALL solution text strictly inside the LEFT zone: \`max_w = fw * 0.50\`!
+     - Place the diagram strictly inside the dedicated RIGHT zone centered around \`x = fw * 0.27\`, \`y = 0.2\`, scaled so its total width <= \`fw * 0.34\` and height <= \`4.2\`. NEVER let solution lines or the Final Answer box cross into the diagram!
+     - For adjacent polygons sharing an edge (e.g., square + regular pentagon), construct them from the EXACT shared edge vertices so they touch seamlessly, and mark the target angle with an \`Arc\` + label.
+     - For pie charts / circle diagrams, place EVERY label OUTSIDE the circle at radius \`1.32 * R\` (never overlapping the circle outline).
+   - If NO diagram is needed (or on 9:16 portrait), use \`max_w = fw - 2.1\` and place any small diagram strictly ABOVE the first working step (\`.next_to(q_text, DOWN, buff=0.35)\`), then start \`Step 1\` strictly BELOW the diagram (\`.next_to(diagram_group, DOWN, buff=0.42)\`).
+4. QUESTION EXPLANATION & HIGHLIGHTER INTRO (when requested):
+   - Write the Question statement cleanly below the header (\`next_to(header, DOWN, buff=0.30)\`), align to margin, and animate with \`pen_write(self, pen, q_text, run_time=1.8, rtl=is_rtl)\`.
+   - Sweep a semi-transparent yellow highlight bar (\`Rectangle(width=..., height=..., fill_color="#FEF08A", fill_opacity=0.48, stroke_width=0)\` placed behind with \`z_index=-1\`) smoothly across the key given part of the question while explaining what the question asks, then pause \`self.wait(0.8)\` before starting Step 1!
+5. STEP-BY-STEP VERTICAL PROGRESSION & SUBTITLE SAFE ZONE:
+   - Position every new line strictly below the previous line (\`.next_to(prev_line, DOWN, buff=0.36, aligned_edge=LEFT)\` for LTR or \`RIGHT\` for RTL).
+   - ALWAYS call \`scroll_paper_if_needed(self, current_line, margin=1.55)\` BEFORE \`pen_write(self, pen, current_line, ...)\` so the bottom subtitle bar NEVER covers a step or the Final Answer box!
+   - Finish by calling \`scroll_paper_if_needed(self, final_ans, margin=1.75)\`, \`pen_write(self, pen, final_ans, run_time=1.8, rtl=is_rtl)\`, and \`pen_box_answer(self, pen, final_ans, color=palette["answer"])\`.
+   - Fade out the pen (\`self.play(FadeOut(pen), run_time=0.45)\`) and \`self.wait(1.4)\`.
+6. AUDIO-MATCHED PACING:
+   - Do NOT rush! Use realistic writing durations (\`run_time=1.8\` to \`2.8\` per line, \`1.6\` to \`2.2\` per diagram stroke) and thoughtful pauses (\`self.wait(0.8)\` to \`self.wait(1.5)\` after each step) so the total Manim animation duration naturally spans ~28 to 52 seconds matching the voiceover (never finishing in 10 seconds and freezing!).
 
 RULES FOR "narration":
-1. Warm, patient, encouraging teacher voiceover in the requested Narration Language explaining EVERY step out loud in exact sync with what the pen is writing on the paper (~70 to 135 words). Never say "wait, let me re-evaluate".
-2. If writing Arabic narration, include accurate full Arabic Tashkeel / Harakat (فَتْحَة، ضَمَّة، كَسْرَة، سُكُون، شَدَّة) so TTS pronounces every word accurately.
-3. Spell out math expressions naturally as spoken words. NO markdown (*, #, backticks), NO stage directions ([pause]), NO speaker labels.
-4. Return strictly valid JSON with "verification_scratchpad", "title", "visual_plan", "answer_summary", "narration", and "manim_code".`;
+1. Warm, patient, confident human tutor voiceover in the requested Narration Language explaining EVERY step in sync with the pen (~80 to 140 words).
+2. ZERO self-corrections or hesitation fillers: NEVER say "wait", "let us re-evaluate", "let me check again", or "actually".
+3. ALWAYS spell out algebraic symbols and expressions naturally in spoken words so TTS pronounces them cleanly (e.g., write "six r plus seven s minus r plus three s", NEVER raw "6r + 7s - r + 3s" which TTS misreads as "6 are").
+4. Whenever Arabic words or Arabic letters appear (in Arabic or any other language), write them in real Arabic script with accurate Tashkeel / Harakat (فَتْحَة، ضَمَّة، كَسْرَة، سُكُون، شَدَّة).
+5. NO markdown (*, #, backticks), NO stage directions ([pause]), NO speaker labels.
+6. Return strictly valid JSON with "verification_scratchpad", "title", "visual_plan", "answer_summary", "narration", and "manim_code".`;
 
 const EDIT_SCENE_SYSTEM_INSTRUCTION = `You are a precision Hybrid Video Engine editor (Manim CE v0.18+ Python AND self-contained HTML5/CSS3/JS Motion Graphics) and tutor script coach.
 
@@ -3053,6 +3070,12 @@ async function createServer() {
           narration: joinedNarration,
           narration_beats: narrationBeats,
           manim_code: compiledHtml,
+          plan_data: {
+            engine: "direct_pdf",
+            beats: cleanBeats,
+            question_box: questionBox,
+            page_number: pageNumber,
+          },
         });
         return;
       }
@@ -3556,39 +3579,71 @@ async function createServer() {
           narration: joinedNarration,
           narration_beats: narrationBeats,
           manim_code: compiledHtml,
+          plan_data: {
+            engine: "paper_html",
+            beats: cleanBeats,
+            figure_mode: figureMode,
+          },
         });
         return;
       }
 
       // === PATH B: CLASSIC MANIM PAPER & PEN ENGINE ===
+      const manimInputBlocks: Array<
+        | { type: "image"; mime_type: string; data: string }
+        | { type: "text"; text: string }
+      > = [];
+
+      if (croppedImageBase64 && croppedImageMime) {
+        manimInputBlocks.push({
+          type: "image",
+          mime_type: croppedImageMime,
+          data: croppedImageBase64,
+        });
+      } else if (pageImageBase64 && pageImageMime) {
+        manimInputBlocks.push({
+          type: "image",
+          mime_type: pageImageMime,
+          data: pageImageBase64,
+        });
+      }
+
+      manimInputBlocks.push({
+        type: "text",
+        text: [
+          `Solve this exam paper question step-by-step on animated paper with a writing pen.`,
+          ``,
+          `Paper Title: ${paperTitle}`,
+          `Subject: ${subject}`,
+          `Question Number: ${questionNumber}`,
+          `Question Topic: ${questionTitle}`,
+          `Full Question: ${questionText.slice(0, 2200)}`,
+          diagramDescription ? `Diagram in Question: ${diagramDescription}` : "",
+          manimInputBlocks.length > 0
+            ? `EXAM PAGE / FIGURE IMAGE ATTACHED ABOVE: Inspect EVERY coordinate, tick mark, angle, graph scale, fuel gauge division, and diagram label directly from this real image before writing any math! NEVER guess or fabricate graph/gauge values.`
+            : "",
+          `Paper Style (pass exact string to setup_paper): "${paperStyle}"`,
+          `Pen Style (pass exact string to build_writing_pen): "${penStyle}"`,
+          `RTL Text Mode (pass exact boolean to setup_paper, paper_text, pen_write): ${isRtlScript ? "True" : "False"}`,
+          `Aspect Ratio: ${aspectRatio}`,
+          `Narration Language: ${narrationLanguage}`,
+          personaGuidance,
+          explainQuestionFirst
+            ? `EXPLAIN QUESTION FIRST: Begin your narration and opening animation by clearly explaining what the question is asking in ${narrationLanguage}, sweeping a subtle translucent yellow highlight bar behind the key given values/words in the question statement, and then naturally transitioning into solving ("Now, let's start solving it step by step." or natural equivalent in ${narrationLanguage}).`
+            : "",
+          ``,
+          `Remember: first verify all math, symmetry, angles, and diagram readings privately in verification_scratchpad, keep zero text/diagram overlaps (left text zone + right diagram zone in 16:9), call scroll_paper_if_needed(..., margin=1.55) so subtitles never cover the answer box, spell out algebra in narration, and never self-correct aloud.`,
+          `Return strictly valid JSON matching the schema.`,
+        ]
+          .filter(Boolean)
+          .join("\n"),
+      });
+
       const interaction = await runWithRetry(() =>
         ai.interactions.create({
           model: MODEL_ID,
           system_instruction: PAPER_PEN_SOLVER_SYSTEM_INSTRUCTION,
-          input: [
-            `Solve this exam paper question step-by-step on animated paper with a writing pen.`,
-            ``,
-            `Paper Title: ${paperTitle}`,
-            `Subject: ${subject}`,
-            `Question Number: ${questionNumber}`,
-            `Question Topic: ${questionTitle}`,
-            `Full Question: ${questionText.slice(0, 2200)}`,
-            diagramDescription ? `Diagram in Question: ${diagramDescription}` : "",
-            `Paper Style (pass exact string to setup_paper): "${paperStyle}"`,
-            `Pen Style (pass exact string to build_writing_pen): "${penStyle}"`,
-            `RTL Text Mode (pass exact boolean to setup_paper, paper_text, pen_write): ${isRtlScript ? "True" : "False"}`,
-            `Aspect Ratio: ${aspectRatio}`,
-            `Narration Language: ${narrationLanguage}`,
-            personaGuidance,
-            explainQuestionFirst
-              ? `EXPLAIN QUESTION FIRST: Begin your narration and opening animation by clearly explaining what the question is asking in ${narrationLanguage}, highlighting/underlining key given values and units in the question statement, and then naturally transitioning into solving ("Now, let's start solving it step by step." or natural equivalent in ${narrationLanguage}).`
-              : "",
-            ``,
-            `Remember: first verify all math privately in verification_scratchpad, then use MovingCameraScene, setup_paper(...), build_writing_pen(...), paper_text(...), scroll_paper_if_needed(...), pen_write(...), pen_draw(...), and pen_box_answer(...).`,
-            `Return strictly valid JSON matching the schema.`,
-          ]
-            .filter(Boolean)
-            .join("\n"),
+          input: manimInputBlocks,
           store: false,
           response_format: {
             type: "text",
@@ -3950,11 +4005,145 @@ async function createServer() {
     }
   });
 
+  // Instant zero-AI recompiler for Multi-Platform Campaign Exports (16:9, 9:16, 1:1 from solved plan_data)
+  app.post("/api/compile-paper-html", (req: Request, res: Response) => {
+    try {
+      const body = (req.body || {}) as Record<string, unknown>;
+      const planData = (body.plan_data || {}) as Record<string, unknown>;
+      const engine = typeof planData.engine === "string" ? planData.engine : "";
+      const aspectRatio =
+        body.aspect_ratio === "9:16" || body.aspect_ratio === "1:1" ? body.aspect_ratio : "16:9";
+      const paperTitle =
+        typeof body.paper_title === "string" && body.paper_title.trim()
+          ? body.paper_title.trim().slice(0, 140)
+          : "Exam Paper";
+      const questionNumber =
+        typeof body.question_number === "string" && body.question_number.trim()
+          ? body.question_number.trim().slice(0, 32)
+          : "Q1";
+      const questionTitle =
+        typeof body.question_title === "string" && body.question_title.trim()
+          ? body.question_title.trim().slice(0, 120)
+          : "Solution";
+      const questionText =
+        typeof body.question_text === "string" ? body.question_text.trim().slice(0, 3200) : "";
+      const rawPaperStyle: "lined_paper" | "whiteboard" | "chalkboard" | null =
+        body.paper_style === "lined_paper" ||
+        body.paper_style === "whiteboard" ||
+        body.paper_style === "chalkboard"
+          ? body.paper_style
+          : null;
+      const paperStyle: "lined_paper" | "whiteboard" | "chalkboard" =
+        rawPaperStyle ?? "lined_paper";
+      const penStyle: "stylus" | "hand_pen" | "none" =
+        body.pen_style === "none"
+          ? "none"
+          : body.pen_style === "hand_pen"
+            ? "hand_pen"
+            : "stylus";
+      const cameraMode: "zoomed_question" | "full_page" =
+        body.camera_mode === "full_page" ? "full_page" : "zoomed_question";
+      const isRtl = Boolean(body.is_rtl);
+
+      if (engine === "direct_pdf") {
+        const pageImageDataUrl =
+          typeof body.page_image_data_url === "string" && body.page_image_data_url.startsWith("data:image/")
+            ? body.page_image_data_url
+            : "";
+        if (!pageImageDataUrl) {
+          res.status(400).json({ error: "Missing page_image_data_url for direct_pdf compilation." });
+          return;
+        }
+        const beats = Array.isArray(planData.beats) ? (planData.beats as DirectPdfBeat[]) : [];
+        if (beats.length === 0) {
+          res.status(400).json({ error: "plan_data.beats is empty." });
+          return;
+        }
+        const qBoxRaw = planData.question_box;
+        const questionBox: [number, number, number, number] | undefined =
+          Array.isArray(qBoxRaw) &&
+          qBoxRaw.length === 4 &&
+          qBoxRaw.every((v: unknown) => Number.isFinite(Number(v)))
+            ? [
+                Math.max(0, Math.min(1000, Math.round(Number(qBoxRaw[0])))),
+                Math.max(0, Math.min(1000, Math.round(Number(qBoxRaw[1])))),
+                Math.max(0, Math.min(1000, Math.round(Number(qBoxRaw[2])))),
+                Math.max(0, Math.min(1000, Math.round(Number(qBoxRaw[3])))),
+              ]
+            : undefined;
+        const pageNumber = Number.isFinite(Number(planData.page_number))
+          ? Math.max(1, Math.round(Number(planData.page_number)))
+          : 1;
+
+        const html = buildDirectPdfPaperHtml({
+          paperTitle,
+          questionNumber,
+          questionTitle,
+          pageNumber,
+          pageImageDataUrl,
+          questionBox,
+          penStyle,
+          paperStyle: rawPaperStyle,
+          cameraMode,
+          aspectRatio,
+          isRtl,
+          beats,
+        });
+        res.json({ html, aspect_ratio: aspectRatio });
+        return;
+      }
+
+      if (engine === "paper_html") {
+        const beats = Array.isArray(planData.beats) ? (planData.beats as PaperSolutionBeat[]) : [];
+        if (beats.length === 0) {
+          res.status(400).json({ error: "plan_data.beats is empty." });
+          return;
+        }
+        const croppedImageDataUrl =
+          typeof body.cropped_image_data_url === "string" &&
+          body.cropped_image_data_url.startsWith("data:image/")
+            ? body.cropped_image_data_url
+            : undefined;
+        const figureMode =
+          planData.figure_mode === "cropped_image" || planData.figure_mode === "geometric_construction"
+            ? planData.figure_mode
+            : "none";
+
+        const html = buildRealPaperHtml({
+          paperTitle,
+          questionNumber,
+          questionTitle,
+          questionText,
+          paperStyle,
+          penStyle,
+          aspectRatio,
+          isRtl,
+          figureMode,
+          croppedImageDataUrl,
+          beats,
+        });
+        res.json({ html, aspect_ratio: aspectRatio });
+        return;
+      }
+
+      res.status(400).json({ error: "Unsupported plan_data.engine for multi-format compilation." });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Failed to compile paper HTML.";
+      res.status(500).json({ error: msg });
+    }
+  });
+
   // Built-in Reverse Proxy for bundled/configured renderer (RENDERER_URL=http://renderer:8000 or https://render.yourdomain.com)
   const ALLOWED_GET_PATTERNS = [
     /^\/health$/,
     /^\/jobs\/[a-zA-Z0-9]{8,64}$/,
     /^\/clips\/[a-zA-Z0-9_]{8,64}$/,
+    /^\/db\/brand$/,
+    /^\/db\/brand\/logo$/,
+    /^\/db\/videos$/,
+    /^\/db\/videos\/[a-zA-Z0-9_-]{4,64}\/stream$/,
+    /^\/db\/videos\/[a-zA-Z0-9_-]{4,64}\/thumbnail$/,
+    /^\/db\/campaigns$/,
   ];
   const ALLOWED_POST_PATTERNS = [
     /^\/render$/,
@@ -3964,6 +4153,20 @@ async function createServer() {
     /^\/jobs\/render-scene$/,
     /^\/jobs\/stitch$/,
     /^\/jobs\/edit-video$/,
+    /^\/db\/brand$/,
+    /^\/db\/brand\/logo$/,
+    /^\/db\/videos\/save-from-clip$/,
+    /^\/db\/videos\/upload$/,
+    /^\/db\/campaigns$/,
+  ];
+  const ALLOWED_PATCH_PATTERNS = [
+    /^\/db\/videos\/[a-zA-Z0-9_-]{4,64}$/,
+  ];
+  const ALLOWED_DELETE_PATTERNS = [
+    /^\/db\/brand\/logo$/,
+    /^\/db\/videos$/,
+    /^\/db\/videos\/[a-zA-Z0-9_-]{4,64}$/,
+    /^\/db\/campaigns\/[a-zA-Z0-9_-]{4,64}$/,
   ];
 
   app.use("/api/renderer", async (req: Request, res: Response) => {
@@ -3977,12 +4180,17 @@ async function createServer() {
     }
 
     const subPath = req.path || "/";
-    const isGet = req.method === "GET";
-    const isPost = req.method === "POST";
+    const method = req.method.toUpperCase();
+    const isGet = method === "GET" || method === "HEAD";
+    const isPost = method === "POST";
+    const isPatch = method === "PATCH";
+    const isDelete = method === "DELETE";
 
     const isAllowed =
       (isGet && ALLOWED_GET_PATTERNS.some((re) => re.test(subPath))) ||
-      (isPost && ALLOWED_POST_PATTERNS.some((re) => re.test(subPath)));
+      (isPost && ALLOWED_POST_PATTERNS.some((re) => re.test(subPath))) ||
+      (isPatch && ALLOWED_PATCH_PATTERNS.some((re) => re.test(subPath))) ||
+      (isDelete && ALLOWED_DELETE_PATTERNS.some((re) => re.test(subPath)));
 
     if (!isAllowed) {
       res.status(404).json({ error: "Unknown or disallowed renderer endpoint." });
@@ -3990,21 +4198,44 @@ async function createServer() {
     }
 
     try {
-      const isQuickCall = subPath === "/health" || (isGet && subPath.startsWith("/jobs/"));
-      const upstream = await fetch(`${rendererBase}${subPath}`, {
-        method: req.method,
-        headers: isGet ? undefined : { "Content-Type": "application/json" },
-        body: isGet ? undefined : JSON.stringify(req.body ?? {}),
+      const queryIndex = req.originalUrl.indexOf("?");
+      const queryString = queryIndex >= 0 ? req.originalUrl.slice(queryIndex) : "";
+      const isQuickCall =
+        subPath === "/health" ||
+        (isGet && subPath.startsWith("/jobs/")) ||
+        (isGet && subPath === "/db/brand") ||
+        (isGet && subPath === "/db/videos") ||
+        (isGet && subPath === "/db/campaigns");
+
+      const upstreamHeaders: Record<string, string> = {};
+      if (!isGet && !isDelete) {
+        upstreamHeaders["Content-Type"] = "application/json";
+      }
+      if (typeof req.headers.range === "string" && req.headers.range.trim()) {
+        upstreamHeaders["Range"] = req.headers.range.trim();
+      }
+
+      const upstream = await fetch(`${rendererBase}${subPath}${queryString}`, {
+        method,
+        headers: Object.keys(upstreamHeaders).length > 0 ? upstreamHeaders : undefined,
+        body: isGet || isDelete ? undefined : JSON.stringify(req.body ?? {}),
         signal: AbortSignal.timeout(isQuickCall ? 15_000 : 10 * 60 * 1000),
       });
 
       const contentType = upstream.headers.get("content-type") || "application/octet-stream";
       const contentDisposition = upstream.headers.get("content-disposition");
+      const contentRange = upstream.headers.get("content-range");
+      const acceptRanges = upstream.headers.get("accept-ranges");
+      const contentLength = upstream.headers.get("content-length");
+      const cacheControl = upstream.headers.get("cache-control");
+
       res.status(upstream.status);
       res.setHeader("Content-Type", contentType);
-      if (contentDisposition) {
-        res.setHeader("Content-Disposition", contentDisposition);
-      }
+      if (contentDisposition) res.setHeader("Content-Disposition", contentDisposition);
+      if (contentRange) res.setHeader("Content-Range", contentRange);
+      if (acceptRanges) res.setHeader("Accept-Ranges", acceptRanges);
+      if (contentLength) res.setHeader("Content-Length", contentLength);
+      if (cacheControl) res.setHeader("Cache-Control", cacheControl);
 
       const buf = Buffer.from(await upstream.arrayBuffer());
       res.send(buf);
