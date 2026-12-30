@@ -1,8 +1,10 @@
-import type { RefObject } from "react";
+import { useState, type RefObject } from "react";
 import {
   AlertCircle,
+  Check,
   CheckCircle2,
   ChevronDown,
+  ListPlus,
   Loader2,
   Plug,
   Sparkles,
@@ -56,6 +58,8 @@ interface LeftPanelProps {
   isGenerating: boolean;
   generationError: string | null;
   onGenerate: () => void;
+  onQueueTopic: () => void;
+  queueCount: number;
 }
 
 export function LeftPanel({
@@ -92,7 +96,18 @@ export function LeftPanel({
   isGenerating,
   generationError,
   onGenerate,
+  onQueueTopic,
+  queueCount,
 }: LeftPanelProps) {
+  const [justQueued, setJustQueued] = useState(false);
+
+  const handleQueueClick = () => {
+    if (!topic.trim()) return;
+    onQueueTopic();
+    setJustQueued(true);
+    window.setTimeout(() => setJustQueued(false), 1800);
+  };
+
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if ((e.metaKey || e.ctrlKey) && e.key === "Enter" && !isGenerating && topic.trim()) {
       e.preventDefault();
@@ -561,6 +576,27 @@ export function LeftPanel({
                 <Sparkles className="w-4 h-4" aria-hidden="true" />
                 <span>
                   {mode === "lesson" ? "Generate Full Lesson" : "Generate Script & Code"}
+                </span>
+              </>
+            )}
+          </button>
+
+          <button
+            type="button"
+            onClick={handleQueueClick}
+            disabled={!topic.trim()}
+            className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg text-xs font-medium text-slate-200 bg-slate-800/80 hover:bg-slate-800 border border-slate-700/80 disabled:opacity-50 disabled:cursor-not-allowed transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#FF6B00]"
+          >
+            {justQueued ? (
+              <>
+                <Check className="w-3.5 h-3.5 text-emerald-400" aria-hidden="true" />
+                <span>Added to Project Queue ({queueCount})</span>
+              </>
+            ) : (
+              <>
+                <ListPlus className="w-3.5 h-3.5 text-[#FF6B00]" aria-hidden="true" />
+                <span>
+                  Add Project to Sequence Queue{queueCount > 0 ? ` (${queueCount})` : ""}
                 </span>
               </>
             )}

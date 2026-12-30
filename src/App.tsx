@@ -135,10 +135,24 @@ function loadInitialBatchQueue(): BatchQueueItem[] {
     if (!Array.isArray(parsed)) return [];
     return parsed.map((item) => ({
       id: typeof item?.id === "string" ? item.id : createId("batch"),
+      projectId: typeof item?.projectId === "string" ? item.projectId : undefined,
+      mode: item?.mode === "single" ? "single" : "lesson",
       topic: typeof item?.topic === "string" ? item.topic : "",
+      lessonTitle: typeof item?.lessonTitle === "string" ? item.lessonTitle : undefined,
       subject: (item?.subject as ScienceSubject) || "auto",
+      teachingTemplate: item?.teachingTemplate as TeachingTemplate | undefined,
+      length: item?.length as VideoLength | undefined,
+      voice: item?.voice as VoiceId | undefined,
+      quality: item?.quality as RenderQuality | undefined,
+      aspectRatio: item?.aspectRatio as AspectRatio | undefined,
+      subtitles: typeof item?.subtitles === "boolean" ? item.subtitles : undefined,
       status: "pending",
-      sceneCount: Number(item?.sceneCount) || 3,
+      sceneCount: Number(item?.sceneCount) || (Array.isArray(item?.scenes) && item.scenes.length > 0 ? item.scenes.length : 3),
+      scenes: Array.isArray(item?.scenes)
+        ? (item.scenes as Partial<LessonScene>[]).map(normalizeScene)
+        : undefined,
+      narration: typeof item?.narration === "string" ? item.narration : undefined,
+      manimCode: typeof item?.manimCode === "string" ? item.manimCode : undefined,
       createdAt: typeof item?.createdAt === "string" ? item.createdAt : new Date().toISOString(),
     }));
   } catch {
@@ -165,6 +179,78 @@ async function extractBackendError(response: Response): Promise<string> {
   } catch {
     return `HTTP ${response.status} ${response.statusText}`;
   }
+}
+
+function sanitizeNarrationForTts(rawText: string): string {
+  return (rawText || "")
+    .replace(/[\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/g, "")
+    .replace(/\[[^\]]{1,40}\]/g, " ")
+    .replace(/[*_`#~^$<>\\|]+/g, " ")
+    .replace(/[→←↔⇌•●▪■►]+/g, ", ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function resolveCompatibleVoice(narrationText: string, selectedVoice: VoiceId): VoiceId {
+  const text = sanitizeNarrationForTts(narrationText);
+  if (!text) return selectedVoice;
+
+  const arabicCount = (text.match(/[\u0600-\u06FF\u0750-\u077F\uFB50-\uFDFF\uFE70-\uFEFF]/g) || [])
+    .length;
+  const urduSpecific = (text.match(/[\u067E\u0686\u0688\u0691\u0698\u06AF\u06BA\u06BE\u06CC\u06D2]/g) || [])
+    .length;
+  const devanagariCount = (text.match(/[\u0900-\u097F]/g) || []).length;
+  const jpKanaCount = (text.match(/[\u3040-\u30FF]/g) || []).length;
+  const cjkCount = (text.match(/[\u4E00-\u9FFF]/g) || []).length;
+  const latinCount = (text.match(/[A-Za-z]/g) || []).length;
+
+  const totalLetters = arabicCount + devanagariCount + jpKanaCount + cjkCount + latinCount;
+  if (totalLetters === 0) return selectedVoice;
+
+  const isFemale =
+    /Jenny|Sonia|Uzma|Zariyah|Swara|Dalia|Denise|Xiaoxiao|Ava/i.test(selectedVoice);
+  const isMonolingualEnglish =
+    selectedVoice.startsWith("en-") && !selectedVoice.includes("Multilingual");
+
+  if (isMonolingualEnglish) {
+    const nonLatinCount = arabicCount + devanagariCount + jpKanaCount + cjkCount;
+    if (nonLatinCount / totalLetters >= 0.25) {
+      // Mixed English + non-Latin script -> Multilingual neural voice speaks both seamlessly
+      if (latinCount / totalLetters >= 0.25) {
+        return isFemale ? "en-US-AvaMultilingualNeural" : "en-US-AndrewMultilingualNeural";
+      }
+      if (arabicCount >= devanagariCount && arabicCount >= cjkCount && arabicCount >= jpKanaCount) {
+        if (urduSpecific >= 2) {
+          return isFemale ? "ur-PK-UzmaNeural" : "ur-PK-AsadNeural";
+        }
+        return isFemale ? "ar-SA-ZariyahNeural" : "ar-SA-HamedNeural";
+      }
+      if (devanagariCount >= cjkCount && devanagariCount >= jpKanaCount) {
+        return isFemale ? "hi-IN-SwaraNeural" : "hi-IN-MadhurNeural";
+      }
+      if (jpKanaCount / totalLetters >= 0.15) {
+        return "ja-JP-KeitaNeural";
+      }
+      if (cjkCount > 0) {
+        return isFemale ? "zh-CN-XiaoxiaoNeural" : "zh-CN-YunxiNeural";
+      }
+    }
+  }
+
+  return selectedVoice;
+}
+
+function isNonCodeRenderError(errMsg: string): boolean {
+  return /noaudioreceived|edge-tts|voiceover \(edge-tts\)|voice may not be able to speak|cannot reach|blocked by browser|network or proxy timeout|failed to fetch|does not have \/render-scene|ffmpeg stitch error/i.test(
+    errMsg
+  );
+}
+
+function resolveNarrationLanguage(voiceId: VoiceId): string {
+  const lang = VOICE_OPTIONS.find((v) => v.id === voiceId)?.language ?? "English";
+  return lang === "Multilingual"
+    ? "the exact language of the topic prompt (Arabic, Urdu, Hindi, English, etc.)"
+    : lang;
 }
 
 export default function App() {
@@ -301,15 +387,17 @@ export default function App() {
     }
   }, [history]);
 
-  // Persist batch queue
+  // Persist multi-project sequential queue (excluding transient blob URLs)
   useEffect(() => {
     try {
       localStorage.setItem(
         BATCH_QUEUE_STORAGE_KEY,
-        JSON.stringify(batchItems.map((b) => ({ id: b.id, topic: b.topic, subject: b.subject, sceneCount: b.sceneCount })))
+        JSON.stringify(
+          batchItems.map(({ renderedBlobUrl: _blob, status: _st, error: _err, ...rest }) => rest)
+        )
       );
     } catch {
-      // Ignore
+      // Ignore storage quota errors
     }
   }, [batchItems]);
 
@@ -445,8 +533,7 @@ export default function App() {
     setSceneProgress([]);
     setActiveTab("editor");
 
-    const narrationLanguage =
-      VOICE_OPTIONS.find((v) => v.id === voice)?.language ?? "English";
+    const narrationLanguage = resolveNarrationLanguage(voice);
 
     try {
       if (mode === "lesson") {
@@ -684,8 +771,7 @@ export default function App() {
     setExpandError(null);
     setFixSummary(null);
 
-    const narrationLanguage =
-      VOICE_OPTIONS.find((v) => v.id === voice)?.language ?? "English";
+    const narrationLanguage = resolveNarrationLanguage(voice);
 
     try {
       const response = await fetch("/api/expand-scene", {
@@ -1058,10 +1144,12 @@ export default function App() {
     setFixSummary(null);
 
     const startedAt = performance.now();
+    const cleanedNarration = sanitizeNarrationForTts(clipNarration);
+    const effectiveVoice = resolveCompatibleVoice(cleanedNarration, voice);
     const payload = {
-      narration: clipNarration,
+      narration: cleanedNarration || clipNarration,
       manim_code: clipCode,
-      voice,
+      voice: effectiveVoice,
       quality,
       scene_name: "GeneratedScene",
       aspect_ratio: aspectRatio,
@@ -1211,12 +1299,15 @@ export default function App() {
             healAttempt: attempt,
           });
 
+          const cleanedNarration = sanitizeNarrationForTts(workingScenes[i].narration);
+          const effectiveVoice = resolveCompatibleVoice(cleanedNarration, voice);
+
           const outcome = await renderSceneClipOnBackend(
             base,
             {
-              narration: workingScenes[i].narration,
+              narration: cleanedNarration || workingScenes[i].narration,
               manim_code: currentCode,
-              voice,
+              voice: effectiveVoice,
               quality,
               scene_name: "GeneratedScene",
               aspect_ratio: aspectRatio,
@@ -1240,6 +1331,10 @@ export default function App() {
           }
 
           lastErr = outcome.error;
+
+          if (isNonCodeRenderError(lastErr)) {
+            break;
+          }
 
           if (attempt < maxAttempts) {
             updateProgress(i, {
@@ -1309,7 +1404,7 @@ export default function App() {
     }
   };
 
-  // Phase 3: A-to-Z Batch Queue Automation Factory
+  // Phase 3: Multi-Project Sequential Queue Factory (supports both pre-edited projects & fresh topics)
   const startBatchQueue = async () => {
     const base = normalizeUrl(backendUrl);
     if (!base || batchItems.length === 0 || isBatchRunning) return;
@@ -1325,90 +1420,192 @@ export default function App() {
       if (controller.signal.aborted) break;
       if (items[i].status === "done") continue;
 
+      const proj = items[i];
+      const itemMode: StudioMode = proj.mode === "single" ? "single" : "lesson";
+      const itemVoice: VoiceId = proj.voice ?? voice;
+      const itemQuality: RenderQuality = proj.quality ?? quality;
+      const itemAspect: AspectRatio = proj.aspectRatio ?? aspectRatio;
+      const itemSubtitles: boolean = proj.subtitles ?? subtitles;
+      const itemLength: VideoLength = proj.length ?? videoLength;
+      const itemTemplate: TeachingTemplate = proj.teachingTemplate ?? teachingTemplate;
+      const itemSubject: ScienceSubject = proj.subject ?? subject;
+      const narrationLanguage = resolveNarrationLanguage(itemVoice);
+
       setBatchCurrentIndex(i);
-      setBatchItems((prev) =>
-        prev.map((item, idx) => (idx === i ? { ...item, status: "generating", error: undefined } : item))
-      );
 
       try {
-        const narrationLanguage =
-          VOICE_OPTIONS.find((v) => v.id === voice)?.language ?? "English";
+        let workingScenes: LessonScene[] = [];
+        let lessonTitleStr = proj.lessonTitle || proj.topic;
+        const hasPrebuiltLesson = Array.isArray(proj.scenes) && proj.scenes.length > 0;
+        const hasPrebuiltSingle =
+          itemMode === "single" && Boolean(proj.narration?.trim() && proj.manimCode?.trim());
 
-        // 1. Generate multi-scene lesson plan from Gemini
-        const genResp = await fetch("/api/generate-lesson", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          signal: controller.signal,
-          body: JSON.stringify({
-            topic: items[i].topic,
-            subject: items[i].subject,
-            teaching_template: teachingTemplate,
-            length: videoLength,
-            aspect_ratio: aspectRatio,
-            enable_3d: enable3D,
-            enable_science_packs: enableSciencePacks,
-            narration_language: narrationLanguage,
-          }),
-        });
+        if (hasPrebuiltLesson) {
+          // Skip Gemini generation: render the user's exact edited scenes directly in sequence
+          workingScenes = proj.scenes!.map((s) => ({ ...s }));
+          setBatchItems((prev) =>
+            prev.map((item, idx) =>
+              idx === i
+                ? {
+                    ...item,
+                    status: "rendering",
+                    error: undefined,
+                    sceneCount: workingScenes.length,
+                  }
+                : item
+            )
+          );
+        } else if (hasPrebuiltSingle) {
+          workingScenes = [
+            {
+              id: createId("scene"),
+              title: lessonTitleStr || "Single Scene",
+              role: "derivation",
+              sceneType: proj.manimCode!.includes("ThreeDScene") ? "3d" : "2d",
+              visualEngine: proj.manimCode!.includes("ThreeDScene") ? "manim_3d" : "manim_2d",
+              visualPlan: "Single scene project.",
+              narration: proj.narration!,
+              manimCode: proj.manimCode!,
+            },
+          ];
+          setBatchItems((prev) =>
+            prev.map((item, idx) =>
+              idx === i ? { ...item, status: "rendering", error: undefined, sceneCount: 1 } : item
+            )
+          );
+        } else {
+          // Fresh queued topic: generate script + scenes first with its own project settings
+          setBatchItems((prev) =>
+            prev.map((item, idx) =>
+              idx === i ? { ...item, status: "generating", error: undefined } : item
+            )
+          );
 
-        const genData = await genResp.json().catch(() => ({}));
-        if (!genResp.ok) {
-          throw new Error(
-            typeof genData?.error === "string"
-              ? genData.error
-              : `Generation failed with HTTP ${genResp.status}.`
+          if (itemMode === "single") {
+            const genResp = await fetch("/api/generate", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              signal: controller.signal,
+              body: JSON.stringify({
+                topic: proj.topic,
+                length: itemLength,
+                aspect_ratio: itemAspect,
+                narration_language: narrationLanguage,
+              }),
+            });
+            const genData = await genResp.json().catch(() => ({}));
+            if (!genResp.ok) {
+              throw new Error(
+                typeof genData?.error === "string"
+                  ? genData.error
+                  : `Generation failed with HTTP ${genResp.status}.`
+              );
+            }
+            const nextNar = String(genData.narration ?? "").trim();
+            const nextCode = String(genData.manim_code ?? "").trim();
+            if (!nextNar || !nextCode) {
+              throw new Error("No narration or code generated for topic.");
+            }
+            workingScenes = [
+              {
+                id: createId("scene"),
+                title: proj.topic.slice(0, 60),
+                role: "derivation",
+                sceneType: nextCode.includes("ThreeDScene") ? "3d" : "2d",
+                visualEngine: nextCode.includes("ThreeDScene") ? "manim_3d" : "manim_2d",
+                visualPlan: "Single scene explainer.",
+                narration: nextNar,
+                manimCode: nextCode,
+              },
+            ];
+            lessonTitleStr = proj.topic.slice(0, 80);
+          } else {
+            const genResp = await fetch("/api/generate-lesson", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              signal: controller.signal,
+              body: JSON.stringify({
+                topic: proj.topic,
+                subject: itemSubject,
+                teaching_template: itemTemplate,
+                length: itemLength,
+                aspect_ratio: itemAspect,
+                enable_3d: enable3D,
+                enable_science_packs: enableSciencePacks,
+                narration_language: narrationLanguage,
+              }),
+            });
+
+            const genData = await genResp.json().catch(() => ({}));
+            if (!genResp.ok) {
+              throw new Error(
+                typeof genData?.error === "string"
+                  ? genData.error
+                  : `Generation failed with HTTP ${genResp.status}.`
+              );
+            }
+
+            const generatedScenes: LessonScene[] = Array.isArray(genData.scenes)
+              ? genData.scenes.map(
+                  (s: {
+                    title?: string;
+                    role?: SceneRole;
+                    scene_type?: SceneType;
+                    visual_engine?: VisualEngine;
+                    visual_plan?: string;
+                    narration?: string;
+                    manim_code?: string;
+                    svg_diagram?: string;
+                  }) => {
+                    const st: SceneType = s.scene_type === "3d" ? "3d" : "2d";
+                    return {
+                      id: createId("scene"),
+                      title: String(s.title ?? "Scene"),
+                      role: s.role ?? "derivation",
+                      sceneType: st,
+                      visualEngine: s.visual_engine ?? (st === "3d" ? "manim_3d" : "manim_2d"),
+                      visualPlan: String(s.visual_plan ?? ""),
+                      narration: String(s.narration ?? ""),
+                      manimCode: String(s.manim_code ?? ""),
+                      svgDiagram:
+                        typeof s.svg_diagram === "string" && s.svg_diagram.trim().startsWith("<svg")
+                          ? s.svg_diagram.trim()
+                          : undefined,
+                    };
+                  }
+                )
+              : [];
+
+            if (generatedScenes.length === 0) {
+              throw new Error("No scenes generated for topic.");
+            }
+
+            workingScenes = generatedScenes;
+            lessonTitleStr =
+              typeof genData.lesson_title === "string" && genData.lesson_title.trim()
+                ? genData.lesson_title.trim()
+                : proj.topic;
+          }
+
+          setBatchItems((prev) =>
+            prev.map((item, idx) =>
+              idx === i
+                ? {
+                    ...item,
+                    status: "rendering",
+                    lessonTitle: lessonTitleStr,
+                    sceneCount: workingScenes.length,
+                    scenes: itemMode === "lesson" ? workingScenes : undefined,
+                    narration: workingScenes[0]?.narration,
+                    manimCode: workingScenes[0]?.manimCode,
+                  }
+                : item
+            )
           );
         }
 
-        const generatedScenes: LessonScene[] = Array.isArray(genData.scenes)
-          ? genData.scenes.map(
-              (s: {
-                title?: string;
-                role?: SceneRole;
-                scene_type?: SceneType;
-                visual_engine?: VisualEngine;
-                visual_plan?: string;
-                narration?: string;
-                manim_code?: string;
-                svg_diagram?: string;
-              }) => {
-                const st: SceneType = s.scene_type === "3d" ? "3d" : "2d";
-                return {
-                  id: createId("scene"),
-                  title: String(s.title ?? "Scene"),
-                  role: s.role ?? "derivation",
-                  sceneType: st,
-                  visualEngine: s.visual_engine ?? (st === "3d" ? "manim_3d" : "manim_2d"),
-                  visualPlan: String(s.visual_plan ?? ""),
-                  narration: String(s.narration ?? ""),
-                  manimCode: String(s.manim_code ?? ""),
-                  svgDiagram:
-                    typeof s.svg_diagram === "string" && s.svg_diagram.trim().startsWith("<svg")
-                      ? s.svg_diagram.trim()
-                      : undefined,
-                };
-              }
-            )
-          : [];
-
-        if (generatedScenes.length === 0) {
-          throw new Error("No scenes generated for topic.");
-        }
-
-        const lessonTitleStr =
-          typeof genData.lesson_title === "string" && genData.lesson_title.trim()
-            ? genData.lesson_title.trim()
-            : items[i].topic;
-
-        setBatchItems((prev) =>
-          prev.map((item, idx) =>
-            idx === i ? { ...item, status: "rendering", lessonTitle: lessonTitleStr, sceneCount: generatedScenes.length } : item
-          )
-        );
-
         // 2. Render each scene clip on the FastAPI backend (timeout-proof async job polling)
         const clipIds: string[] = [];
-        const workingScenes = generatedScenes.map((s) => ({ ...s }));
 
         for (let sIdx = 0; sIdx < workingScenes.length; sIdx++) {
           if (controller.signal.aborted) break;
@@ -1419,16 +1616,18 @@ export default function App() {
 
           for (let attempt = 0; attempt <= maxAttempts; attempt++) {
             if (controller.signal.aborted) break;
+            const cleanedSceneNar = sanitizeNarrationForTts(workingScenes[sIdx].narration);
+            const effectiveSceneVoice = resolveCompatibleVoice(cleanedSceneNar, itemVoice);
             const outcome = await renderSceneClipOnBackend(
               base,
               {
-                narration: workingScenes[sIdx].narration,
+                narration: cleanedSceneNar || workingScenes[sIdx].narration,
                 manim_code: currentCode,
-                voice,
-                quality,
+                voice: effectiveSceneVoice,
+                quality: itemQuality,
                 scene_name: "GeneratedScene",
-                aspect_ratio: aspectRatio,
-                subtitles,
+                aspect_ratio: itemAspect,
+                subtitles: itemSubtitles,
                 svg_diagram: workingScenes[sIdx].svgDiagram ?? null,
               },
               controller.signal
@@ -1436,11 +1635,12 @@ export default function App() {
 
             if (outcome.ok) {
               sceneClipId = outcome.clipId;
+              workingScenes[sIdx] = { ...workingScenes[sIdx], manimCode: currentCode };
               break;
             }
 
             sceneErr = outcome.error;
-            if (outcome.isNotFound) break;
+            if (outcome.isNotFound || isNonCodeRenderError(sceneErr)) break;
 
             if (attempt < maxAttempts) {
               try {
@@ -1471,36 +1671,45 @@ export default function App() {
 
         setBatchItems((prev) =>
           prev.map((item, idx) =>
-            idx === i ? { ...item, status: "done", renderedBlobUrl: blobUrl } : item
+            idx === i
+              ? {
+                  ...item,
+                  status: "done",
+                  renderedBlobUrl: blobUrl,
+                  scenes: itemMode === "lesson" ? workingScenes : item.scenes,
+                }
+              : item
           )
         );
 
-        // Also add to history automatically
-        const now = new Date().toISOString();
-        const histItem: HistoryItem = {
-          id: createId("hist"),
-          mode: "lesson",
-          topic: items[i].topic,
-          lessonTitle: lessonTitleStr,
-          subject: items[i].subject,
-          teachingTemplate,
-          length: videoLength,
-          voice,
-          quality,
-          aspectRatio,
-          enable3D,
-          enableSciencePacks,
-          subtitles,
-          narration: generatedScenes[0].narration,
-          manimCode: generatedScenes[0].manimCode,
-          scenes: generatedScenes,
-          createdAt: now,
-          updatedAt: now,
-        };
-        setHistory((prev) => [histItem, ...prev].slice(0, 50));
+        // Save newly generated project into Projects library automatically (avoid duplicate if already linked)
+        if (!proj.projectId) {
+          const now = new Date().toISOString();
+          const histItem: HistoryItem = {
+            id: createId("proj"),
+            mode: itemMode,
+            topic: proj.topic,
+            lessonTitle: lessonTitleStr,
+            subject: itemSubject,
+            teachingTemplate: itemTemplate,
+            length: itemLength,
+            voice: itemVoice,
+            quality: itemQuality,
+            aspectRatio: itemAspect,
+            enable3D,
+            enableSciencePacks,
+            subtitles: itemSubtitles,
+            narration: workingScenes[0].narration,
+            manimCode: workingScenes[0].manimCode,
+            scenes: itemMode === "lesson" ? workingScenes : [],
+            createdAt: now,
+            updatedAt: now,
+          };
+          setHistory((prev) => [histItem, ...prev].slice(0, 50));
+        }
       } catch (err) {
         if (controller.signal.aborted) break;
-        const msg = err instanceof Error ? err.message : "Batch render failed.";
+        const msg = formatRenderNetworkError(base, "/render-scene", err);
         setBatchItems((prev) =>
           prev.map((item, idx) => (idx === i ? { ...item, status: "failed", error: msg } : item))
         );
@@ -1513,13 +1722,168 @@ export default function App() {
   const handleAddBatchItems = (topics: string[], subj: ScienceSubject) => {
     const newEntries: BatchQueueItem[] = topics.map((t) => ({
       id: createId("batch"),
+      mode,
       topic: t,
       subject: subj,
+      teachingTemplate,
+      length: videoLength,
+      voice,
+      quality,
+      aspectRatio,
+      subtitles,
       status: "pending",
-      sceneCount: 3,
+      sceneCount: videoLength === "long" ? 7 : videoLength === "medium" ? 5 : 3,
       createdAt: new Date().toISOString(),
     }));
     setBatchItems((prev) => [...prev, ...newEntries]);
+  };
+
+  const handleQueueDraftTopic = () => {
+    const trimmed = topic.trim();
+    if (!trimmed) return;
+    const entry: BatchQueueItem = {
+      id: createId("batch"),
+      mode,
+      topic: trimmed,
+      subject,
+      teachingTemplate,
+      length: videoLength,
+      voice,
+      quality,
+      aspectRatio,
+      subtitles,
+      status: "pending",
+      sceneCount: mode === "single" ? 1 : videoLength === "long" ? 7 : videoLength === "medium" ? 5 : 3,
+      createdAt: new Date().toISOString(),
+    };
+    setBatchItems((prev) => [...prev, entry]);
+    setTopic("");
+    window.requestAnimationFrame(() => {
+      topicInputRef.current?.focus();
+    });
+  };
+
+  const handleQueueCurrentProject = () => {
+    const hasScenes = mode === "lesson" && scenes.length > 0;
+    const hasSingle = mode === "single" && narration.trim() && manimCode.trim();
+    if (!hasScenes && !hasSingle) return;
+
+    const entry: BatchQueueItem = {
+      id: createId("batch"),
+      projectId: activeProjectId ?? undefined,
+      mode,
+      topic: topic.trim() || lessonTitle.trim() || "Untitled Project",
+      lessonTitle: lessonTitle.trim() || topic.trim() || "Untitled Project",
+      subject,
+      teachingTemplate,
+      length: videoLength,
+      voice,
+      quality,
+      aspectRatio,
+      subtitles,
+      status: "pending",
+      sceneCount: hasScenes ? scenes.length : 1,
+      scenes: hasScenes ? scenes.map((s) => ({ ...s })) : undefined,
+      narration: hasScenes ? scenes[0].narration : narration,
+      manimCode: hasScenes ? scenes[0].manimCode : manimCode,
+      createdAt: new Date().toISOString(),
+    };
+    setBatchItems((prev) => [...prev, entry]);
+    setActiveTab("batch");
+    setMobileView("workspace");
+  };
+
+  const handleQueueHistoryProject = (item: HistoryItem) => {
+    const entry: BatchQueueItem = {
+      id: createId("batch"),
+      projectId: item.id,
+      mode: item.mode,
+      topic: item.topic,
+      lessonTitle: item.lessonTitle,
+      subject: item.subject,
+      teachingTemplate: item.teachingTemplate ?? "standard",
+      length: item.length,
+      voice: item.voice,
+      quality: item.quality,
+      aspectRatio: item.aspectRatio,
+      subtitles: item.subtitles,
+      status: "pending",
+      sceneCount: item.mode === "lesson" ? item.scenes.length : 1,
+      scenes: item.mode === "lesson" ? item.scenes.map((s) => ({ ...s })) : undefined,
+      narration: item.narration,
+      manimCode: item.manimCode,
+      createdAt: new Date().toISOString(),
+    };
+    setBatchItems((prev) => [...prev, entry]);
+    setActiveTab("batch");
+  };
+
+  const handleQueueAllHistoryProjects = () => {
+    if (history.length === 0) return;
+    const entries: BatchQueueItem[] = history.map((item) => ({
+      id: createId("batch"),
+      projectId: item.id,
+      mode: item.mode,
+      topic: item.topic,
+      lessonTitle: item.lessonTitle,
+      subject: item.subject,
+      teachingTemplate: item.teachingTemplate ?? "standard",
+      length: item.length,
+      voice: item.voice,
+      quality: item.quality,
+      aspectRatio: item.aspectRatio,
+      subtitles: item.subtitles,
+      status: "pending",
+      sceneCount: item.mode === "lesson" ? item.scenes.length : 1,
+      scenes: item.mode === "lesson" ? item.scenes.map((s) => ({ ...s })) : undefined,
+      narration: item.narration,
+      manimCode: item.manimCode,
+      createdAt: new Date().toISOString(),
+    }));
+    setBatchItems((prev) => [...prev, ...entries]);
+    setActiveTab("batch");
+  };
+
+  const handleMoveBatchItem = (index: number, direction: "up" | "down") => {
+    setBatchItems((prev) => {
+      const targetIndex = direction === "up" ? index - 1 : index + 1;
+      if (targetIndex < 0 || targetIndex >= prev.length) return prev;
+      const next = [...prev];
+      const [moved] = next.splice(index, 1);
+      next.splice(targetIndex, 0, moved);
+      return next;
+    });
+  };
+
+  const handleRetryBatchItem = (id: string) => {
+    setBatchItems((prev) =>
+      prev.map((item) => (item.id === id ? { ...item, status: "pending", error: undefined } : item))
+    );
+  };
+
+  const handleOpenQueueItemInEditor = (item: BatchQueueItem) => {
+    setActiveProjectId(item.projectId ?? null);
+    setMode(item.mode ?? "lesson");
+    setTopic(item.topic);
+    setLessonTitle(item.lessonTitle || item.topic);
+    setSubject(item.subject);
+    if (item.teachingTemplate) setTeachingTemplate(item.teachingTemplate);
+    if (item.length) setVideoLength(item.length);
+    if (item.voice) setVoice(item.voice);
+    if (item.quality) setQuality(item.quality);
+    if (item.aspectRatio) setAspectRatio(item.aspectRatio);
+    if (typeof item.subtitles === "boolean") setSubtitles(item.subtitles);
+    if (Array.isArray(item.scenes) && item.scenes.length > 0) {
+      setScenes(item.scenes.map((s) => ({ ...s })));
+      setActiveSceneIndex(0);
+      setNarration(item.scenes[0].narration);
+      setManimCode(item.scenes[0].manimCode);
+    } else if (item.narration || item.manimCode) {
+      setScenes([]);
+      setNarration(item.narration ?? "");
+      setManimCode(item.manimCode ?? "");
+    }
+    setActiveTab("editor");
   };
 
   const handleRender = () => {
@@ -1847,6 +2211,8 @@ export default function App() {
             isGenerating={isGenerating}
             generationError={generationError}
             onGenerate={handleGenerate}
+            onQueueTopic={handleQueueDraftTopic}
+            queueCount={batchItems.length}
           />
         </div>
 
@@ -1904,7 +2270,7 @@ export default function App() {
                     : "text-slate-400 hover:text-slate-200"
                 }`}
               >
-                <span>A-to-Z Batch Queue</span>
+                <span>Project Queue</span>
                 {batchItems.length > 0 && (
                   <span className="ml-1.5 text-xs text-slate-500 tabular-nums">
                     {batchItems.length}
@@ -1926,7 +2292,7 @@ export default function App() {
                     : "text-slate-400 hover:text-slate-200"
                 }`}
               >
-                <span>History</span>
+                <span>Projects</span>
                 {history.length > 0 && (
                   <span className="ml-1.5 text-xs text-slate-500 tabular-nums">
                     {history.length}
@@ -1998,6 +2364,7 @@ export default function App() {
                 onDismissFixSummary={() => setFixSummary(null)}
                 onRender={handleRender}
                 onPreviewActiveScene={handlePreviewActiveScene}
+                onQueueCurrentProject={handleQueueCurrentProject}
                 onStartBlank={handleStartBlank}
                 onFocusTopic={() => handleSelectStep(1)}
               />
@@ -2038,6 +2405,9 @@ export default function App() {
               <BatchQueueTab
                 batchItems={batchItems}
                 onAddBatchItems={handleAddBatchItems}
+                onMoveItem={handleMoveBatchItem}
+                onRetryItem={handleRetryBatchItem}
+                onOpenQueueItemInEditor={handleOpenQueueItemInEditor}
                 onRemoveItem={(id) => setBatchItems((prev) => prev.filter((b) => b.id !== id))}
                 onClearQueue={() => setBatchItems([])}
                 isBatchRunning={isBatchRunning}
@@ -2061,6 +2431,8 @@ export default function App() {
                 items={history}
                 activeProjectId={activeProjectId}
                 onSelect={handleSelectHistory}
+                onQueueProject={handleQueueHistoryProject}
+                onQueueAllProjects={handleQueueAllHistoryProjects}
                 onDelete={handleDeleteHistory}
                 onClearAll={handleClearHistory}
                 onFocusTopic={() => handleSelectStep(1)}

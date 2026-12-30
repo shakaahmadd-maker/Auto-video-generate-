@@ -9,6 +9,7 @@ import asyncio
 import glob
 import importlib.util
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -23,7 +24,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel
 
-app = FastAPI(title="ManimStudio Universal Free Render Engine", version="3.1.0")
+app = FastAPI(title="ManimStudio Universal Free Render Engine", version="3.2.0")
 
 cors_raw = os.getenv("CORS_ORIGINS", "*").strip()
 allow_origins = ["*"] if cors_raw == "*" else [o.strip() for o in cors_raw.split(",") if o.strip()]
@@ -130,34 +131,161 @@ def _format_srt_time(seconds: float) -> str:
     return f"{hours:02d}:{minutes:02d}:{secs:02d},{ms:03d}"
 
 
+def _sanitize_tts_text(raw_text: str) -> str:
+    """Clean markdown, stage directions, control chars, and unpronounceable symbols before Edge-TTS."""
+    cleaned = raw_text or ""
+    # Remove zero-width / bidi control characters that can break Edge-TTS SSML
+    cleaned = re.sub(r"[\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF]", "", cleaned)
+    # Remove stage directions like [pause], [music]
+    cleaned = re.sub(r"\[[^\]]{1,40}\]", " ", cleaned)
+    # Strip markdown emphasis, headings, code ticks, and LaTeX dollar delimiters
+    cleaned = re.sub(r"[*_`#~^$<>\\|]+", " ", cleaned)
+    # Replace arrows/bullets with brief pauses
+    cleaned = re.sub(r"[→←↔⇌•●▪■►]+", ", ", cleaned)
+    # Collapse whitespace
+    cleaned = re.sub(r"\s+", " ", cleaned).strip()
+    return cleaned
+
+
+def _build_tts_voice_candidates(text: str, requested_voice: str) -> List[str]:
+    """Detect script & build a resilient fallback chain so NoAudioReceived never crashes valid lessons."""
+    arabic_chars = len(re.findall(r"[\u0600-\u06FF\u0750-\u077F\uFB50-\uFDFF\uFE70-\uFEFF]", text))
+    urdu_specific = len(re.findall(r"[\u067E\u0686\u0688\u0691\u0698\u06AF\u06BA\u06BE\u06CC\u06D2]", text))
+    devanagari_chars = len(re.findall(r"[\u0900-\u097F]", text))
+    jp_kana_chars = len(re.findall(r"[\u3040-\u30FF]", text))
+    cjk_chars = len(re.findall(r"[\u4E00-\u9FFF]", text))
+    latin_chars = len(re.findall(r"[A-Za-z]", text))
+
+    total_letters = arabic_chars + devanagari_chars + jp_kana_chars + cjk_chars + latin_chars
+    req = (requested_voice or "en-US-AndrewNeural").strip()
+    is_monolingual_en = req.lower().startswith("en-") and "multilingual" not in req.lower()
+
+    native_fallbacks: List[str] = []
+    if total_letters > 0:
+        if arabic_chars / total_letters >= 0.25:
+            if urdu_specific >= 2 or req.lower().startswith("ur-"):
+                native_fallbacks = ["ur-PK-AsadNeural", "ur-PK-UzmaNeural", "ar-SA-HamedNeural"]
+            else:
+                native_fallbacks = ["ar-SA-HamedNeural", "ar-SA-ZariyahNeural", "ar-EG-ShakirNeural"]
+        elif devanagari_chars / total_letters >= 0.25:
+            native_fallbacks = ["hi-IN-MadhurNeural", "hi-IN-SwaraNeural"]
+        elif jp_kana_chars / total_letters >= 0.15:
+            native_fallbacks = ["ja-JP-KeitaNeural", "ja-JP-NanamiNeural"]
+        elif cjk_chars / total_letters >= 0.25:
+            native_fallbacks = ["zh-CN-YunxiNeural", "zh-CN-XiaoxiaoNeural"]
+
+    multilingual_fallbacks = [
+        "en-US-AndrewMultilingualNeural",
+        "en-US-AvaMultilingualNeural",
+    ]
+    general_fallbacks = [
+        "en-US-AndrewNeural",
+        "en-US-AriaNeural",
+    ]
+
+    ordered: List[str] = []
+    if native_fallbacks and is_monolingual_en:
+        # User wrote non-Latin narration (e.g. Arabic/Urdu/Hindi) while a monolingual English voice was selected.
+        # Prioritize native/multilingual voices first to prevent guaranteed NoAudioReceived.
+        if latin_chars > 0 and (latin_chars / total_letters) >= 0.25:
+            ordered.extend(multilingual_fallbacks)
+            ordered.extend(native_fallbacks)
+        else:
+            ordered.extend(native_fallbacks)
+            ordered.extend(multilingual_fallbacks)
+        ordered.append(req)
+    else:
+        ordered.append(req)
+        ordered.extend(native_fallbacks)
+        ordered.extend(multilingual_fallbacks)
+        ordered.extend(general_fallbacks)
+
+    # Deduplicate while preserving priority order
+    seen: set[str] = set()
+    result: List[str] = []
+    for v in ordered:
+        if v and v not in seen:
+            seen.add(v)
+            result.append(v)
+    return result
+
+
 async def _generate_edge_tts_with_srt(
     text: str, voice: str, audio_out: Path, srt_out: Path
 ) -> float:
-    """Audio-First Step: Edge-TTS speech + WordBoundary timestamps for free synced subtitles."""
-    communicate = edge_tts.Communicate(text=text.strip(), voice=voice)
-    words = []
+    """Audio-First Step: Edge-TTS speech + WordBoundary timestamps with automatic multilingual fallback."""
+    cleaned_text = _sanitize_tts_text(text)
+    if not cleaned_text or not re.search(r"[\w\u0600-\u06FF\u0900-\u097F\u3040-\u30FF\u4E00-\u9FFF]", cleaned_text):
+        raise HTTPException(
+            status_code=422,
+            detail="Voiceover (Edge-TTS) failed: Narration text is empty or contains no pronounceable words.",
+        )
 
-    with open(audio_out, "wb") as audio_file:
-        async for chunk in communicate.stream():
-            if chunk["type"] == "audio":
-                audio_file.write(chunk["data"])
-            elif chunk["type"] == "WordBoundary":
-                start_sec = chunk["offset"] / 10_000_000
-                dur_sec = chunk["duration"] / 10_000_000
-                words.append((start_sec, start_sec + dur_sec, chunk["text"]))
+    candidates = _build_tts_voice_candidates(cleaned_text, voice)
+    last_error: Optional[Exception] = None
+    words: List[tuple[float, float, str]] = []
+    sentences: List[tuple[float, float, str]] = []
+
+    for idx_candidate, candidate_voice in enumerate(candidates):
+        try:
+            communicate = edge_tts.Communicate(text=cleaned_text, voice=candidate_voice)
+            words = []
+            sentences = []
+            audio_bytes = 0
+
+            with open(audio_out, "wb") as audio_file:
+                async for chunk in communicate.stream():
+                    ctype = chunk.get("type")
+                    if ctype == "audio":
+                        data = chunk.get("data", b"")
+                        if data:
+                            audio_file.write(data)
+                            audio_bytes += len(data)
+                    elif ctype == "WordBoundary":
+                        start_sec = chunk["offset"] / 10_000_000
+                        dur_sec = chunk["duration"] / 10_000_000
+                        words.append((start_sec, start_sec + dur_sec, chunk["text"]))
+                    elif ctype == "SentenceBoundary":
+                        start_sec = chunk["offset"] / 10_000_000
+                        dur_sec = chunk["duration"] / 10_000_000
+                        sentences.append((start_sec, start_sec + dur_sec, chunk["text"]))
+
+            if audio_bytes > 0:
+                last_error = None
+                break
+            last_error = RuntimeError(f"Voice '{candidate_voice}' returned 0 audio bytes.")
+        except Exception as exc:
+            last_error = exc
+            if idx_candidate < len(candidates) - 1:
+                await asyncio.sleep(0.35)
+
+    if last_error is not None or not audio_out.exists() or audio_out.stat().st_size == 0:
+        raise HTTPException(
+            status_code=422,
+            detail=(
+                f"Voiceover (Edge-TTS) failed for voice '{voice}' (tried {', '.join(candidates[:4])}): "
+                f"{type(last_error).__name__ if last_error else 'NoAudioReceived'}: "
+                f"{str(last_error) if last_error else 'No audio returned'}. "
+                "Please select a matching language voice (e.g., Arabic, Urdu, Hindi, or Multilingual) or remove unusual symbols from the narration."
+            ),
+        )
 
     srt_lines: List[str] = []
-    chunk_size = 6
-    idx = 1
-    for i in range(0, len(words), chunk_size):
-        group = words[i : i + chunk_size]
-        if not group:
-            continue
-        start_t = group[0][0]
-        end_t = group[-1][1]
-        caption = " ".join(w[2] for w in group)
-        srt_lines.append(f"{idx}\n{_format_srt_time(start_t)} --> {_format_srt_time(end_t)}\n{caption}\n")
-        idx += 1
+    if words:
+        chunk_size = 6
+        idx = 1
+        for i in range(0, len(words), chunk_size):
+            group = words[i : i + chunk_size]
+            if not group:
+                continue
+            start_t = group[0][0]
+            end_t = group[-1][1]
+            caption = " ".join(w[2] for w in group)
+            srt_lines.append(f"{idx}\n{_format_srt_time(start_t)} --> {_format_srt_time(end_t)}\n{caption}\n")
+            idx += 1
+    elif sentences:
+        for idx, (start_t, end_t, caption) in enumerate(sentences, start=1):
+            srt_lines.append(f"{idx}\n{_format_srt_time(start_t)} --> {_format_srt_time(end_t)}\n{caption}\n")
 
     srt_out.write_text("\n".join(srt_lines), encoding="utf-8")
     return _probe_duration(audio_out)
@@ -295,7 +423,7 @@ def root():
     return {
         "service": "ManimStudio Universal Free Render Engine",
         "status": "ok",
-        "version": "3.1.0",
+        "version": "3.2.0",
         "health": "/health",
     }
 
@@ -304,11 +432,12 @@ def root():
 def health():
     return {
         "status": "ok",
-        "version": "3.1.0",
+        "version": "3.2.0",
         "capabilities": [
             "single_scene",
             "multi_scene",
             "async_jobs",
+            "auto_voice_fallback",
             "3d_scene",
             "edge_tts_subtitles",
             "phase2_science_packs",

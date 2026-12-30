@@ -7,6 +7,7 @@ import {
   FileText,
   Film,
   Image as ImageIcon,
+  ListPlus,
   Loader2,
   PenLine,
   Play,
@@ -67,6 +68,7 @@ interface ScriptCodeTabProps {
   onDismissFixSummary: () => void;
   onRender: () => void;
   onPreviewActiveScene: () => void;
+  onQueueCurrentProject: () => void;
   onStartBlank: () => void;
   onFocusTopic: () => void;
 }
@@ -105,6 +107,7 @@ export function ScriptCodeTab({
   onDismissFixSummary,
   onRender,
   onPreviewActiveScene,
+  onQueueCurrentProject,
   onStartBlank,
   onFocusTopic,
 }: ScriptCodeTabProps) {
@@ -748,6 +751,21 @@ export function ScriptCodeTab({
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5">
+          <button
+            type="button"
+            onClick={onQueueCurrentProject}
+            disabled={
+              isLessonMode
+                ? scenes.length === 0 || scenes.some((s) => !s.narration.trim() || !s.manimCode.trim())
+                : !narration.trim() || !manimCode.trim()
+            }
+            title="Save this edited project into the Sequential Video Queue so you can render multiple projects in order"
+            className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-lg text-sm font-medium text-slate-200 bg-slate-800/80 hover:bg-slate-800 border border-slate-700/80 disabled:opacity-50 disabled:cursor-not-allowed transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <ListPlus className="w-4 h-4 text-[#FF6B00]" aria-hidden="true" />
+            <span>Add to Queue</span>
+          </button>
+
           {isLessonMode && scenes.length > 1 && (
             <button
               type="button"

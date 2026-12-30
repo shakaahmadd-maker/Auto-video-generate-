@@ -1,11 +1,13 @@
 import { useMemo, useState } from "react";
-import { ArrowUpRight, Clock, Search, Trash2 } from "lucide-react";
+import { ArrowUpRight, Clock, ListPlus, Search, Trash2 } from "lucide-react";
 import type { HistoryItem } from "../types";
 
 interface HistoryTabProps {
   items: HistoryItem[];
   activeProjectId: string | null;
   onSelect: (item: HistoryItem) => void;
+  onQueueProject: (item: HistoryItem) => void;
+  onQueueAllProjects: () => void;
   onDelete: (id: string) => void;
   onClearAll: () => void;
   onFocusTopic: () => void;
@@ -28,6 +30,8 @@ export function HistoryTab({
   items,
   activeProjectId,
   onSelect,
+  onQueueProject,
+  onQueueAllProjects,
   onDelete,
   onClearAll,
   onFocusTopic,
@@ -56,11 +60,11 @@ export function HistoryTab({
           </div>
           <div className="space-y-2">
             <h2 className="text-xl font-semibold text-white tracking-tight">
-              No saved history yet
+              No saved projects yet
             </h2>
             <p className="text-sm text-slate-400 leading-relaxed">
-              Every multi-scene lesson and Manim script you generate is automatically saved locally
-              in your browser so you can revisit and re-render it anytime.
+              Every multi-scene lesson and Manim script you create is saved here as a project so you
+              can switch between projects or send them to the Sequential Video Queue anytime.
             </p>
           </div>
           <div className="pt-2">
@@ -97,9 +101,18 @@ export function HistoryTab({
         </div>
 
         <div className="flex items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={onQueueAllProjects}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium text-slate-200 bg-slate-800/80 hover:bg-slate-800 border border-slate-700/80 transition-colors cursor-pointer"
+          >
+            <ListPlus className="w-3.5 h-3.5 text-[#FF6B00]" aria-hidden="true" />
+            <span>Queue All ({items.length})</span>
+          </button>
+
           {confirmClear ? (
             <div className="flex items-center gap-2 text-xs">
-              <span className="text-slate-400">Clear all {items.length} items?</span>
+              <span className="text-slate-400">Clear all {items.length} projects?</span>
               <button
                 type="button"
                 onClick={() => {
@@ -124,7 +137,7 @@ export function HistoryTab({
               onClick={() => setConfirmClear(true)}
               className="text-xs font-medium text-slate-400 hover:text-red-400 transition-colors px-2 py-1.5 cursor-pointer"
             >
-              Clear History
+              Clear All
             </button>
           )}
         </div>
@@ -189,8 +202,18 @@ export function HistoryTab({
                 <div className="flex items-center gap-1.5 shrink-0 pt-0.5">
                   <button
                     type="button"
+                    onClick={() => onQueueProject(item)}
+                    title="Add this project to the Sequential Video Queue"
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md text-xs font-medium text-slate-200 bg-slate-800/80 hover:bg-slate-800 border border-slate-700/80 transition-colors cursor-pointer"
+                  >
+                    <ListPlus className="w-3.5 h-3.5 text-[#FF6B00]" aria-hidden="true" />
+                    <span className="hidden sm:inline">Queue</span>
+                  </button>
+                  <button
+                    type="button"
                     onClick={() => onSelect(item)}
                     aria-label={`Open ${item.lessonTitle || item.topic}`}
+                    title="Open project in editor"
                     className="p-2 rounded-md text-slate-400 hover:text-white hover:bg-slate-800 transition-colors cursor-pointer"
                   >
                     <ArrowUpRight className="w-4 h-4" aria-hidden="true" />

@@ -384,6 +384,12 @@ export function RenderPreviewTab({
           /cannot reach|blocked by browser|network or proxy timeout|failed to fetch|backend api url|renderer unreachable|does not have \/render-scene/i.test(
             renderError
           );
+        const isVoiceError =
+          !isConnectionError &&
+          /noaudioreceived|edge-tts|voiceover \(edge-tts\)|voice may not be able to speak|speech synthesis/i.test(
+            renderError
+          );
+        const isNonCodeError = isConnectionError || isVoiceError;
 
         return (
           <section
@@ -396,9 +402,13 @@ export function RenderPreviewTab({
                 <h3 className="text-base font-semibold text-red-200">
                   {isConnectionError
                     ? "Cannot Reach Render Backend"
-                    : failedSceneTitle
-                      ? `Render Failed on "${failedSceneTitle}"`
-                      : "Render Failed"}
+                    : isVoiceError
+                      ? failedSceneTitle
+                        ? `Voiceover Error on "${failedSceneTitle}"`
+                        : "Voiceover Synthesis Failed (Edge-TTS)"
+                      : failedSceneTitle
+                        ? `Render Failed on "${failedSceneTitle}"`
+                        : "Render Failed"}
                 </h3>
                 <p className="text-xs text-red-200/75">
                   {isConnectionError ? (
@@ -415,6 +425,16 @@ export function RenderPreviewTab({
                         Backend Setup
                       </button>
                       .
+                    </>
+                  ) : isVoiceError ? (
+                    <>
+                      This is an Edge-TTS voice/language mismatch or unpronounceable symbol issue
+                      (not a Manim Python code bug). Select a matching language voice (for example{" "}
+                      <span className="text-red-100 font-medium">
+                        Arabic, Urdu, Hindi, or Andrew — Multilingual
+                      </span>
+                      ) in the left panel, or clean up special symbols in your narration, then click{" "}
+                      <span className="text-red-100 font-medium">Retry Render</span>.
                     </>
                   ) : (
                     <>
@@ -444,7 +464,7 @@ export function RenderPreviewTab({
             )}
 
             <div className="flex flex-wrap items-center gap-3 pt-1">
-              {!isConnectionError && (
+              {!isNonCodeError && (
                 <button
                   type="button"
                   onClick={onAutoFix}
@@ -470,7 +490,7 @@ export function RenderPreviewTab({
                 onClick={onRender}
                 disabled={isFixingCode}
                 className={
-                  isConnectionError
+                  isNonCodeError
                     ? "inline-flex items-center gap-2 px-4 py-2.5 rounded-lg text-sm font-semibold text-white bg-[#FF6B00] hover:bg-[#EA580C] disabled:opacity-50 transition-colors cursor-pointer"
                     : "inline-flex items-center gap-1.5 px-4 py-2.5 rounded-lg text-sm font-medium text-slate-200 bg-slate-800/80 hover:bg-slate-800 border border-slate-700/80 disabled:opacity-50 transition-colors cursor-pointer"
                 }
@@ -492,9 +512,13 @@ export function RenderPreviewTab({
                   type="button"
                   onClick={onGoToEditor}
                   disabled={isFixingCode}
-                  className="px-3 py-2.5 text-sm font-medium text-slate-400 hover:text-slate-200 transition-colors cursor-pointer"
+                  className={
+                    isVoiceError
+                      ? "inline-flex items-center gap-1.5 px-4 py-2.5 rounded-lg text-sm font-medium text-slate-200 bg-slate-800/80 hover:bg-slate-800 border border-slate-700/80 transition-colors cursor-pointer"
+                      : "px-3 py-2.5 text-sm font-medium text-slate-400 hover:text-slate-200 transition-colors cursor-pointer"
+                  }
                 >
-                  Edit Code Manually
+                  {isVoiceError ? "Edit Narration" : "Edit Code Manually"}
                 </button>
               )}
             </div>

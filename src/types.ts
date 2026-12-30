@@ -41,6 +41,8 @@ export type ScienceSubject =
   | "economics_business";
 
 export type VoiceId =
+  | "en-US-AndrewMultilingualNeural"
+  | "en-US-AvaMultilingualNeural"
   | "en-US-AndrewNeural"
   | "en-US-JennyNeural"
   | "en-GB-SoniaNeural"
@@ -67,11 +69,22 @@ export type BatchItemStatus = "pending" | "generating" | "rendering" | "done" | 
 
 export interface BatchQueueItem {
   id: string;
+  projectId?: string;
+  mode?: StudioMode;
   topic: string;
   subject: ScienceSubject;
+  teachingTemplate?: TeachingTemplate;
+  length?: VideoLength;
+  voice?: VoiceId;
+  quality?: RenderQuality;
+  aspectRatio?: AspectRatio;
+  subtitles?: boolean;
   status: BatchItemStatus;
   lessonTitle?: string;
   sceneCount: number;
+  scenes?: LessonScene[];
+  narration?: string;
+  manimCode?: string;
   error?: string;
   renderedBlobUrl?: string;
   createdAt: string;
@@ -87,6 +100,21 @@ export interface VoiceOption {
 }
 
 export const VOICE_OPTIONS: VoiceOption[] = [
+  // Multilingual (Auto-speaks mixed scripts cleanly)
+  {
+    id: "en-US-AndrewMultilingualNeural",
+    name: "Andrew (Multilingual)",
+    language: "Multilingual",
+    meta: "Male, Any Language",
+    label: "Andrew — Multilingual (Male, Auto Language)",
+  },
+  {
+    id: "en-US-AvaMultilingualNeural",
+    name: "Ava (Multilingual)",
+    language: "Multilingual",
+    meta: "Female, Any Language",
+    label: "Ava — Multilingual (Female, Auto Language)",
+  },
   // English
   {
     id: "en-US-AndrewNeural",

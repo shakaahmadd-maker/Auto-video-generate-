@@ -1,16 +1,21 @@
 import { useState } from "react";
 import {
   AlertTriangle,
+  ArrowDown,
+  ArrowUp,
+  ArrowUpRight,
   CheckCircle2,
   Download,
   Layers,
   Loader2,
   Play,
   Plus,
+  RotateCcw,
   Trash2,
 } from "lucide-react";
 import {
   SUBJECT_OPTIONS,
+  VOICE_OPTIONS,
   type AspectRatio,
   type BatchQueueItem,
   type RenderQuality,
@@ -21,6 +26,9 @@ import {
 interface BatchQueueTabProps {
   batchItems: BatchQueueItem[];
   onAddBatchItems: (topics: string[], subject: ScienceSubject) => void;
+  onMoveItem: (index: number, direction: "up" | "down") => void;
+  onRetryItem: (id: string) => void;
+  onOpenQueueItemInEditor: (item: BatchQueueItem) => void;
   onRemoveItem: (id: string) => void;
   onClearQueue: () => void;
   isBatchRunning: boolean;
@@ -96,18 +104,27 @@ const DEFAULT_CURRICULUM_PRESETS: Array<{ label: string; defaultSubject: Science
   },
 ];
 
-function slugifyFilename(title: string): string {
+function slugifyFilename(title: string, seqIndex?: number): string {
   const cleaned = title
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, "-")
     .replace(/^-+|-+$/g, "")
-    .slice(0, 48);
-  return cleaned ? `manimstudio-${cleaned}.mp4` : "manimstudio-lesson.mp4";
+    .slice(0, 44);
+  const prefix = typeof seqIndex === "number" ? `${String(seqIndex + 1).padStart(2, "0")}-` : "";
+  return cleaned ? `${prefix}manimstudio-${cleaned}.mp4` : `${prefix}manimstudio-lesson.mp4`;
+}
+
+function getVoiceShortName(voiceId: VoiceId): string {
+  const found = VOICE_OPTIONS.find((v) => v.id === voiceId);
+  return found ? `${found.name} (${found.language})` : voiceId;
 }
 
 export function BatchQueueTab({
   batchItems,
   onAddBatchItems,
+  onMoveItem,
+  onRetryItem,
+  onOpenQueueItemInEditor,
   onRemoveItem,
   onClearQueue,
   isBatchRunning,
@@ -122,7 +139,6 @@ export function BatchQueueTab({
   autoHeal,
 }: BatchQueueTabProps) {
   const [pastedText, setPastedText] = useState("");
-  const [selectedPreset, setSelectedPreset] = useState<string>("Physics Essentials (10 Topics)");
   const [subject, setSubject] = useState<ScienceSubject>("auto");
 
   const handleAddCustom = () => {
@@ -138,12 +154,29 @@ export function BatchQueueTab({
   const handleAddPreset = (label: string) => {
     const found = DEFAULT_CURRICULUM_PRESETS.find((p) => p.label === label);
     if (!found) return;
-    setSelectedPreset(label);
     onAddBatchItems(found.topics, subject === "auto" ? found.defaultSubject : subject);
   };
 
+  const completedItems = batchItems
+    .map((item, idx) => ({ item, idx }))
+    .filter(({ item }) => item.status === "done" && Boolean(item.renderedBlobUrl));
   const completedCount = batchItems.filter((i) => i.status === "done").length;
   const failedCount = batchItems.filter((i) => i.status === "failed").length;
+  const pendingCount = batchItems.filter((i) => i.status === "pending" || i.status === "failed").length;
+
+  const handleDownloadAllReady = () => {
+    completedItems.forEach(({ item, idx }, i) => {
+      if (!item.renderedBlobUrl) return;
+      window.setTimeout(() => {
+        const a = document.createElement("a");
+        a.href = item.renderedBlobUrl!;
+        a.download = slugifyFilename(item.lessonTitle || item.topic, idx);
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+      }, i * 300);
+    });
+  };
 
   return (
     <div className="p-5 sm:p-6 space-y-6 flex-1">
@@ -153,23 +186,33 @@ export function BatchQueueTab({
           <div className="flex items-center gap-2.5">
             <Layers className="w-5 h-5 text-[#FF6B00]" aria-hidden="true" />
             <h2 className="text-lg font-semibold text-white tracking-tight">
-              A-to-Z Batch Topic Factory (Phase 3)
+              Multi-Project Sequential Queue
             </h2>
           </div>
           <p className="text-sm text-slate-400 leading-relaxed">
-            Paste 10–50 science topics or select a curriculum preset, click{" "}
-            <span className="text-slate-200 font-medium">Generate All</span>, and let your local PC or
-            Dokploy VPS render the entire educational playlist automatically.
+            Carry multiple projects at once—each with its own language, voice, aspect ratio, template,
+            or pre-edited scenes—reorder them, and render the entire video sequence automatically.
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5">
           {batchItems.length > 0 && (
             <div className="flex items-center gap-3 px-3.5 py-2 rounded-lg bg-[#090D14] border border-slate-800 text-xs tabular-nums text-slate-300">
-              <span>Total: {batchItems.length}</span>
+              <span>Projects: {batchItems.length}</span>
               <span className="text-emerald-400">Done: {completedCount}</span>
               {failedCount > 0 && <span className="text-red-400">Failed: {failedCount}</span>}
             </div>
+          )}
+
+          {completedItems.length >= 2 && (
+            <button
+              type="button"
+              onClick={handleDownloadAllReady}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-medium text-slate-200 bg-slate-800 hover:bg-slate-700 border border-slate-700 transition-colors cursor-pointer"
+            >
+              <Download className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>Download All ({completedItems.length})</span>
+            </button>
           )}
 
           {isBatchRunning ? (
@@ -179,29 +222,244 @@ export function BatchQueueTab({
               className="inline-flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-semibold text-white bg-red-600 hover:bg-red-500 transition-colors cursor-pointer"
             >
               <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
-              <span>Stop Batch Queue</span>
+              <span>Stop Sequence</span>
             </button>
           ) : (
             <button
               type="button"
               onClick={onStartBatch}
-              disabled={batchItems.length === 0 || completedCount === batchItems.length}
+              disabled={batchItems.length === 0 || pendingCount === 0}
               className="inline-flex items-center gap-2 px-5 py-2 rounded-lg text-sm font-semibold text-white bg-[#FF6B00] hover:bg-[#EA580C] disabled:opacity-50 disabled:cursor-not-allowed transition-colors cursor-pointer"
             >
               <Play className="w-4 h-4" aria-hidden="true" />
               <span>
-                {completedCount > 0 ? "Resume Batch Factory" : "Generate All (A-to-Z)"}
+                {completedCount > 0
+                  ? `Run Remaining (${pendingCount})`
+                  : `Render Sequence (${batchItems.length})`}
               </span>
             </button>
           )}
         </div>
       </section>
 
-      {/* Add Topics Input & Presets */}
+      {/* Queue List Table (Promoted to top so multi-project sequence is always front & center) */}
+      <section className="pt-4 border-t border-slate-800/80 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <h3 className="text-sm font-semibold text-white">
+            Video Sequence ({batchItems.length} {batchItems.length === 1 ? "Project" : "Projects"})
+          </h3>
+          {batchItems.length > 0 && !isBatchRunning && (
+            <button
+              type="button"
+              onClick={onClearQueue}
+              className="text-xs text-slate-400 hover:text-red-400 transition-colors cursor-pointer"
+            >
+              Clear Queue
+            </button>
+          )}
+        </div>
+
+        {batchItems.length === 0 ? (
+          <div className="py-10 px-4 text-center text-xs text-slate-500 rounded-lg border border-slate-800/80 bg-[#090D14]/50 space-y-1.5">
+            <p className="text-slate-300 font-medium text-sm">Your project queue is empty</p>
+            <p>
+              Use <span className="text-slate-200 font-medium">Add Project to Sequence Queue</span> in
+              the left panel, queue saved lessons from the{" "}
+              <span className="text-slate-200 font-medium">Projects</span> tab, or paste multiple topics
+              below.
+            </p>
+          </div>
+        ) : (
+          <div className="overflow-x-auto rounded-lg border border-slate-800 bg-[#090D14]">
+            <table className="w-full text-left text-xs">
+              <thead className="bg-[#0E1420] text-slate-400 uppercase font-mono text-[10px] tracking-wider border-b border-slate-800">
+                <tr>
+                  <th className="px-3 py-3 font-semibold w-16">Order</th>
+                  <th className="px-4 py-3 font-semibold">Project / Topic</th>
+                  <th className="px-4 py-3 font-semibold">Status</th>
+                  <th className="px-4 py-3 font-semibold">Project Settings</th>
+                  <th className="px-4 py-3 font-semibold text-right">Actions</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-800/80">
+                {batchItems.map((item, idx) => {
+                  const isCurrent = isBatchRunning && currentIndex === idx;
+                  const itemAspect = item.aspectRatio ?? aspectRatio;
+                  const itemQuality = item.quality ?? quality;
+                  const itemVoice = item.voice ?? voice;
+                  const hasPrebuiltScenes =
+                    (Array.isArray(item.scenes) && item.scenes.length > 0) ||
+                    (item.mode === "single" && Boolean(item.manimCode?.trim()));
+
+                  return (
+                    <tr
+                      key={item.id}
+                      className={`transition-colors ${
+                        isCurrent ? "bg-slate-800/40" : "hover:bg-slate-900/40"
+                      }`}
+                    >
+                      <td className="px-3 py-3">
+                        <div className="flex items-center gap-1">
+                          <span className="font-mono text-slate-400 tabular-nums w-5 text-center">
+                            {idx + 1}
+                          </span>
+                          {!isBatchRunning && batchItems.length > 1 && (
+                            <div className="flex flex-col">
+                              <button
+                                type="button"
+                                onClick={() => onMoveItem(idx, "up")}
+                                disabled={idx === 0}
+                                aria-label="Move project earlier in sequence"
+                                className="p-0.5 text-slate-500 hover:text-white disabled:opacity-25 cursor-pointer"
+                              >
+                                <ArrowUp className="w-3 h-3" aria-hidden="true" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => onMoveItem(idx, "down")}
+                                disabled={idx === batchItems.length - 1}
+                                aria-label="Move project later in sequence"
+                                className="p-0.5 text-slate-500 hover:text-white disabled:opacity-25 cursor-pointer"
+                              >
+                                <ArrowDown className="w-3 h-3" aria-hidden="true" />
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                      </td>
+
+                      <td className="px-4 py-3">
+                        <div className="font-medium text-slate-200 max-w-md">
+                          {item.lessonTitle || item.topic}
+                        </div>
+                        <div className="flex flex-wrap items-center gap-2 mt-0.5 text-[11px] text-slate-500">
+                          <span className={hasPrebuiltScenes ? "text-emerald-400" : "text-slate-400"}>
+                            {hasPrebuiltScenes
+                              ? item.mode === "single"
+                                ? "Ready single scene"
+                                : `Ready (${item.scenes?.length ?? item.sceneCount} edited scenes)`
+                              : "Auto-generate script & scenes"}
+                          </span>
+                          {item.lessonTitle && item.lessonTitle !== item.topic && (
+                            <span className="truncate max-w-[240px]">· {item.topic}</span>
+                          )}
+                        </div>
+                      </td>
+
+                      <td className="px-4 py-3 whitespace-nowrap">
+                        {item.status === "pending" && (
+                          <span className="text-slate-500">Queued</span>
+                        )}
+                        {item.status === "generating" && (
+                          <span className="inline-flex items-center gap-1.5 text-[#FF6B00]">
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+                            <span>Planning Lesson...</span>
+                          </span>
+                        )}
+                        {item.status === "rendering" && (
+                          <span className="inline-flex items-center gap-1.5 text-amber-400">
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+                            <span>Rendering Video...</span>
+                          </span>
+                        )}
+                        {item.status === "done" && (
+                          <span className="inline-flex items-center gap-1.5 text-emerald-400">
+                            <CheckCircle2 className="w-3.5 h-3.5" aria-hidden="true" />
+                            <span>Done ({item.sceneCount} {item.sceneCount === 1 ? "scene" : "scenes"})</span>
+                          </span>
+                        )}
+                        {item.status === "failed" && (
+                          <span
+                            className="inline-flex items-center gap-1.5 text-red-400"
+                            title={item.error}
+                          >
+                            <AlertTriangle className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                            <span className="truncate max-w-[200px]">
+                              {item.error || "Render failed"}
+                            </span>
+                          </span>
+                        )}
+                      </td>
+
+                      <td className="px-4 py-3 text-slate-400 tabular-nums whitespace-nowrap">
+                        <div className="font-mono text-[11px]">
+                          {itemAspect} · {itemQuality === "l" ? "480p" : "720p"}
+                          {item.length ? ` · ${item.length}` : ""}
+                        </div>
+                        <div className="text-[11px] text-slate-500">
+                          {getVoiceShortName(itemVoice)}
+                        </div>
+                      </td>
+
+                      <td className="px-4 py-3 text-right whitespace-nowrap">
+                        <div className="inline-flex items-center gap-1.5">
+                          {item.renderedBlobUrl && (
+                            <a
+                              href={item.renderedBlobUrl}
+                              download={slugifyFilename(item.lessonTitle || item.topic, idx)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-[#FF6B00] hover:bg-[#EA580C] text-white font-medium transition-colors"
+                            >
+                              <Download className="w-3 h-3" aria-hidden="true" />
+                              <span>MP4</span>
+                            </a>
+                          )}
+
+                          {hasPrebuiltScenes && !isBatchRunning && (
+                            <button
+                              type="button"
+                              onClick={() => onOpenQueueItemInEditor(item)}
+                              title="Open this project in Script & Code editor"
+                              className="inline-flex items-center gap-1 px-2 py-1 rounded text-slate-300 hover:text-white bg-slate-800/80 hover:bg-slate-800 border border-slate-700/80 transition-colors cursor-pointer"
+                            >
+                              <ArrowUpRight className="w-3 h-3" aria-hidden="true" />
+                              <span>Edit</span>
+                            </button>
+                          )}
+
+                          {item.status === "failed" && !isBatchRunning && (
+                            <button
+                              type="button"
+                              onClick={() => onRetryItem(item.id)}
+                              title="Reset to queued so it runs again"
+                              className="inline-flex items-center gap-1 px-2 py-1 rounded text-amber-300 hover:text-white bg-slate-800/80 hover:bg-slate-800 border border-slate-700/80 transition-colors cursor-pointer"
+                            >
+                              <RotateCcw className="w-3 h-3" aria-hidden="true" />
+                              <span>Re-queue</span>
+                            </button>
+                          )}
+
+                          {!isBatchRunning && (
+                            <button
+                              type="button"
+                              onClick={() => onRemoveItem(item.id)}
+                              aria-label={`Remove ${item.lessonTitle || item.topic}`}
+                              className="p-1.5 rounded text-slate-500 hover:text-red-400 hover:bg-slate-800 transition-colors cursor-pointer"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                            </button>
+                          )}
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
+
+        <div className="pt-1 text-xs text-slate-500 flex flex-wrap items-center justify-between gap-2">
+          <span>Backend: {backendUrl.replace(/\/+$/, "")}</span>
+          <span>Subtitles: {subtitles ? "Enabled" : "Disabled"}</span>
+          <span>Auto-heal: {autoHeal ? "Enabled" : "Disabled"}</span>
+        </div>
+      </section>
+
+      {/* Add Multiple Topics Input & Curriculum Presets */}
       <section className="grid grid-cols-1 lg:grid-cols-2 gap-6 pt-5 border-t border-slate-800/80">
         <div className="space-y-3">
           <label htmlFor="batch-textarea" className="block text-sm font-semibold text-white">
-            Paste Topics (One per line)
+            Bulk Add Topics (One per line)
           </label>
           <textarea
             id="batch-textarea"
@@ -232,7 +490,7 @@ export function BatchQueueTab({
               className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-xs font-semibold text-white bg-slate-800 hover:bg-slate-700 disabled:opacity-50 transition-colors cursor-pointer"
             >
               <Plus className="w-3.5 h-3.5" aria-hidden="true" />
-              <span>Add to Queue</span>
+              <span>Add to Sequence</span>
             </button>
           </div>
         </div>
@@ -248,7 +506,7 @@ export function BatchQueueTab({
                 <div>
                   <p className="text-xs font-medium text-slate-200">{preset.label}</p>
                   <p className="text-[11px] text-slate-500">
-                    {preset.topics.length} curated lessons (uses active voice language)
+                    {preset.topics.length} curated lessons (captures current voice &amp; format)
                   </p>
                 </div>
                 <button
@@ -262,133 +520,6 @@ export function BatchQueueTab({
               </div>
             ))}
           </div>
-        </div>
-      </section>
-
-      {/* Queue List Table */}
-      <section className="pt-5 border-t border-slate-800/80 space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <h3 className="text-sm font-semibold text-white">
-            Queue Playlist ({batchItems.length} Topics)
-          </h3>
-          {batchItems.length > 0 && !isBatchRunning && (
-            <button
-              type="button"
-              onClick={onClearQueue}
-              className="text-xs text-slate-400 hover:text-red-400 transition-colors cursor-pointer"
-            >
-              Clear Queue
-            </button>
-          )}
-        </div>
-
-        {batchItems.length === 0 ? (
-          <div className="py-12 text-center text-xs text-slate-500 rounded-lg border border-slate-800/80 bg-[#090D14]/50">
-            No topics in the queue. Paste topics above or load a curriculum preset to start.
-          </div>
-        ) : (
-          <div className="overflow-x-auto rounded-lg border border-slate-800 bg-[#090D14]">
-            <table className="w-full text-left text-xs">
-              <thead className="bg-[#0E1420] text-slate-400 uppercase font-mono text-[10px] tracking-wider border-b border-slate-800">
-                <tr>
-                  <th className="px-4 py-3 font-semibold">#</th>
-                  <th className="px-4 py-3 font-semibold">Topic / Prompt</th>
-                  <th className="px-4 py-3 font-semibold">Status</th>
-                  <th className="px-4 py-3 font-semibold">Details</th>
-                  <th className="px-4 py-3 font-semibold text-right">Actions</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-800/80">
-                {batchItems.map((item, idx) => {
-                  const isCurrent = isBatchRunning && currentIndex === idx;
-                  return (
-                    <tr
-                      key={item.id}
-                      className={`transition-colors ${
-                        isCurrent ? "bg-slate-800/40" : "hover:bg-slate-900/40"
-                      }`}
-                    >
-                      <td className="px-4 py-3 font-mono text-slate-500 tabular-nums">
-                        {idx + 1}
-                      </td>
-                      <td className="px-4 py-3 font-medium text-slate-200">
-                        {item.topic}
-                        {item.lessonTitle && item.lessonTitle !== item.topic && (
-                          <span className="block text-[11px] text-slate-400 font-normal">
-                            {item.lessonTitle}
-                          </span>
-                        )}
-                      </td>
-                      <td className="px-4 py-3">
-                        {item.status === "pending" && (
-                          <span className="text-slate-500">Pending</span>
-                        )}
-                        {item.status === "generating" && (
-                          <span className="inline-flex items-center gap-1.5 text-[#FF6B00]">
-                            <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
-                            <span>Planning Lesson...</span>
-                          </span>
-                        )}
-                        {item.status === "rendering" && (
-                          <span className="inline-flex items-center gap-1.5 text-amber-400">
-                            <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
-                            <span>Rendering Scenes...</span>
-                          </span>
-                        )}
-                        {item.status === "done" && (
-                          <span className="inline-flex items-center gap-1.5 text-emerald-400">
-                            <CheckCircle2 className="w-3.5 h-3.5" aria-hidden="true" />
-                            <span>Rendered ({item.sceneCount} scenes)</span>
-                          </span>
-                        )}
-                        {item.status === "failed" && (
-                          <span className="inline-flex items-center gap-1.5 text-red-400" title={item.error}>
-                            <AlertTriangle className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                            <span className="truncate max-w-[200px]">
-                              {item.error || "Render failed"}
-                            </span>
-                          </span>
-                        )}
-                      </td>
-                      <td className="px-4 py-3 text-slate-400 tabular-nums font-mono">
-                        {aspectRatio} · {quality === "l" ? "480p" : "720p"} · {voice}
-                      </td>
-                      <td className="px-4 py-3 text-right">
-                        <div className="inline-flex items-center gap-2">
-                          {item.renderedBlobUrl && (
-                            <a
-                              href={item.renderedBlobUrl}
-                              download={slugifyFilename(item.lessonTitle || item.topic)}
-                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-[#FF6B00] hover:bg-[#EA580C] text-white font-medium transition-colors"
-                            >
-                              <Download className="w-3 h-3" aria-hidden="true" />
-                              <span>MP4</span>
-                            </a>
-                          )}
-                          {!isBatchRunning && (
-                            <button
-                              type="button"
-                              onClick={() => onRemoveItem(item.id)}
-                              aria-label={`Remove ${item.topic}`}
-                              className="p-1.5 rounded text-slate-500 hover:text-red-400 hover:bg-slate-800 transition-colors cursor-pointer"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
-                            </button>
-                          )}
-                        </div>
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
-        )}
-
-        <div className="pt-2 text-xs text-slate-500 flex flex-wrap items-center justify-between gap-2">
-          <span>Backend: {backendUrl.replace(/\/+$/, "")}</span>
-          <span>Automatic subtitle burning: {subtitles ? "Enabled" : "Disabled"}</span>
-          <span>Self-healing code repair: {autoHeal ? "Enabled" : "Disabled"}</span>
         </div>
       </section>
     </div>
