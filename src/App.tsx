@@ -582,6 +582,19 @@ export default function App() {
     }
   }, [connectionStatus.state, backendUrl]);
 
+  // Prevent accidental tab closing or navigation away while a campaign is actively rendering
+  useEffect(() => {
+    const handleBeforeUnload = (e: BeforeUnloadEvent) => {
+      if (campaignRunProgress.active) {
+        e.preventDefault();
+        e.returnValue = "A multi-paper campaign is currently rendering. Are you sure you want to leave?";
+        return e.returnValue;
+      }
+    };
+    window.addEventListener("beforeunload", handleBeforeUnload);
+    return () => window.removeEventListener("beforeunload", handleBeforeUnload);
+  }, [campaignRunProgress.active]);
+
   // Sync Day / Night theme class on <html> and persist preference
   useEffect(() => {
     document.documentElement.classList.toggle("theme-day", theme === "light");
@@ -4918,6 +4931,49 @@ export default function App() {
           </div>
         </section>
       </main>
+
+      {/* Global Persistent Floating Campaign Progress Banner (Visible across all tabs during active background runs) */}
+      {campaignRunProgress.active && (
+        <div className="fixed bottom-4 right-4 z-50 max-w-md w-full mx-4 sm:mx-0 rounded-2xl border border-indigo-500/50 bg-slate-900/95 backdrop-blur-md p-4 shadow-2xl shadow-indigo-950/80 flex flex-col gap-2.5">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-xs font-bold text-indigo-200">
+              <span className="w-2.5 h-2.5 rounded-full bg-emerald-400 animate-pulse" />
+              <span>
+                Campaign Running ({campaignRunProgress.paperIndex + 1}/{campaignRunProgress.totalPapers})
+              </span>
+            </div>
+            <span className="text-[11px] font-bold text-emerald-300 bg-emerald-500/10 border border-emerald-500/20 px-2 py-0.5 rounded-md">
+              {campaignRunProgress.videosSaved} videos saved to Dokploy DB
+            </span>
+          </div>
+          <p className="text-xs text-slate-200 font-medium truncate">
+            {campaignRunProgress.statusMessage}
+          </p>
+          <div className="flex items-center gap-2 pt-1">
+            <button
+              type="button"
+              onClick={() => {
+                setActiveTab("campaigns");
+                setMobileView("workspace");
+              }}
+              className="flex-1 rounded-xl bg-indigo-600 hover:bg-indigo-500 px-3 py-1.5 text-xs font-semibold text-white text-center transition"
+            >
+              View Campaigns Tab
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                const next = !campaignPausedRef.current;
+                campaignPausedRef.current = next;
+                setCampaignRunProgress((prev) => ({ ...prev, paused: next }));
+              }}
+              className="rounded-xl border border-slate-700 bg-slate-800 hover:bg-slate-700 px-3 py-1.5 text-xs font-semibold text-slate-200 transition"
+            >
+              {campaignRunProgress.paused ? "Resume" : "Pause"}
+            </button>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
