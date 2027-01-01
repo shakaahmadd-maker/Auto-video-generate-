@@ -106,13 +106,13 @@ export function isValidBoundingBox(box: unknown): box is PaperBoundingBox {
 }
 
 /**
- * Crops a normalized [ymin, xmin, ymax, xmax] (0..1000) rectangle from a rendered page image
- * with slight generous padding so labels/axes aren't clipped.
+ * Crops a normalized [ymin, xmin, ymax, xmax] (0..1000, top-left origin: y = 0 at top) rectangle
+ * from a rendered page image with slight padding, excluding exam copyright footers (y > 915).
  */
 export async function cropRegionFromPageImage(
   pageImageDataUrl: string,
   box: PaperBoundingBox,
-  padNorm = 24
+  padNorm = 18
 ): Promise<string | undefined> {
   if (!pageImageDataUrl || !isValidBoundingBox(box)) return undefined;
 
@@ -126,10 +126,12 @@ export async function cropRegionFromPageImage(
         return;
       }
 
-      const ymin = Math.max(0, box[0] - padNorm);
+      const rawYmin = Math.max(0, box[0]);
+      const rawYmax = rawYmin < 820 ? Math.min(915, box[2]) : Math.min(1000, box[2]);
+      const ymin = Math.max(0, rawYmin - padNorm);
       const xmin = Math.max(0, box[1] - padNorm);
-      const ymax = Math.min(1000, box[2] + padNorm);
-      const xmax = Math.min(1000, box[3] + padNorm);
+      const ymax = Math.min(rawYmin < 820 ? 915 : 1000, Math.max(ymin + 40, rawYmax + padNorm));
+      const xmax = Math.min(1000, Math.max(xmin + 60, box[3] + padNorm));
 
       const sx = Math.round((xmin / 1000) * w);
       const sy = Math.round((ymin / 1000) * h);

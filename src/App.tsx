@@ -220,7 +220,9 @@ function loadInitialHistory(): HistoryItem[] {
       enableSciencePacks: item?.enableSciencePacks !== false,
       subtitles: Boolean(item?.subtitles),
       engineMode:
-        item?.engineMode === "manim_only" || item?.engineMode === "motion_only"
+        item?.engineMode === "viral_paper" ||
+        item?.engineMode === "manim_only" ||
+        item?.engineMode === "motion_only"
           ? item.engineMode
           : "auto",
       singleEngine: item?.singleEngine === "motion_html" ? "motion_html" : "manim",
@@ -258,6 +260,7 @@ function loadInitialBatchQueue(): BatchQueueItem[] {
       subtitles: typeof item?.subtitles === "boolean" ? item.subtitles : undefined,
       engineMode:
         item?.engineMode === "auto" ||
+        item?.engineMode === "viral_paper" ||
         item?.engineMode === "manim_only" ||
         item?.engineMode === "motion_only"
           ? item.engineMode
@@ -406,6 +409,8 @@ export default function App() {
   const [enable3D, setEnable3D] = useState(true);
   const [enableSciencePacks, setEnableSciencePacks] = useState(true);
   const [subtitles, setSubtitles] = useState(true);
+  const [enableAudioPolish, setEnableAudioPolish] = useState(true);
+  const [singleNarrationBeats, setSingleNarrationBeats] = useState<string[] | undefined>(undefined);
   const [autoHeal, setAutoHeal] = useState(true);
   const [backendUrl, setBackendUrl] = useState<string>(loadInitialBackendUrl);
   const [connectionStatus, setConnectionStatus] = useState<ConnectionStatus>({
@@ -882,6 +887,7 @@ export default function App() {
                 visual_engine?: VisualEngine;
                 visual_plan?: string;
                 narration?: string;
+                narration_beats?: unknown[];
                 manim_code?: string;
                 svg_diagram?: string;
               }) => {
@@ -889,11 +895,14 @@ export default function App() {
                 const eng: RenderEngine =
                   engineMode === "manim_only"
                     ? "manim"
-                    : engineMode === "motion_only"
+                    : engineMode === "motion_only" || engineMode === "viral_paper" || teachingTemplate === "planner_visual"
                       ? "motion_html"
                       : s.engine === "motion_html"
                         ? "motion_html"
                         : "manim";
+                const beats = Array.isArray(s.narration_beats)
+                  ? s.narration_beats.map((b) => String(b || "").trim()).filter(Boolean)
+                  : undefined;
                 return {
                   id: createId("scene"),
                   title: String(s.title ?? "Scene"),
@@ -903,6 +912,7 @@ export default function App() {
                   visualEngine: s.visual_engine ?? (st === "3d" ? "manim_3d" : "manim_2d"),
                   visualPlan: String(s.visual_plan ?? ""),
                   narration: String(s.narration ?? ""),
+                  narrationBeats: beats && beats.length >= 2 ? beats : undefined,
                   manimCode: String(s.manim_code ?? ""),
                   svgDiagram:
                     typeof s.svg_diagram === "string" && s.svg_diagram.trim().startsWith("<svg")
@@ -960,6 +970,8 @@ export default function App() {
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             topic: trimmedTopic,
+            subject,
+            teaching_template: teachingTemplate,
             length: videoLength,
             aspect_ratio: aspectRatio,
             narration_language: narrationLanguage,
@@ -981,17 +993,25 @@ export default function App() {
 
         const nextNarration = String(data.narration ?? "");
         const nextCode = String(data.manim_code ?? "");
+        const nextBeats = Array.isArray(data.narration_beats)
+          ? (data.narration_beats as unknown[]).map((b) => String(b || "").trim()).filter(Boolean)
+          : undefined;
         const nextEngine: RenderEngine =
           engineMode === "manim_only"
             ? "manim"
-            : engineMode === "motion_only"
+            : engineMode === "motion_only" || engineMode === "viral_paper" || teachingTemplate === "planner_visual"
               ? "motion_html"
               : data.engine === "motion_html"
                 ? "motion_html"
                 : "manim";
 
-        setLessonTitle(trimmedTopic.slice(0, 80));
+        setLessonTitle(
+          typeof data.title === "string" && data.title.trim()
+            ? data.title.trim()
+            : trimmedTopic.slice(0, 80)
+        );
         setSingleEngine(nextEngine);
+        setSingleNarrationBeats(nextBeats && nextBeats.length >= 2 ? nextBeats : undefined);
         setNarration(nextNarration);
         setManimCode(nextCode);
         replaceBlobUrl(null);
@@ -1900,6 +1920,7 @@ export default function App() {
         scene_name: "GeneratedScene",
         aspect_ratio: aspectRatio,
         subtitles,
+        enable_audio_polish: enableAudioPolish,
         svg_diagram: svgDiagram ?? null,
       };
 
@@ -2133,6 +2154,7 @@ export default function App() {
               scene_name: "GeneratedScene",
               aspect_ratio: aspectRatio,
               subtitles,
+              enable_audio_polish: enableAudioPolish,
               svg_diagram: workingScenes[i].svgDiagram ?? null,
             },
             controller.signal
@@ -2874,7 +2896,14 @@ export default function App() {
     if (mode === "lesson") {
       void renderFullLesson();
     } else {
-      void renderSingleClip(narration, manimCode, null, undefined, singleEngine);
+      void renderSingleClip(
+        narration,
+        manimCode,
+        null,
+        undefined,
+        singleEngine,
+        singleNarrationBeats
+      );
     }
   };
 
@@ -2966,7 +2995,7 @@ export default function App() {
   };
 
   const handleAddScene = () => {
-    const useMotionHtml = engineMode === "motion_only";
+    const useMotionHtml = engineMode === "motion_only" || engineMode === "viral_paper";
     const newScene: LessonScene = {
       id: createId("scene"),
       title: `Scene ${scenes.length + 1}`,
@@ -3416,13 +3445,17 @@ export default function App() {
             const rawBbox = rq.bounding_box as PaperBoundingBox | undefined;
             const rawQBox = rq.question_box as PaperBoundingBox | undefined;
 
-            let croppedFigureUrl = "";
-            if (pageImageUrl && isValidBoundingBox(rawBbox)) {
-              croppedFigureUrl = (await cropRegionFromPageImage(pageImageUrl, rawBbox).catch(() => "")) || "";
-            }
-
             const effectiveEngine: PaperSolverEngine =
               paperSolverEngine === "direct_pdf" && !pageImageUrl ? "paper_html" : paperSolverEngine;
+
+            let croppedQuestionOrFigureUrl = "";
+            if (effectiveEngine === "direct_pdf" && pageImageUrl && isValidBoundingBox(rawQBox)) {
+              croppedQuestionOrFigureUrl =
+                (await cropRegionFromPageImage(pageImageUrl, rawQBox, 18).catch(() => "")) || "";
+            } else if (pageImageUrl && isValidBoundingBox(rawBbox)) {
+              croppedQuestionOrFigureUrl =
+                (await cropRegionFromPageImage(pageImageUrl, rawBbox, 18).catch(() => "")) || "";
+            }
 
             setCampaignRunProgress((prev) => ({
               ...prev,
@@ -3449,10 +3482,11 @@ export default function App() {
                 title: qTitle,
                 question_text: qText,
                 diagram_description: diagramDesc,
-                cropped_image_data_url: croppedFigureUrl || undefined,
+                cropped_image_data_url: croppedQuestionOrFigureUrl || undefined,
                 page_image_data_url: pageImageUrl || undefined,
                 page_number: pageNum,
                 question_box: rawQBox || undefined,
+                renderer_url: backendUrl || undefined,
                 camera_mode: paperCameraMode,
                 paper_style: paperStyle,
                 pen_style: penStyle,
@@ -3538,7 +3572,7 @@ export default function App() {
                     camera_mode: paperCameraMode,
                     is_rtl: isRtlScript,
                     page_image_data_url: pageImageUrl || undefined,
-                    cropped_image_data_url: croppedFigureUrl || undefined,
+                    cropped_image_data_url: croppedQuestionOrFigureUrl || undefined,
                   }),
                 });
                 if (compileResp.ok) {
@@ -3952,13 +3986,6 @@ export default function App() {
           completedAnswers: [...completedAnswers],
         });
 
-        const croppedImgForSolve =
-          paperSolverEngine === "paper_html" &&
-          q.includeCroppedImage !== false &&
-          q.croppedImageDataUrl
-            ? q.croppedImageDataUrl
-            : undefined;
-
         const pageImgForSolve =
           paperSolverEngine === "direct_pdf" &&
           parsedPaper.pageImages &&
@@ -3970,6 +3997,24 @@ export default function App() {
                 )
               ]
             : undefined;
+
+        let croppedImgForSolve =
+          paperSolverEngine === "paper_html" &&
+          q.includeCroppedImage !== false &&
+          q.croppedImageDataUrl
+            ? q.croppedImageDataUrl
+            : undefined;
+
+        if (
+          paperSolverEngine === "direct_pdf" &&
+          pageImgForSolve &&
+          isValidBoundingBox(q.questionBox)
+        ) {
+          croppedImgForSolve =
+            (await cropRegionFromPageImage(pageImgForSolve, q.questionBox, 18).catch(
+              () => undefined
+            )) || undefined;
+        }
 
         const resp = await fetch("/api/solve-paper-question", {
           method: "POST",
@@ -3993,6 +4038,7 @@ export default function App() {
             custom_speaker_persona: customSpeakerPersona,
             page_number: q.pageNumber ?? 1,
             question_box: q.questionBox,
+            renderer_url: backendUrl || undefined,
             cropped_image_data_url: croppedImgForSolve,
             page_image_data_url: pageImgForSolve,
           }),
@@ -4209,7 +4255,7 @@ export default function App() {
   };
 
   const handleStartBlank = () => {
-    const useMotionHtml = engineMode === "motion_only";
+    const useMotionHtml = engineMode === "motion_only" || engineMode === "viral_paper";
     if (mode === "lesson") {
       const blankScene: LessonScene = {
         id: createId("scene"),
@@ -4342,6 +4388,8 @@ export default function App() {
             onEnableSciencePacksChange={setEnableSciencePacks}
             subtitles={subtitles}
             onSubtitlesChange={setSubtitles}
+            enableAudioPolish={enableAudioPolish}
+            onEnableAudioPolishChange={setEnableAudioPolish}
             autoHeal={autoHeal}
             onAutoHealChange={setAutoHeal}
             backendUrl={backendUrl}

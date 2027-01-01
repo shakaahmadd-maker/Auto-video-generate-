@@ -14,12 +14,716 @@ import {
 } from "./paperHtmlBuilder.ts";
 import {
   buildDirectPdfPaperHtml,
+  clampQuestionCropBox,
   computeDirectPdfOverflowPlan,
-  type DirectPdfAnnotation,
+  normalizeHighlightBox,
   type DirectPdfBeat,
-  type DirectPdfGridPlot,
-  type DirectPdfHandwritingZone,
+  type DirectPdfNormalizedHighlight,
 } from "./directPdfHtmlBuilder.ts";
+import {
+  buildViralPaperHtml,
+  type ViralBeatPhase,
+  type ViralDiagramEdge,
+  type ViralDiagramNode,
+  type ViralGraphicBrace,
+  type ViralGraphicCurve,
+  type ViralGraphicKind,
+  type ViralGraphicPoint,
+  type ViralGraphicShadedRegion,
+  type ViralPencilTone,
+  type ViralPlannerBeat,
+  type ViralQuestionHighlight,
+  type ViralSubjectGraphic,
+  type ViralWorkingLine,
+} from "./viralPaperHtmlBuilder.ts";
+
+const VIRAL_PLANNER_SYSTEM_INSTRUCTION = `You are a master educator and viral visual storyboard director creating "Taped-Paper & Color-Pencil" educational explainer videos across ALL subjects (Mathematics, Physics, Chemistry, Biology, Economics, Computer Science, History, Literature, Languages).
+
+TEACHING METHOD — ALWAYS FOLLOW THESE 4 PHASES IN ORDER:
+1. "understand" (1-2 beats): Unpack what the problem/topic gives and asks. Provide 2-4 exact short substrings from the question text in question_highlights (underline or circle with blue/orange/purple pencil) and a punchy 1-line hook_text revealing the core intuition.
+2. "plan" (1-2 beats): Present a crisp 2-4 step Strategy Checklist ("plan_steps", each 4-9 words, clear action verbs). Reveal them via reveal_plan_steps (0-based indices).
+3. "solve" (3-6 beats): Teach visually by building a native subject_graphic stroke-by-stroke while writing concise color-coded working_lines underneath!
+   - Pick the BEST subject_graphic.kind for the subject:
+     * "coordinate_graph" (Math, Calculus, Algebra, Functions, Economics supply/demand): curves (smooth/dashed), shaded_regions (e.g. I1, I2), labeled points with project_x/project_y & tick labels, curly braces, optional highlight_rect. All coordinates are normalized 0..100 (x left->right, y bottom->top).
+     * "geometric_figure" (Geometry, Trig, Vectors): vertices as nodes (shape "point" or "circle"), segments/arrows as edges, shaded polygons as shaded_regions.
+     * "force_or_circuit_diagram" (Physics, Mechanics, Circuits, Optics): blocks/masses/charges/components as nodes, force vectors/rays/currents as arrow edges.
+     * "process_flowchart" (Biology pathways, Chemistry mechanisms, CS algorithms/trees, Logic): structured nodes ("box", "pill", "circle", "diamond") connected by directed edges (x 8..92, y 12..88, well-spaced with zero overlap!).
+     * "timeline_sequence" (History, Literature plot, Evolution, Project phases): chronological milestone nodes along y=48 connected by edges.
+     * "comparison_bar" (Data, Statistics, Geography, Economics comparisons): comparison nodes/bars with clean numeric labels.
+   - Reveal pieces incrementally using reveal_graphic_ids (use "axes" first for coordinate_graph, then IDs of curves/points/shaded_regions/braces/nodes/edges/highlight_rect).
+   - Switch pencil_tone semantically: "blue" (given/curve 1/concept A), "orange" (substitution/area 1/force/action), "purple" (key insight/area 2/shortcut), "black" (axes/main working), "green" (final verified answer).
+   - Tick off each plan step LIVE using check_plan_step (0-based index into plan_steps) on the beat that completes that step!
+   - Keep working_lines super clean & readable (1-3 short lines per beat, Unicode math or simple \\frac{a}{b}, \\sqrt{x}, x^2, I_1). Mark the final verified answer line with is_answer_box: true, keep_on_takeaway: true, tone: "green", and set celebrate: true on that beat.
+4. "takeaway" (1 beat): Set clear_scratch_before: true so intermediate scratch lines fade out while keeping the graphic + green answer box pinned. Give 2 concise, reusable takeaway_bullets the student can apply to future exams.
+
+SPOKEN NARRATION RULES:
+- Every beat MUST have a natural, enthusiastic teacher voiceover in spoken_narration (1-2 crisp sentences, plain words TTS reads smoothly, NO raw LaTeX backslashes or markdown).
+- Return strictly valid JSON matching the schema.`;
+
+const VALID_VIRAL_TONES = new Set<ViralPencilTone>(["black", "blue", "orange", "purple", "green"]);
+const VALID_VIRAL_PHASES = new Set<ViralBeatPhase>(["understand", "plan", "solve", "takeaway"]);
+const VALID_VIRAL_GRAPHIC_KINDS = new Set<ViralGraphicKind>([
+  "coordinate_graph",
+  "geometric_figure",
+  "force_or_circuit_diagram",
+  "process_flowchart",
+  "timeline_sequence",
+  "comparison_bar",
+  "none",
+]);
+
+function clamp0100(n: unknown, fallback = 50): number {
+  const v = Number(n);
+  if (!Number.isFinite(v)) return fallback;
+  return Math.max(0, Math.min(100, Math.round(v * 10) / 10));
+}
+
+function sanitizeTone(raw: unknown, fallback: ViralPencilTone = "black"): ViralPencilTone {
+  return typeof raw === "string" && VALID_VIRAL_TONES.has(raw as ViralPencilTone)
+    ? (raw as ViralPencilTone)
+    : fallback;
+}
+
+function sanitizeViralSubjectGraphic(raw: unknown): ViralSubjectGraphic | null {
+  if (!raw || typeof raw !== "object") return null;
+  const g = raw as Record<string, unknown>;
+  const kind: ViralGraphicKind =
+    typeof g.kind === "string" && VALID_VIRAL_GRAPHIC_KINDS.has(g.kind as ViralGraphicKind)
+      ? (g.kind as ViralGraphicKind)
+      : "coordinate_graph";
+  if (kind === "none") return null;
+
+  const curves: ViralGraphicCurve[] = Array.isArray(g.curves)
+    ? g.curves
+        .map((c: unknown, idx: number): ViralGraphicCurve | null => {
+          if (!c || typeof c !== "object") return null;
+          const obj = c as Record<string, unknown>;
+          const pts = Array.isArray(obj.points)
+            ? obj.points
+                .map((p: unknown): [number, number] | null =>
+                  Array.isArray(p) && p.length >= 2 ? [clamp0100(p[0], 0), clamp0100(p[1], 0)] : null
+                )
+                .filter((p): p is [number, number] => p !== null)
+            : [];
+          if (pts.length < 2) return null;
+          return {
+            id: typeof obj.id === "string" && obj.id.trim() ? obj.id.trim().slice(0, 40) : `curve_${idx + 1}`,
+            points: pts.slice(0, 24),
+            tone: sanitizeTone(obj.tone, "blue"),
+            smooth: obj.smooth !== false,
+            dashed: Boolean(obj.dashed),
+            label: typeof obj.label === "string" && obj.label.trim() ? obj.label.trim().slice(0, 40) : undefined,
+          };
+        })
+        .filter((x): x is ViralGraphicCurve => x !== null)
+    : [];
+
+  const shaded_regions: ViralGraphicShadedRegion[] = Array.isArray(g.shaded_regions)
+    ? g.shaded_regions
+        .map((r: unknown, idx: number): ViralGraphicShadedRegion | null => {
+          if (!r || typeof r !== "object") return null;
+          const obj = r as Record<string, unknown>;
+          const poly = Array.isArray(obj.polygon)
+            ? obj.polygon
+                .map((p: unknown): [number, number] | null =>
+                  Array.isArray(p) && p.length >= 2 ? [clamp0100(p[0], 0), clamp0100(p[1], 0)] : null
+                )
+                .filter((p): p is [number, number] => p !== null)
+            : [];
+          if (poly.length < 3) return null;
+          const lp =
+            Array.isArray(obj.label_pos) && obj.label_pos.length >= 2
+              ? ([clamp0100(obj.label_pos[0], 50), clamp0100(obj.label_pos[1], 50)] as [number, number])
+              : undefined;
+          return {
+            id: typeof obj.id === "string" && obj.id.trim() ? obj.id.trim().slice(0, 40) : `region_${idx + 1}`,
+            polygon: poly.slice(0, 24),
+            tone: sanitizeTone(obj.tone, idx % 2 === 0 ? "orange" : "purple"),
+            label: typeof obj.label === "string" && obj.label.trim() ? obj.label.trim().slice(0, 32) : undefined,
+            label_pos: lp,
+          };
+        })
+        .filter((x): x is ViralGraphicShadedRegion => x !== null)
+    : [];
+
+  const points: ViralGraphicPoint[] = Array.isArray(g.points)
+    ? g.points
+        .map((p: unknown, idx: number): ViralGraphicPoint | null => {
+          if (!p || typeof p !== "object") return null;
+          const obj = p as Record<string, unknown>;
+          return {
+            id: typeof obj.id === "string" && obj.id.trim() ? obj.id.trim().slice(0, 40) : `pt_${idx + 1}`,
+            x: clamp0100(obj.x, 50),
+            y: clamp0100(obj.y, 50),
+            label: typeof obj.label === "string" && obj.label.trim() ? obj.label.trim().slice(0, 36) : undefined,
+            tone: sanitizeTone(obj.tone, "black"),
+            project_x: Boolean(obj.project_x),
+            project_y: Boolean(obj.project_y),
+            x_tick_label:
+              typeof obj.x_tick_label === "string" && obj.x_tick_label.trim()
+                ? obj.x_tick_label.trim().slice(0, 20)
+                : undefined,
+            y_tick_label:
+              typeof obj.y_tick_label === "string" && obj.y_tick_label.trim()
+                ? obj.y_tick_label.trim().slice(0, 20)
+                : undefined,
+          };
+        })
+        .filter((x): x is ViralGraphicPoint => x !== null)
+    : [];
+
+  const braces: ViralGraphicBrace[] = Array.isArray(g.braces)
+    ? g.braces
+        .map((b: unknown, idx: number): ViralGraphicBrace | null => {
+          if (!b || typeof b !== "object") return null;
+          const obj = b as Record<string, unknown>;
+          const side =
+            obj.side === "left" || obj.side === "bottom" || obj.side === "right" || obj.side === "top"
+              ? obj.side
+              : "bottom";
+          const label = typeof obj.label === "string" ? obj.label.trim().slice(0, 28) : "";
+          if (!label) return null;
+          return {
+            id: typeof obj.id === "string" && obj.id.trim() ? obj.id.trim().slice(0, 40) : `brace_${idx + 1}`,
+            side,
+            from: clamp0100(obj.from, 0),
+            to: clamp0100(obj.to, 100),
+            label,
+            tone: sanitizeTone(obj.tone, "green"),
+          };
+        })
+        .filter((x): x is ViralGraphicBrace => x !== null)
+    : [];
+
+  const nodes: ViralDiagramNode[] = Array.isArray(g.nodes)
+    ? g.nodes
+        .map((n: unknown, idx: number): ViralDiagramNode | null => {
+          if (!n || typeof n !== "object") return null;
+          const obj = n as Record<string, unknown>;
+          const label = typeof obj.label === "string" ? obj.label.trim().slice(0, 44) : "";
+          if (!label) return null;
+          const shape =
+            obj.shape === "box" ||
+            obj.shape === "circle" ||
+            obj.shape === "pill" ||
+            obj.shape === "diamond" ||
+            obj.shape === "point"
+              ? obj.shape
+              : "box";
+          return {
+            id: typeof obj.id === "string" && obj.id.trim() ? obj.id.trim().slice(0, 40) : `node_${idx + 1}`,
+            x: clamp0100(obj.x, 20 + (idx % 4) * 20),
+            y: clamp0100(obj.y, 45),
+            w: Number.isFinite(Number(obj.w)) ? Math.max(8, Math.min(44, Number(obj.w))) : undefined,
+            h: Number.isFinite(Number(obj.h)) ? Math.max(8, Math.min(34, Number(obj.h))) : undefined,
+            shape,
+            label,
+            sublabel:
+              typeof obj.sublabel === "string" && obj.sublabel.trim()
+                ? obj.sublabel.trim().slice(0, 36)
+                : undefined,
+            tone: sanitizeTone(obj.tone, "blue"),
+          };
+        })
+        .filter((x): x is ViralDiagramNode => x !== null)
+    : [];
+
+  const edges: ViralDiagramEdge[] = Array.isArray(g.edges)
+    ? g.edges
+        .map((e: unknown, idx: number): ViralDiagramEdge | null => {
+          if (!e || typeof e !== "object") return null;
+          const obj = e as Record<string, unknown>;
+          return {
+            id: typeof obj.id === "string" && obj.id.trim() ? obj.id.trim().slice(0, 40) : `edge_${idx + 1}`,
+            from_x: clamp0100(obj.from_x, 20),
+            from_y: clamp0100(obj.from_y, 50),
+            to_x: clamp0100(obj.to_x, 80),
+            to_y: clamp0100(obj.to_y, 50),
+            label: typeof obj.label === "string" && obj.label.trim() ? obj.label.trim().slice(0, 32) : undefined,
+            tone: sanitizeTone(obj.tone, "orange"),
+            dashed: Boolean(obj.dashed),
+            arrow: obj.arrow !== false,
+            curve_offset: Number.isFinite(Number(obj.curve_offset))
+              ? Math.max(-40, Math.min(40, Number(obj.curve_offset)))
+              : undefined,
+          };
+        })
+        .filter((x): x is ViralDiagramEdge => x !== null)
+    : [];
+
+  let highlight_rect: ViralSubjectGraphic["highlight_rect"] = undefined;
+  if (g.highlight_rect && typeof g.highlight_rect === "object") {
+    const hr = g.highlight_rect as Record<string, unknown>;
+    highlight_rect = {
+      x1: clamp0100(hr.x1, 0),
+      y1: clamp0100(hr.y1, 0),
+      x2: clamp0100(hr.x2, 80),
+      y2: clamp0100(hr.y2, 80),
+      tone: sanitizeTone(hr.tone, "green"),
+    };
+  }
+
+  return {
+    kind,
+    title: typeof g.title === "string" && g.title.trim() ? g.title.trim().slice(0, 80) : undefined,
+    x_label: typeof g.x_label === "string" && g.x_label.trim() ? g.x_label.trim().slice(0, 24) : undefined,
+    y_label: typeof g.y_label === "string" && g.y_label.trim() ? g.y_label.trim().slice(0, 24) : undefined,
+    curves,
+    shaded_regions,
+    points,
+    braces,
+    nodes,
+    edges,
+    highlight_rect,
+  };
+}
+
+function sanitizeViralPlannerBeats(rawBeats: unknown, planCount: number): ViralPlannerBeat[] {
+  if (!Array.isArray(rawBeats)) return [];
+  const cleaned: ViralPlannerBeat[] = [];
+  for (let i = 0; i < rawBeats.length; i++) {
+    const item = rawBeats[i];
+    if (!item || typeof item !== "object") continue;
+    const b = item as Record<string, unknown>;
+    const spoken = typeof b.spoken_narration === "string" ? b.spoken_narration.trim() : "";
+    if (!spoken) continue;
+    const phase: ViralBeatPhase =
+      typeof b.phase === "string" && VALID_VIRAL_PHASES.has(b.phase as ViralBeatPhase)
+        ? (b.phase as ViralBeatPhase)
+        : i === 0
+          ? "understand"
+          : i === 1
+            ? "plan"
+            : i === rawBeats.length - 1
+              ? "takeaway"
+              : "solve";
+
+    const highlights: ViralQuestionHighlight[] | undefined = Array.isArray(b.question_highlights)
+      ? b.question_highlights
+          .map((h: unknown): ViralQuestionHighlight | null => {
+            if (!h || typeof h !== "object") return null;
+            const ho = h as Record<string, unknown>;
+            const sub = typeof ho.substring === "string" ? ho.substring.trim().slice(0, 80) : "";
+            if (!sub) return null;
+            return {
+              substring: sub,
+              style: ho.style === "circle" ? "circle" : "underline",
+              tone: sanitizeTone(ho.tone, "orange"),
+            };
+          })
+          .filter((x): x is ViralQuestionHighlight => x !== null)
+      : undefined;
+
+    const revealPlan = Array.isArray(b.reveal_plan_steps)
+      ? b.reveal_plan_steps
+          .map((n: unknown) => Math.floor(Number(n)))
+          .filter((n) => Number.isFinite(n) && n >= 0 && n < Math.max(1, planCount))
+      : undefined;
+
+    const checkIdx =
+      b.check_plan_step !== undefined && b.check_plan_step !== null && Number.isFinite(Number(b.check_plan_step))
+        ? Math.max(0, Math.min(Math.max(0, planCount - 1), Math.floor(Number(b.check_plan_step))))
+        : undefined;
+
+    const revealGraphics = Array.isArray(b.reveal_graphic_ids)
+      ? b.reveal_graphic_ids
+          .map((s: unknown) => (typeof s === "string" ? s.trim().slice(0, 48) : ""))
+          .filter(Boolean)
+      : undefined;
+
+    const workingLines: ViralWorkingLine[] | undefined = Array.isArray(b.working_lines)
+      ? b.working_lines
+          .map((wl: unknown): ViralWorkingLine | null => {
+            if (!wl || typeof wl !== "object") return null;
+            const w = wl as Record<string, unknown>;
+            const text = typeof w.text === "string" ? w.text.trim().slice(0, 220) : "";
+            if (!text) return null;
+            return {
+              text,
+              tone: sanitizeTone(w.tone, sanitizeTone(b.pencil_tone, "black")),
+              circle_prefix: Boolean(w.circle_prefix),
+              is_answer_box: Boolean(w.is_answer_box),
+              keep_on_takeaway: Boolean(w.keep_on_takeaway || w.is_answer_box),
+            };
+          })
+          .filter((x): x is ViralWorkingLine => x !== null)
+      : undefined;
+
+    const takeaways = Array.isArray(b.takeaway_bullets)
+      ? b.takeaway_bullets
+          .map((s: unknown) => (typeof s === "string" ? s.trim().slice(0, 140) : ""))
+          .filter(Boolean)
+          .slice(0, 3)
+      : undefined;
+
+    cleaned.push({
+      id: typeof b.id === "string" && b.id.trim() ? b.id.trim().slice(0, 32) : `beat_${i + 1}`,
+      phase,
+      spoken_narration: spoken,
+      pencil_tone: sanitizeTone(b.pencil_tone, phase === "takeaway" ? "green" : "blue"),
+      hook_text: typeof b.hook_text === "string" && b.hook_text.trim() ? b.hook_text.trim().slice(0, 140) : undefined,
+      question_highlights: highlights && highlights.length > 0 ? highlights : undefined,
+      reveal_plan_steps: revealPlan && revealPlan.length > 0 ? revealPlan : undefined,
+      check_plan_step: checkIdx,
+      reveal_graphic_ids: revealGraphics && revealGraphics.length > 0 ? revealGraphics : undefined,
+      working_lines: workingLines && workingLines.length > 0 ? workingLines : undefined,
+      clear_scratch_before: Boolean(b.clear_scratch_before),
+      takeaway_bullets: takeaways && takeaways.length > 0 ? takeaways : undefined,
+      celebrate: Boolean(b.celebrate),
+    });
+  }
+  return cleaned;
+}
+
+const VIRAL_PLANNER_RESPONSE_SCHEMA = {
+  type: "object",
+  properties: {
+    title: { type: "string", description: "Short punchy lesson/question title (3-8 words)." },
+    question_display_text: {
+      type: "string",
+      description: "Clean, well-formatted version of the question or problem statement shown on the taped paper card.",
+    },
+    visual_plan: { type: "string", description: "1-sentence summary of the visual graphic & teaching plan." },
+    answer_summary: { type: "string", description: "Concise final answer or core conclusion." },
+    plan_steps: {
+      type: "array",
+      items: { type: "string" },
+      description: "2 to 4 crisp strategy checklist steps (4-9 words each).",
+    },
+    subject_graphic: {
+      type: "object",
+      properties: {
+        kind: {
+          type: "string",
+          enum: [
+            "coordinate_graph",
+            "geometric_figure",
+            "force_or_circuit_diagram",
+            "process_flowchart",
+            "timeline_sequence",
+            "comparison_bar",
+            "none",
+          ],
+        },
+        title: { type: "string" },
+        x_label: { type: "string" },
+        y_label: { type: "string" },
+        curves: {
+          type: "array",
+          items: {
+            type: "object",
+            properties: {
+              id: { type: "string" },
+              points: { type: "array", items: { type: "array", items: { type: "number" } } },
+              tone: { type: "string", enum: ["black", "blue", "orange", "purple", "green"] },
+              smooth: { type: "boolean" },
+              dashed: { type: "boolean" },
+              label: { type: "string" },
+            },
+            required: ["id", "points", "tone"],
+          },
+        },
+        shaded_regions: {
+          type: "array",
+          items: {
+            type: "object",
+            properties: {
+              id: { type: "string" },
+              polygon: { type: "array", items: { type: "array", items: { type: "number" } } },
+              tone: { type: "string", enum: ["black", "blue", "orange", "purple", "green"] },
+              label: { type: "string" },
+              label_pos: { type: "array", items: { type: "number" } },
+            },
+            required: ["id", "polygon", "tone"],
+          },
+        },
+        points: {
+          type: "array",
+          items: {
+            type: "object",
+            properties: {
+              id: { type: "string" },
+              x: { type: "number" },
+              y: { type: "number" },
+              label: { type: "string" },
+              tone: { type: "string", enum: ["black", "blue", "orange", "purple", "green"] },
+              project_x: { type: "boolean" },
+              project_y: { type: "boolean" },
+              x_tick_label: { type: "string" },
+              y_tick_label: { type: "string" },
+            },
+            required: ["id", "x", "y", "tone"],
+          },
+        },
+        braces: {
+          type: "array",
+          items: {
+            type: "object",
+            properties: {
+              id: { type: "string" },
+              side: { type: "string", enum: ["left", "bottom", "right", "top"] },
+              from: { type: "number" },
+              to: { type: "number" },
+              label: { type: "string" },
+              tone: { type: "string", enum: ["black", "blue", "orange", "purple", "green"] },
+            },
+            required: ["id", "side", "from", "to", "label", "tone"],
+          },
+        },
+        nodes: {
+          type: "array",
+          items: {
+            type: "object",
+            properties: {
+              id: { type: "string" },
+              x: { type: "number" },
+              y: { type: "number" },
+              w: { type: "number" },
+              h: { type: "number" },
+              shape: { type: "string", enum: ["box", "circle", "pill", "diamond", "point"] },
+              label: { type: "string" },
+              sublabel: { type: "string" },
+              tone: { type: "string", enum: ["black", "blue", "orange", "purple", "green"] },
+            },
+            required: ["id", "x", "y", "label", "tone"],
+          },
+        },
+        edges: {
+          type: "array",
+          items: {
+            type: "object",
+            properties: {
+              id: { type: "string" },
+              from_x: { type: "number" },
+              from_y: { type: "number" },
+              to_x: { type: "number" },
+              to_y: { type: "number" },
+              label: { type: "string" },
+              tone: { type: "string", enum: ["black", "blue", "orange", "purple", "green"] },
+              dashed: { type: "boolean" },
+              arrow: { type: "boolean" },
+              curve_offset: { type: "number" },
+            },
+            required: ["id", "from_x", "from_y", "to_x", "to_y", "tone"],
+          },
+        },
+        highlight_rect: {
+          type: "object",
+          properties: {
+            x1: { type: "number" },
+            y1: { type: "number" },
+            x2: { type: "number" },
+            y2: { type: "number" },
+            tone: { type: "string", enum: ["black", "blue", "orange", "purple", "green"] },
+          },
+          required: ["x1", "y1", "x2", "y2", "tone"],
+        },
+      },
+      required: ["kind"],
+    },
+    beats: {
+      type: "array",
+      items: {
+        type: "object",
+        properties: {
+          id: { type: "string" },
+          phase: { type: "string", enum: ["understand", "plan", "solve", "takeaway"] },
+          spoken_narration: { type: "string" },
+          pencil_tone: { type: "string", enum: ["black", "blue", "orange", "purple", "green"] },
+          hook_text: { type: "string" },
+          question_highlights: {
+            type: "array",
+            items: {
+              type: "object",
+              properties: {
+                substring: { type: "string" },
+                style: { type: "string", enum: ["underline", "circle"] },
+                tone: { type: "string", enum: ["black", "blue", "orange", "purple", "green"] },
+              },
+              required: ["substring", "style", "tone"],
+            },
+          },
+          reveal_plan_steps: { type: "array", items: { type: "number" } },
+          check_plan_step: { type: "number" },
+          reveal_graphic_ids: { type: "array", items: { type: "string" } },
+          working_lines: {
+            type: "array",
+            items: {
+              type: "object",
+              properties: {
+                text: { type: "string" },
+                tone: { type: "string", enum: ["black", "blue", "orange", "purple", "green"] },
+                circle_prefix: { type: "boolean" },
+                is_answer_box: { type: "boolean" },
+                keep_on_takeaway: { type: "boolean" },
+              },
+              required: ["text"],
+            },
+          },
+          clear_scratch_before: { type: "boolean" },
+          takeaway_bullets: { type: "array", items: { type: "string" } },
+          celebrate: { type: "boolean" },
+        },
+        required: ["id", "phase", "spoken_narration", "pencil_tone"],
+      },
+    },
+  },
+  required: ["title", "question_display_text", "plan_steps", "subject_graphic", "beats"],
+};
+
+async function generateViralPlannerScene(
+  ai: GoogleGenAI,
+  opts: {
+    paperTitle: string;
+    questionHeader: string;
+    questionText: string;
+    diagramDescription?: string;
+    subject: string;
+    aspectRatio: "16:9" | "9:16" | "1:1" | "4:5";
+    narrationLanguage: string;
+    personaGuidance: string;
+    isRtl: boolean;
+    targetBeatsHint?: string;
+    modelChain: string[];
+    croppedImageDataUrl?: string;
+    croppedImageMime?: string;
+    croppedImageBase64?: string;
+    pageImageMime?: string;
+    pageImageBase64?: string;
+  }
+) {
+  const inputBlocks: Array<
+    | { type: "image"; mime_type: string; data: string }
+    | { type: "text"; text: string }
+  > = [];
+
+  if (opts.croppedImageBase64 && opts.croppedImageMime) {
+    inputBlocks.push({
+      type: "image",
+      mime_type: opts.croppedImageMime,
+      data: opts.croppedImageBase64,
+    });
+  } else if (opts.pageImageBase64 && opts.pageImageMime) {
+    inputBlocks.push({
+      type: "image",
+      mime_type: opts.pageImageMime,
+      data: opts.pageImageBase64,
+    });
+  }
+
+  const promptText = [
+    `Create a Viral Taped-Paper & Color-Pencil 4-Phase Planner Teaching video for this problem/topic.`,
+    ``,
+    `Paper / Lesson Title: ${opts.paperTitle}`,
+    `Header: ${opts.questionHeader}`,
+    `Subject: ${opts.subject}`,
+    `Problem / Topic Text: ${opts.questionText.slice(0, 2600)}`,
+    opts.diagramDescription ? `Original Diagram Notes: ${opts.diagramDescription}` : "",
+    `Aspect Ratio: ${opts.aspectRatio} (graph paper canvas adapts automatically)`,
+    `Narration Language: ${opts.narrationLanguage} (write ALL spoken_narration naturally in ${opts.narrationLanguage})`,
+    opts.personaGuidance,
+    `Target Pacing: ${opts.targetBeatsHint || "6 to 9 crisp beats covering understand -> plan -> solve (with live graphic drawing + plan tick-offs) -> takeaway."}`,
+    `Remember: ALWAYS include a meaningful, visually accurate subject_graphic suited to "${opts.subject}" and check off every plan step during the solve phase!`,
+  ]
+    .filter(Boolean)
+    .join("\n");
+
+  inputBlocks.push({ type: "text", text: promptText });
+
+  const { interaction, modelUsed } = await runPaperInteractionWithFallback(
+    ai,
+    opts.modelChain,
+    (model) => ({
+      model,
+      system_instruction: VIRAL_PLANNER_SYSTEM_INSTRUCTION,
+      input: inputBlocks.length === 1 ? promptText : inputBlocks,
+      store: false,
+      response_format: {
+        type: "text",
+        mime_type: "application/json",
+        schema: VIRAL_PLANNER_RESPONSE_SCHEMA,
+      },
+    })
+  );
+
+  const parsed = parseJsonPayload<{
+    title?: unknown;
+    question_display_text?: unknown;
+    visual_plan?: unknown;
+    answer_summary?: unknown;
+    plan_steps?: unknown;
+    subject_graphic?: unknown;
+    beats?: unknown;
+  }>(interaction.output_text);
+
+  const planSteps = Array.isArray(parsed.plan_steps)
+    ? parsed.plan_steps
+        .map((s: unknown) => (typeof s === "string" ? s.trim().slice(0, 96) : ""))
+        .filter(Boolean)
+        .slice(0, 5)
+    : [];
+  const safePlanSteps =
+    planSteps.length > 0
+      ? planSteps
+      : ["Identify what is given and asked", "Sketch the key visual relationship", "Compute and verify final answer"];
+
+  const subjectGraphic = sanitizeViralSubjectGraphic(parsed.subject_graphic);
+  const cleanBeats = sanitizeViralPlannerBeats(parsed.beats, safePlanSteps.length);
+
+  if (cleanBeats.length === 0) {
+    throw new Error("Gemini returned an empty viral planner storyboard. Please try generating again.");
+  }
+
+  const displayQuestion =
+    typeof parsed.question_display_text === "string" && parsed.question_display_text.trim()
+      ? parsed.question_display_text.trim().slice(0, 1200)
+      : opts.questionText.slice(0, 1200);
+
+  const compiledHtml = buildViralPaperHtml({
+    paperTitle: opts.paperTitle,
+    questionHeader: opts.questionHeader,
+    questionText: displayQuestion,
+    croppedQuestionImageDataUrl: opts.croppedImageDataUrl,
+    subject: opts.subject,
+    aspectRatio: opts.aspectRatio,
+    isRtl: opts.isRtl,
+    planSteps: safePlanSteps,
+    subjectGraphic,
+    beats: cleanBeats,
+  });
+
+  const narrationBeats = cleanBeats.map((b) => b.spoken_narration);
+  const joinedNarration = narrationBeats.join(" ");
+  const title =
+    typeof parsed.title === "string" && parsed.title.trim()
+      ? parsed.title.trim().slice(0, 110)
+      : opts.questionHeader;
+
+  return {
+    title,
+    role: "derivation" as const,
+    engine: "motion_html" as const,
+    scene_type: "2d" as const,
+    visual_engine: "manim_2d" as const,
+    visual_plan:
+      typeof parsed.visual_plan === "string" && parsed.visual_plan.trim()
+        ? parsed.visual_plan.trim()
+        : `Viral Taped-Paper 4-phase planner walkthrough (${safePlanSteps.length} strategy steps + live color-pencil ${subjectGraphic?.kind || "visual"}).`,
+    answer_summary:
+      typeof parsed.answer_summary === "string" ? parsed.answer_summary.trim() : "",
+    narration: joinedNarration,
+    narration_beats: narrationBeats,
+    manim_code: compiledHtml,
+    model_used: modelUsed,
+    plan_data: {
+      engine: "viral_paper" as const,
+      question_display_text: displayQuestion,
+      plan_steps: safePlanSteps,
+      subject_graphic: subjectGraphic,
+      beats: cleanBeats,
+    },
+  };
+}
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -842,56 +1546,45 @@ YOUR TASK:
 6. Extract up to 30 distinct numbered questions in logical paper order so full past papers (e.g. Q1 to Q24) are covered completely. If a document has only 1 long problem, return 1 question.
 7. Return strictly valid JSON matching the schema.`;
 
-const DIRECT_PDF_SOLVER_SYSTEM_INSTRUCTION = `You are a beloved master tutor recording an iPad / Apple Pencil walkthrough by writing DIRECTLY ON TOP OF the original exam paper PDF page!
+const DIRECT_PDF_SOLVER_SYSTEM_INSTRUCTION = `You are a beloved master tutor recording a crystal-clear Split-Screen Video Solution (Top: Cropped Exam Question, Bottom: Clean Solution Whiteboard)!
 
-You are given an image of the ACTUAL PDF exam page and ONE specific question on that page to solve step-by-step.
-Your output drives a synchronized Direct-on-PDF video engine where EACH BEAT's ink writing and drawing is locked 1:1 to that beat's spoken audio!
+You are given an image containing ONLY the single target exam question (cropped cleanly from the exam paper) and that single question's text.
+Your output drives a synchronized Split-Screen video engine where:
+- The TOP 46% displays the cropped question image with translucent highlight boxes over key numbers/phrases.
+- The BOTTOM 54% displays your sequential math working steps in a clean vertical flex stack (NEVER hardcoded x/y coordinates).
+- Each beat's highlight boxes and working steps animate 1:1 in sync with that beat's spoken narration.
 
-CRITICAL ACCURACY & VISUAL PLACEMENT RULES:
-1. PRIVATE VERIFICATION FIRST (MANDATORY MATH & DIAGRAM SELF-CHECK):
+CRITICAL ACCURACY, CONTEXT-SYNC & COORDINATE RULES:
+1. STRICT IMAGE & QUESTION CONTEXT SYNC (NEVER DRIFT OR HALLUCINATE):
+   - Solve ONLY the single target question shown in the attached cropped image and question text.
+   - NEVER solve a different question, NEVER substitute a generic linear equation when the image shows a pie chart / fuel gauge / geometry diagram / fraction / word problem!
+   - Always fill "question_summary" with ONE exact sentence restating what the attached cropped image actually asks (including its real topic and key numbers).
    - Always fill "verification_scratchpad" FIRST with your complete double-checked math, arithmetic, units, signs, and sub-parts (a), (b), (c).
-   - **GAUGES, DIALS, SCALES & GRAPHS:** Count EVERY tick mark and EVERY interval/gap individually from start to end inside "verification_scratchpad" (e.g., "empty -> tick 1 -> tick 2 -> tick 3 -> tick 4 (needle) -> tick 5 -> full = 6 equal intervals, so needle is at 4/6 = 2/3, NOT 4/5!"). For grids/graphs, verify how many units each small square represents before reading coordinates.
-   - **ANGLES AROUND A POINT & JOINED POLYGONS:** Inspect the diagram arc for x° carefully! Check whether x° is the SUM of adjacent interior angles OR the EXTERIOR/REMAINING angle around the shared vertex (360° − sum of interior angles). Sanity-check visually whether x° in the diagram looks acute (<90°), obtuse (90°–180°), or reflex (>180°)!
-   - **TRIANGLES & COMPASS CONSTRUCTIONS:** Always verify the Triangle Inequality and Law of Cosines (the largest side is ALWAYS opposite the largest angle — never guess an impossible angle like 30° opposite the longest side!).
-   - "verification_scratchpad" is NEVER shown or spoken aloud.
-   - Because you verified everything first, NEVER stumble, self-correct, or say "wait, let me re-evaluate" in spoken_narration!
+   - **GAUGES, DIALS, SCALES & GRAPHS:** Count EVERY tick mark and EVERY interval/gap individually from start to end inside "verification_scratchpad" (e.g., "empty -> tick 1 -> tick 2 -> tick 3 -> tick 4 (needle) -> tick 5 -> full = 6 intervals, so needle is at 4/6 = 2/3, NOT 4/5!").
+   - **PIE CHARTS, TABLES & DIAGRAMS:** Read EVERY sector label, angle, fraction, or table entry directly from the cropped image before writing any arithmetic.
 
-2. EXACT PAGE COORDINATE SYSTEM (0 to 100%):
-   - Every coordinate is a percentage of the attached PDF page image:
-     * x = 0 is the far left edge, x = 100 is the far right edge.
-     * y = 0 is the very top edge, y = 100 is the very bottom edge.
-   - INSPECT THE IMAGE CAREFULLY BEFORE PLACING ANY INK!
-   - NEVER write handwriting on top of existing printed black question text!
-   - ALWAYS place handwritten working steps strictly inside the **EMPTY WHITE WORKING SPACE** below the question or below each sub-part (a), (b), (c).
-   - Space consecutive handwritten lines cleanly ~3.2% to 4.2% apart vertically (e.g., y = 26, y = 30, y = 34) so they look like neat natural exam-sheet handwriting!
-   - ALWAYS place the FINAL ANSWER of each part right ON TOP OF the printed dotted answer line (e.g., slightly above the dots on \`x = ..............\` at its exact x, y), OR directly INSIDE empty table cells / blank matrix brackets \`N = (   )\` / blank sentence gaps!
+2. NORMALIZED HIGHLIGHT BOUNDING BOXES (TOP-LEFT ORIGIN, 0.0 TO 1.0 RELATIVE TO THE CROPPED IMAGE):
+   - Every item in "highlights" MUST use a single **top-left origin** (x = 0.0 left edge, y = 0.0 top edge of the CROPPED question image; x = 1.0 right edge, y = 1.0 bottom edge).
+   - Format each highlight strictly as normalized floats between 0.0 and 1.0:
+     { "x": 0.12, "y": 0.18, "width": 0.34, "height": 0.09, "tone": "yellow" }
+   - Keep every box tightly around the real key phrase, given number, or diagram feature INSIDE the cropped question image (never in empty margins or below y = 0.94).
 
-3. SOLVING DIRECTLY ON PRINTED FIGURES, TABLES, COMPASS CONSTRUCTIONS & GRIDS:
-   - If the question has a **printed diagram** (circle, polygon, fuel gauge, pie chart, quadrilateral, prism, distance-time graph), include 1–2 "diagram" beats using "annotations" (\`circle\`, \`line\`, \`dashed_line\`, \`arrow\`, \`angle_arc\`, \`highlight_box\`, \`dot\`, \`curve\`, \`checkmark\`) placed accurately ON the printed diagram!
-   - If the question asks for a **ruler-and-compass geometric construction** on a pre-drawn baseline (like constructing triangle ABC on printed line AB):
-     * Locate the exact percentage coordinates of printed endpoints A and B on the page.
-     * Use \`compass_arc\` (with center \`cx, cy\` at A or B and radius \`r\` in % of page width) so the animated compass swings real arcs directly above the printed baseline, then use \`line\` to connect A→C and B→C, and \`dot\` + label C!
-   - If the question has a **printed coordinate grid / graph** where points or a curve must be plotted (like a cumulative frequency diagram or straight-line graph):
-     * Use "grid_plot" in a "plot" beat!
-     * Measure ONLY the two printed grid corners accurately: \`origin_pct: [x0, y0]\` for \`(x_min, y_min)\` and \`top_right_pct: [x1, y1]\` for \`(x_max, y_max)\`.
-     * Provide exact mathematical data \`points\` (e.g. \`[[0,0],[10,4],[40,11],[60,19],[90,43],[120,60]]\`), \`connect: "smooth"\` (or \`"straight"\`), and optional dashed reading \`guides\` (e.g. median/quartile lines)! The engine plots every dot and curve mathematically on the printed grid with pinpoint accuracy!
+3. SEQUENTIAL VERTICAL-FLOW STEPS (NO HARDCODED X/Y):
+   - Populate "steps" as a clean ordered array of strings (3 to 8 concise, legible math lines — 1 idea per line).
+   - Use clean Unicode math (², ³, √, π, ×, ÷, ±, ≈, ≤, ≥, ≠, °, θ, →, ½). NEVER output raw LaTeX like \\frac or $.
+   - Put the verified final result cleanly in "final_answer" (e.g., "35°", "x = 7", "150 litres").
 
-4. BEAT-BY-BEAT STRUCTURE (4 to 10 beats total):
-   - **BEAT 1 ("intro" — EXPLAIN & HIGHLIGHT THE QUESTION FIRST):**
-     * Frame the printed question text cleanly (\`focus_y_pct\` right on the question text).
-     * When Explain-Question-First mode is enabled: FIRST explain clearly what the question is asking in plain, warm tutor language (in the requested Narration Language), point out the given numbers, conditions, and required units, and sweep 2 to 4 translucent yellow \`highlighter\` annotations (\`type: "highlighter", x1, y1, x2, y2, thickness: 1.6, tone: "yellow"\`) directly across those exact key phrases/numbers/units on the printed PDF question text!
-     * End Beat 1's \`spoken_narration\` with a natural transition into solving in the requested Narration Language (e.g., "Now, let's start solving it step by step." in English, or the natural equivalent in Arabic, Urdu, Hindi, French, Spanish, etc.).
-     * Leave \`handwriting_zones\` EMPTY on Beat 1 so the student understands the highlighted question FIRST before Step 1 writing begins on Beat 2!
-   - Optional "diagram" / "plot" beats: Mark directly on the printed figure, fill an empty table cell, draw compass arcs, or plot on the printed grid.
-   - Working beats ("working"): Write 1 to 3 crisp handwritten lines per beat inside the white working space (\`tone: "blue"\` for normal working, \`"red"\` for key formulas/highlights, \`"pencil"\` for diagram markings). Use clean Unicode math (², ³, √, π, ×, ÷, ±, ≈, ≤, ≥, ≠, °, θ, →, ½). NEVER use raw LaTeX like \\frac or $.
-   - Final answer beat ("answer"): Write the verified final answer(s) in \`tone: "green"\` or \`"blue"\` right onto the printed dotted answer line(s) (with \`underline: false\` if sitting on a dotted line, or \`box: true\` if there is no dotted line).
+4. BEAT-BY-BEAT STRUCTURE (3 to 8 beats total):
+   - Beat 1 ("intro"): Explain clearly what the cropped question asks in the requested Narration Language, reference 1 to 3 "highlight_indices" (0-based indices into "highlights") to illuminate key given values on the cropped image, leave "step_indices" EMPTY on Beat 1 when Explain-Question-First is ON, and transition warmly into solving.
+   - Working beats ("working"): Reveal 1 or 2 consecutive indices from "steps" via "step_indices" per beat (and optional "highlight_indices" pointing back to a diagram feature).
+   - Final beat ("answer"): Reveal the concluding step (if any) and state the verified "final_answer" clearly.
 
 5. SPOKEN NARRATION RULES:
-   - Each beat's \`spoken_narration\` must be 1–2 calm, clear, warm tutor sentences (~12 to 38 words) explaining ONLY what the pen/highlighter is doing in THAT beat!
-   - Spell out math naturally in spoken words. If Arabic script or Arabic words/letters appear in narration (in any language!), include accurate full Arabic Tashkeel (حركات).
+   - Each beat's "spoken_narration" must be 1–2 calm, clear tutor sentences (~12 to 36 words) explaining ONLY what is highlighted or revealed in THAT beat.
+   - Spell out math naturally in speech. If Arabic script or Arabic letters appear, include accurate full Arabic Tashkeel (حركات).
    - NO markdown (*, #, backticks), NO stage directions ([pause]), NO speaker labels.
 
-6. Return strictly valid JSON matching the schema.`;
+6. Return strictly valid JSON matching the exact schema ("question_number", "question_summary", "steps", "final_answer", "highlights", "beats").`;
 
 const REAL_PAPER_TUTOR_SYSTEM_INSTRUCTION = `You are a patient, beloved master tutor solving an exam/homework paper live on real lined paper with a fountain/ballpoint pen.
 
@@ -1041,16 +1734,23 @@ async function createServer() {
           : req.body?.length === "medium"
             ? "medium"
             : "short";
-      const aspectRatio =
+      const aspectRatio: "16:9" | "9:16" | "1:1" | "4:5" =
         req.body?.aspect_ratio === "9:16"
           ? "9:16"
           : req.body?.aspect_ratio === "1:1"
             ? "1:1"
-            : "16:9";
+            : req.body?.aspect_ratio === "4:5"
+              ? "4:5"
+              : "16:9";
       const engineMode =
-        req.body?.engine_mode === "manim_only" || req.body?.engine_mode === "motion_only"
+        req.body?.engine_mode === "manim_only" ||
+        req.body?.engine_mode === "motion_only" ||
+        req.body?.engine_mode === "viral_paper"
           ? req.body.engine_mode
           : "auto";
+      const teachingTemplate =
+        req.body?.teaching_template === "planner_visual" ? "planner_visual" : "standard";
+      const subject = typeof req.body?.subject === "string" && req.body.subject.trim() ? req.body.subject.trim() : "general";
       const isRtl = Boolean(req.body?.is_rtl);
 
       if (!topic) {
@@ -1105,6 +1805,36 @@ async function createServer() {
           : "LTR layout.";
 
       const ai = getGeminiClient();
+
+      if (engineMode === "viral_paper" || teachingTemplate === "planner_visual") {
+        const result = await generateViralPlannerScene(ai, {
+          paperTitle: topic.slice(0, 80),
+          questionHeader: topic.slice(0, 64),
+          questionText: topic,
+          subject: subject === "auto" ? "general" : subject,
+          aspectRatio,
+          narrationLanguage,
+          personaGuidance,
+          isRtl: isRtl || /arabic|urdu/i.test(narrationLanguage),
+          targetBeatsHint:
+            length === "long"
+              ? "8 to 11 crisp beats covering understand -> plan -> detailed visual solve -> takeaway."
+              : length === "medium"
+                ? "7 to 9 crisp beats covering understand -> plan -> visual solve -> takeaway."
+                : "5 to 7 tight viral-reel beats covering understand -> plan -> visual solve -> takeaway.",
+          modelChain: [MODEL_ID],
+        });
+        res.json({
+          engine: result.engine,
+          title: result.title,
+          narration: result.narration,
+          narration_beats: result.narration_beats,
+          manim_code: result.manim_code,
+          visual_plan: result.visual_plan,
+          plan_data: result.plan_data,
+        });
+        return;
+      }
 
       const interaction = await runWithRetry(() =>
         ai.interactions.create({
@@ -1207,16 +1937,20 @@ async function createServer() {
             ? "medium"
             : "short";
       const subject = typeof req.body?.subject === "string" ? req.body.subject.trim() : "auto";
-      const aspectRatio =
+      const aspectRatio: "16:9" | "9:16" | "1:1" | "4:5" =
         req.body?.aspect_ratio === "9:16"
           ? "9:16"
           : req.body?.aspect_ratio === "1:1"
             ? "1:1"
-            : "16:9";
+            : req.body?.aspect_ratio === "4:5"
+              ? "4:5"
+              : "16:9";
       const enable3D = req.body?.enable_3d !== false;
       const enableSciencePacks = req.body?.enable_science_packs !== false;
       const engineMode =
-        req.body?.engine_mode === "manim_only" || req.body?.engine_mode === "motion_only"
+        req.body?.engine_mode === "manim_only" ||
+        req.body?.engine_mode === "motion_only" ||
+        req.body?.engine_mode === "viral_paper"
           ? req.body.engine_mode
           : "auto";
       const isRtl = Boolean(req.body?.is_rtl);
@@ -1237,7 +1971,8 @@ async function createServer() {
       const teachingTemplate =
         req.body?.teaching_template === "tutor_examples" ||
         req.body?.teaching_template === "deep_problem_solver" ||
-        req.body?.teaching_template === "language_dialogue"
+        req.body?.teaching_template === "language_dialogue" ||
+        req.body?.teaching_template === "planner_visual"
           ? req.body.teaching_template
           : "standard";
 
@@ -1248,6 +1983,46 @@ async function createServer() {
 
       if (topic.length > 2000) {
         res.status(400).json({ error: "Topic prompt is too long (maximum 2,000 characters)." });
+        return;
+      }
+
+      if (engineMode === "viral_paper" || teachingTemplate === "planner_visual") {
+        const ai = getGeminiClient();
+        const scene = await generateViralPlannerScene(ai, {
+          paperTitle: topic.slice(0, 80),
+          questionHeader: topic.slice(0, 68),
+          questionText: topic,
+          subject: subject === "auto" ? "general" : subject,
+          aspectRatio,
+          narrationLanguage,
+          personaGuidance,
+          isRtl: isRtl || /arabic|urdu/i.test(narrationLanguage),
+          targetBeatsHint:
+            length === "long"
+              ? "9 to 12 detailed beats covering deep question understanding -> 4-step pinned Game Plan -> rich step-by-step visual graphic solve -> exam takeaway."
+              : length === "medium"
+                ? "7 to 9 crisp beats covering understand -> 3-step pinned Game Plan -> visual graphic solve -> takeaway."
+                : "6 to 7 punchy viral-reel beats covering understand -> 3-step pinned Game Plan -> visual graphic solve -> takeaway.",
+          modelChain: [MODEL_ID],
+        });
+        res.json({
+          lesson_title: scene.title || topic.slice(0, 80),
+          subject: subject === "auto" ? "general" : subject,
+          scenes: [
+            {
+              title: scene.title,
+              role: "derivation",
+              engine: scene.engine,
+              scene_type: "2d",
+              visual_engine: "manim_2d",
+              visual_plan: scene.visual_plan,
+              narration: scene.narration,
+              narration_beats: scene.narration_beats,
+              manim_code: scene.manim_code,
+              plan_data: scene.plan_data,
+            },
+          ],
+        });
         return;
       }
 
@@ -2554,12 +3329,14 @@ async function createServer() {
           : req.body?.pen_style === "hand_pen"
             ? "hand_pen"
             : "stylus";
-      const requestedSolverEngine: "direct_pdf" | "paper_html" | "manim" =
-        req.body?.solver_engine === "direct_pdf"
-          ? "direct_pdf"
-          : req.body?.solver_engine === "manim"
-            ? "manim"
-            : "paper_html";
+      const requestedSolverEngine: "viral_paper" | "direct_pdf" | "paper_html" | "manim" =
+        req.body?.solver_engine === "viral_paper"
+          ? "viral_paper"
+          : req.body?.solver_engine === "direct_pdf"
+            ? "direct_pdf"
+            : req.body?.solver_engine === "manim"
+              ? "manim"
+              : "paper_html";
       const cameraMode: "zoomed_question" | "full_page" =
         req.body?.camera_mode === "full_page" ? "full_page" : "zoomed_question";
       const pageNumberRaw = Number(req.body?.page_number);
@@ -2646,7 +3423,7 @@ async function createServer() {
       }
 
       // Gracefully fall back from direct_pdf to paper_html when solving raw pasted text without a PDF page image
-      const solverEngine: "direct_pdf" | "paper_html" | "manim" =
+      const solverEngine: "viral_paper" | "direct_pdf" | "paper_html" | "manim" =
         requestedSolverEngine === "direct_pdf" && !pageImageDataUrl
           ? "paper_html"
           : requestedSolverEngine;
@@ -2670,48 +3447,287 @@ async function createServer() {
         hasDiagram: questionHasDiagram,
       });
 
-      // === PATH 0: DIRECT ON ORIGINAL PDF PAPER (iPad / GoodNotes Style) ===
-      if (solverEngine === "direct_pdf" && pageImageDataUrl && pageImageBase64 && pageImageMime) {
-        const qBoxHint = questionBox
-          ? `Approximate printed region of ${questionNumber} on this page (0..100%): top=${(questionBox[0] / 10).toFixed(1)}%, left=${(questionBox[1] / 10).toFixed(1)}%, bottom=${(questionBox[2] / 10).toFixed(1)}%, right=${(questionBox[3] / 10).toFixed(1)}%.`
-          : `Locate ${questionNumber} carefully on the attached PDF page image.`;
+      // === PATH V: VIRAL TAPED-PAPER & COLOR-PENCIL PLANNER ENGINE ===
+      if (solverEngine === "viral_paper") {
+        const solvedViral = await generateViralPlannerScene(ai, {
+          paperTitle,
+          questionHeader: `${questionNumber} · ${questionTitle}`,
+          questionText,
+          diagramDescription,
+          subject,
+          aspectRatio,
+          narrationLanguage,
+          personaGuidance,
+          isRtl: isRtlScript,
+          targetBeatsHint: explainQuestionFirst
+            ? "6 to 9 crisp beats: 1-2 understand beats -> 1-2 pinned Game Plan beats -> 3-5 live graphic + color-pencil solve beats -> 1 takeaway beat."
+            : "5 to 8 crisp beats: 1 quick understand beat -> 1 pinned Game Plan beat -> 3-5 live graphic + color-pencil solve beats -> 1 takeaway beat.",
+          modelChain: solveModelChain,
+          croppedImageDataUrl: croppedImageDataUrl || undefined,
+          croppedImageMime: croppedImageMime || undefined,
+          croppedImageBase64: croppedImageBase64 || undefined,
+          pageImageMime: pageImageMime || undefined,
+          pageImageBase64: pageImageBase64 || undefined,
+        });
+        res.json(solvedViral);
+        return;
+      }
 
-        const { interaction, modelUsed } = await runPaperInteractionWithFallback(
-          ai,
-          solveModelChain,
-          (model) => ({
+      // === PATH 0: SPLIT-SCREEN QUESTION-CROP + SOLUTION WHITEBOARD (Direct-on-PDF Engine) ===
+      if (
+        solverEngine === "direct_pdf" &&
+        ((croppedImageDataUrl && croppedImageBase64 && croppedImageMime) ||
+          (pageImageDataUrl && pageImageBase64 && pageImageMime))
+      ) {
+        const debugBoxes =
+          req.body?.debug_boxes === true ||
+          String(process.env.DEBUG_BOXES || "").toLowerCase() === "true";
+
+        const clampedCropBox = clampQuestionCropBox(questionBox);
+
+        // 1. ISOLATE ONLY THE CROPPED SINGLE TARGET QUESTION BEFORE CALLING GEMINI
+        let activeCropDataUrl = croppedImageDataUrl;
+        let activeCropMime = croppedImageMime;
+        let activeCropBase64 = croppedImageBase64;
+
+        if (!activeCropDataUrl && pageImageDataUrl && clampedCropBox) {
+          const cropRendererBase = resolveInternalRendererBase(
+            String(req.body?.renderer_url || process.env.RENDERER_URL || "")
+          );
+          if (cropRendererBase) {
+            try {
+              const cropRes = await fetch(`${cropRendererBase}/utils/crop-image`, {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                  image_data_url: pageImageDataUrl,
+                  box: clampedCropBox,
+                  pad_norm: 0.016,
+                }),
+                signal: AbortSignal.timeout(20_000),
+              });
+              if (cropRes.ok) {
+                const cData = (await cropRes.json()) as { data_url?: string };
+                const m = (cData.data_url || "").match(
+                  /^data:(image\/(?:png|jpeg|jpg|webp));base64,([A-Za-z0-9+/=]+)$/i
+                );
+                if (m) {
+                  activeCropMime =
+                    m[1].toLowerCase() === "image/jpg" ? "image/jpeg" : m[1].toLowerCase();
+                  activeCropBase64 = m[2];
+                  activeCropDataUrl = `data:${activeCropMime};base64,${activeCropBase64}`;
+                }
+              }
+            } catch (cropErr) {
+              console.warn(
+                `[DirectPDF] Server-side crop helper unavailable for ${questionNumber}:`,
+                cropErr instanceof Error ? cropErr.message : cropErr
+              );
+            }
+          }
+        }
+
+        const geminiImageMime = activeCropBase64 ? activeCropMime : pageImageMime;
+        const geminiImageBase64 = activeCropBase64 ? activeCropBase64 : pageImageBase64;
+        const isImageCropped = Boolean(activeCropBase64);
+
+        // Pre-render validation helper: rejects topic/content mismatches (e.g. pie chart vs linear equation)
+        const validateSolutionMatchesQuestion = (candidate: {
+          question_number: string;
+          question_summary: string;
+          steps: string[];
+          final_answer: string;
+        }): { valid: boolean; reason?: string } => {
+          if (!candidate.question_summary || candidate.question_summary.length < 10) {
+            return { valid: false, reason: "Missing or empty question_summary." };
+          }
+          if (!Array.isArray(candidate.steps) || candidate.steps.length === 0) {
+            return { valid: false, reason: "Solution steps array is empty." };
+          }
+          if (!candidate.final_answer) {
+            return { valid: false, reason: "Missing final_answer." };
+          }
+
+          const sourceRaw = `${questionTitle} ${questionText} ${diagramDescription}`.toLowerCase();
+          const outputRaw = `${candidate.question_summary} ${candidate.steps.join(" ")} ${candidate.final_answer}`.toLowerCase();
+
+          // Detect egregious visual-topic drift (e.g., pie chart / gauge / geometry vs unrelated linear equation)
+          const visualTopicMarkers = [
+            "pie chart",
+            "bar chart",
+            "histogram",
+            "fuel",
+            "gauge",
+            "petrol",
+            "tank",
+            "gym",
+            "triangle",
+            "pentagon",
+            "hexagon",
+            "polygon",
+            "circle",
+            "cylinder",
+            "prism",
+            "pyramid",
+            "probability",
+            "frequency",
+            "cumulative",
+            "scatter",
+            "matrix",
+            "vector",
+            "fraction",
+            "ratio",
+            "percentage",
+            "speed",
+            "distance",
+            "perimeter",
+            "area",
+            "volume",
+            "angle",
+          ];
+          const sourceTopics = visualTopicMarkers.filter((kw) => sourceRaw.includes(kw));
+
+          const stopWords = new Set([
+            "find",
+            "work",
+            "calculate",
+            "write",
+            "down",
+            "show",
+            "that",
+            "this",
+            "from",
+            "with",
+            "have",
+            "total",
+            "question",
+            "exam",
+            "paper",
+            "page",
+            "answer",
+            "give",
+            "your",
+            "each",
+            "what",
+            "when",
+            "where",
+            "which",
+            "there",
+            "their",
+            "about",
+            "into",
+            "must",
+            "only",
+            "diagram",
+            "shown",
+            "below",
+            "above",
+            "figure",
+            "scale",
+            "drawn",
+            "accurately",
+            "marks",
+            "mark",
+            "part",
+          ]);
+          const extractWords = (s: string) =>
+            Array.from(
+              new Set(
+                (s.match(/[a-z]{4,}/g) || []).filter((w) => !stopWords.has(w))
+              )
+            );
+          const extractNums = (s: string) =>
+            Array.from(
+              new Set(
+                (s.match(/\b\d+(?:\.\d+)?\b/g) || []).filter(
+                  (n) => n !== String(pageNumber) && n !== questionNumber.replace(/\D/g, "")
+                )
+              )
+            );
+
+          const srcWords = extractWords(sourceRaw);
+          const srcNums = extractNums(sourceRaw);
+          const matchedWords = srcWords.filter((w) => outputRaw.includes(w));
+          const matchedNums = srcNums.filter((n) => outputRaw.includes(n));
+          const matchedTopics = sourceTopics.filter((t) => outputRaw.includes(t));
+
+          // Hard reject: source is clearly a chart/gauge/geometry problem but AI hallucinated an unrelated linear equation
+          const looksLikeLinearEqDrift =
+            /(linear equation|solve for x|solve the equation)/i.test(candidate.question_summary) &&
+            !/(equation|solve for x|solve\s+[0-9a-z()+\-*=/\s]+=\s*[0-9])/i.test(sourceRaw) &&
+            matchedTopics.length === 0 &&
+            matchedNums.length === 0;
+          if (looksLikeLinearEqDrift) {
+            return {
+              valid: false,
+              reason: `Topic mismatch: target question (${questionTitle}) is not a linear equation, but AI output summarized "${candidate.question_summary.slice(0, 120)}".`,
+            };
+          }
+
+          // General content overlap check when question text/title has meaningful tokens
+          if (srcWords.length >= 3 || srcNums.length >= 2) {
+            const hasOverlap =
+              matchedTopics.length > 0 || matchedWords.length >= 1 || matchedNums.length >= 1;
+            if (!hasOverlap) {
+              return {
+                valid: false,
+                reason: `Context mismatch: AI summary "${candidate.question_summary.slice(0, 120)}" shares zero keywords or numbers with ${questionNumber} ("${questionTitle}").`,
+              };
+            }
+          }
+
+          return { valid: true };
+        };
+
+        type StrictDirectPdfPayload = {
+          verification_scratchpad?: unknown;
+          question_number?: unknown;
+          question_summary?: unknown;
+          steps?: unknown[];
+          final_answer?: unknown;
+          highlights?: unknown[];
+          beats?: unknown[];
+        };
+
+        const requestStrictSplitScreenSolve = async (retryReason?: string) => {
+          const promptLines = [
+            isImageCropped
+              ? `The attached image is the EXACT CROPPED REGION containing ONLY ${questionNumber}. Inspect ONLY this cropped image and solve ONLY ${questionNumber}!`
+              : `Solve ONLY ${questionNumber} from the attached image (focus strictly on ${questionNumber} at top=${clampedCropBox ? (clampedCropBox[0] / 10).toFixed(1) : "0"}%..bottom=${clampedCropBox ? (clampedCropBox[2] / 10).toFixed(1) : "90"}%).`,
+            ``,
+            `Paper Title: ${paperTitle}`,
+            `Subject: ${subject}`,
+            `Question Number: ${questionNumber}`,
+            `Question Topic: ${questionTitle}`,
+            `Extracted Question Text: ${questionText.slice(0, 2400)}`,
+            diagramDescription ? `Diagram / Figure Note: ${diagramDescription}` : "",
+            `Narration Language: ${narrationLanguage}`,
+            personaGuidance,
+            `RTL Mode: ${isRtlScript ? "true" : "false"}`,
+            explainQuestionFirst
+              ? `EXPLAIN & HIGHLIGHT FIRST (MANDATORY BEAT 1): Beat 1 (kind: "intro") MUST explain what the cropped question asks in ${narrationLanguage}, reference 1 to 3 normalized highlight indices (0.0..1.0 top-left origin relative to the cropped image), leave step_indices EMPTY on Beat 1, and transition warmly into solving.`
+              : `Explain-Question-First Mode: OFF (you may begin revealing steps on Beat 1).`,
+            retryReason
+              ? `\nCORRECTION REQUIRED — PREVIOUS ATTEMPT WAS REJECTED: ${retryReason}\nSTOP AND RE-READ THE CROPPED IMAGE CAREFULLY! Your question_summary, steps, and final_answer MUST solve the exact problem shown in the attached cropped image for ${questionNumber}.`
+              : "",
+            ``,
+            `Return strictly valid JSON with exact fields: "question_number", "question_summary", "steps", "final_answer", "highlights", "beats".`,
+          ]
+            .filter(Boolean)
+            .join("\n");
+
+          return runPaperInteractionWithFallback(ai, solveModelChain, (model) => ({
             model,
             system_instruction: DIRECT_PDF_SOLVER_SYSTEM_INSTRUCTION,
             input: [
               {
                 type: "image",
-                mime_type: pageImageMime,
-                data: pageImageBase64,
+                mime_type: geminiImageMime,
+                data: geminiImageBase64,
               },
               {
                 type: "text",
-                text: [
-                  `Solve ONLY ${questionNumber} directly on top of the attached exam PDF page (Page ${pageNumber}) in the blank white working spaces, diagrams, tables, grids, and dotted answer lines!`,
-                  ``,
-                  `Paper Title: ${paperTitle}`,
-                  `Subject: ${subject}`,
-                  `Question Number: ${questionNumber}`,
-                  `Question Topic: ${questionTitle}`,
-                  `Full Question Text: ${questionText.slice(0, 2400)}`,
-                  diagramDescription ? `Diagram / Figure Note: ${diagramDescription}` : "",
-                  qBoxHint,
-                  `Narration Language: ${narrationLanguage}`,
-                  personaGuidance,
-                  `RTL Mode: ${isRtlScript ? "true" : "false"}`,
-                  explainQuestionFirst
-                    ? `EXPLAIN & HIGHLIGHT QUESTION FIRST (MANDATORY BEAT 1): Beat 1 (kind: "intro") MUST first explain what the question is asking in ${narrationLanguage}, sweep 2 to 4 yellow "highlighter" annotations (type: "highlighter", x1, y1, x2, y2, thickness: 1.6, tone: "yellow") directly over the key printed numbers, conditions, and required units in the PDF question text, end Beat 1 narration with a warm transition phrase in ${narrationLanguage} like "Now, let's start solving it step by step.", and leave handwriting_zones EMPTY on Beat 1! Start writing Step 1 on Beat 2.`
-                    : `Explain-Question-First Mode: OFF (you may begin solving directly in Beat 1).`,
-                  ``,
-                  `Remember: First double-check ALL calculations privately in "verification_scratchpad". Then place every handwritten step ONLY inside empty white space (never over printed black text), mark directly on printed figures/grids/tables where helpful, and write the final answer right on the printed dotted answer line(s)!`,
-                  `Return strictly valid JSON matching the schema.`,
-                ]
-                  .filter(Boolean)
-                  .join("\n"),
+                text: promptLines,
               },
             ],
             store: false,
@@ -2724,19 +3740,43 @@ async function createServer() {
                   verification_scratchpad: {
                     type: "string",
                     description:
-                      "Private step-by-step math verification (double-check all numbers, units, and sub-parts before writing beats).",
+                      "Private step-by-step math & diagram verification before writing final steps.",
                   },
-                  title: {
+                  question_number: {
                     type: "string",
-                    description: "Scene title (e.g. 'Q7: Square & Regular Pentagon Angle').",
+                    description: "Question label (e.g. 'Q10' or '12').",
                   },
-                  visual_plan: {
+                  question_summary: {
                     type: "string",
-                    description: "One-sentence summary of how this question is solved directly on the PDF page.",
+                    description:
+                      "1 exact sentence restating what the attached cropped image actually asks.",
                   },
-                  answer_summary: {
+                  steps: {
+                    type: "array",
+                    description:
+                      "Sequential, legible step-by-step working lines rendered inside a vertical flex stack (no hardcoded coordinates).",
+                    items: { type: "string" },
+                  },
+                  final_answer: {
                     type: "string",
-                    description: "Crisp verified final answer(s).",
+                    description: "Crisp verified final answer(s) with units.",
+                  },
+                  highlights: {
+                    type: "array",
+                    description:
+                      "Normalized 0.0..1.0 bounding boxes (top-left origin) relative to the CROPPED question image.",
+                    items: {
+                      type: "object",
+                      properties: {
+                        x: { type: "number" },
+                        y: { type: "number" },
+                        width: { type: "number" },
+                        height: { type: "number" },
+                        tone: { type: "string", enum: ["yellow", "green", "pink", "blue"] },
+                        label: { type: "string" },
+                      },
+                      required: ["x", "y", "width", "height"],
+                    },
                   },
                   beats: {
                     type: "array",
@@ -2748,150 +3788,131 @@ async function createServer() {
                           type: "string",
                           enum: ["intro", "diagram", "working", "plot", "answer"],
                         },
-                        spoken_narration: {
-                          type: "string",
-                          description:
-                            "1-2 calm, clear spoken sentences (~12-32 words) in the requested narration language explaining ONLY this beat.",
+                        spoken_narration: { type: "string" },
+                        step_indices: {
+                          type: "array",
+                          description: "0-based indices into top-level steps revealed on this beat.",
+                          items: { type: "integer" },
                         },
-                        focus_y_pct: {
-                          type: "number",
-                          description:
-                            "Vertical focus center on the PDF page (0..100%) for smooth downward camera tracking.",
-                        },
-                        handwriting_zones: {
+                        highlight_indices: {
                           type: "array",
                           description:
-                            "Handwritten text lines placed strictly inside blank white spaces, empty table cells, blank matrix brackets, or right on dotted answer lines (0..100% page coords).",
-                          items: {
-                            type: "object",
-                            properties: {
-                              x: { type: "number" },
-                              y: { type: "number" },
-                              width: { type: "number" },
-                              text: { type: "string" },
-                              size: { type: "string", enum: ["xs", "sm", "md", "lg"] },
-                              tone: { type: "string", enum: ["blue", "red", "green", "pencil"] },
-                              align: { type: "string", enum: ["left", "center", "right"] },
-                              underline: { type: "boolean" },
-                              box: { type: "boolean" },
-                            },
-                            required: ["x", "y", "text"],
-                          },
-                        },
-                        annotations: {
-                          type: "array",
-                          description:
-                            "Ink strokes drawn directly on the PDF page's printed diagrams, figures, or baselines (0..100% page coords).",
-                          items: {
-                            type: "object",
-                            properties: {
-                              type: {
-                                type: "string",
-                                enum: [
-                                  "highlighter",
-                                  "circle",
-                                  "line",
-                                  "dashed_line",
-                                  "arrow",
-                                  "angle_arc",
-                                  "compass_arc",
-                                  "highlight_box",
-                                  "dot",
-                                  "curve",
-                                  "checkmark",
-                                ],
-                              },
-                              cx: { type: "number" },
-                              cy: { type: "number" },
-                              r: { type: "number" },
-                              x: { type: "number" },
-                              y: { type: "number" },
-                              w: { type: "number" },
-                              h: { type: "number" },
-                              x1: { type: "number" },
-                              y1: { type: "number" },
-                              x2: { type: "number" },
-                              y2: { type: "number" },
-                              thickness: { type: "number" },
-                              start_deg: { type: "number" },
-                              end_deg: { type: "number" },
-                              style: { type: "string", enum: ["cross", "circle"] },
-                              points: {
-                                type: "array",
-                                items: { type: "array", items: { type: "number" } },
-                              },
-                              tone: {
-                                type: "string",
-                                enum: ["blue", "red", "green", "pencil", "yellow", "pink"],
-                              },
-                              label: { type: "string" },
-                            },
-                            required: ["type"],
-                          },
-                        },
-                        grid_plot: {
-                          type: "object",
-                          description:
-                            "Optional math-calibrated grid plot when plotting points/curves directly onto a printed coordinate grid on the PDF page.",
-                          properties: {
-                            origin_pct: { type: "array", items: { type: "number" } },
-                            top_right_pct: { type: "array", items: { type: "number" } },
-                            x_min: { type: "number" },
-                            x_max: { type: "number" },
-                            y_min: { type: "number" },
-                            y_max: { type: "number" },
-                            points: {
-                              type: "array",
-                              items: { type: "array", items: { type: "number" } },
-                            },
-                            connect: { type: "string", enum: ["smooth", "straight", "none"] },
-                            tone: { type: "string", enum: ["blue", "red", "green", "pencil"] },
-                            guides: {
-                              type: "array",
-                              items: {
-                                type: "object",
-                                properties: {
-                                  from: { type: "array", items: { type: "number" } },
-                                  to: { type: "array", items: { type: "number" } },
-                                  label: { type: "string" },
-                                  tone: { type: "string", enum: ["blue", "red", "green", "pencil"] },
-                                },
-                                required: ["from", "to"],
-                              },
-                            },
-                          },
-                          required: ["origin_pct", "top_right_pct", "x_min", "x_max", "y_min", "y_max", "points"],
+                            "0-based indices into top-level highlights illuminated on this beat.",
+                          items: { type: "integer" },
                         },
                       },
-                      required: ["id", "kind", "spoken_narration", "focus_y_pct"],
+                      required: ["id", "kind", "spoken_narration"],
                     },
                   },
                 },
                 required: [
                   "verification_scratchpad",
-                  "title",
-                  "visual_plan",
-                  "answer_summary",
+                  "question_number",
+                  "question_summary",
+                  "steps",
+                  "final_answer",
+                  "highlights",
                   "beats",
                 ],
               },
             },
-          })
-        );
-
-        const parsed = parseJsonPayload<{
-          title?: unknown;
-          visual_plan?: unknown;
-          answer_summary?: unknown;
-          beats?: unknown[];
-        }>(interaction.output_text);
-
-        const clampNum = (v: unknown, min: number, max: number, fallback: number): number => {
-          const n = Number(v);
-          return Number.isFinite(n) ? Math.max(min, Math.min(max, n)) : fallback;
+          }));
         };
-        const cleanTone = (v: unknown): "blue" | "red" | "green" | "pencil" =>
-          v === "red" || v === "green" || v === "pencil" ? v : "blue";
+
+        let parsed: StrictDirectPdfPayload | null = null;
+        let modelUsed = "";
+        let lastValidationError = "";
+
+        for (let attempt = 0; attempt < 2; attempt++) {
+          const { interaction, modelUsed: used } = await requestStrictSplitScreenSolve(
+            attempt === 1 ? lastValidationError : undefined
+          );
+          modelUsed = used;
+
+          let candidateRaw: StrictDirectPdfPayload;
+          try {
+            candidateRaw = parseJsonPayload<StrictDirectPdfPayload>(interaction.output_text);
+          } catch (parseErr) {
+            lastValidationError = `Strict JSON parse failed on attempt ${attempt + 1}: ${
+              parseErr instanceof Error ? parseErr.message : String(parseErr)
+            }`;
+            console.error(`[DirectPDF] ${questionNumber} ${lastValidationError}`);
+            continue;
+          }
+
+          const candidateSteps = Array.isArray(candidateRaw.steps)
+            ? candidateRaw.steps.map((s) => String(s || "").trim()).filter(Boolean)
+            : [];
+          const candidateSummary =
+            typeof candidateRaw.question_summary === "string"
+              ? candidateRaw.question_summary.trim()
+              : "";
+          const candidateFinal =
+            typeof candidateRaw.final_answer === "string"
+              ? candidateRaw.final_answer.trim()
+              : "";
+          const candidateQNum =
+            typeof candidateRaw.question_number === "string" && candidateRaw.question_number.trim()
+              ? candidateRaw.question_number.trim()
+              : questionNumber;
+
+          const validation = validateSolutionMatchesQuestion({
+            question_number: candidateQNum,
+            question_summary: candidateSummary,
+            steps: candidateSteps,
+            final_answer: candidateFinal,
+          });
+
+          if (validation.valid) {
+            parsed = candidateRaw;
+            lastValidationError = "";
+            break;
+          }
+
+          lastValidationError = validation.reason || "Question-to-solution validation failed.";
+          console.warn(
+            `[DirectPDF] Validation rejected attempt ${attempt + 1} for ${questionNumber}: ${lastValidationError}`
+          );
+        }
+
+        // NEVER fall back to a cached or dummy equation — stop and log a clear error!
+        if (!parsed) {
+          const errMsg = `Refused to render ${questionNumber}: ${
+            lastValidationError || "AI output failed strict JSON / question-match validation."
+          }`;
+          console.error(`[DirectPDF] HARD STOP — ${errMsg}`);
+          res.status(422).json({ error: errMsg });
+          return;
+        }
+
+        const strictQuestionNumber =
+          typeof parsed.question_number === "string" && parsed.question_number.trim()
+            ? parsed.question_number.trim().slice(0, 24)
+            : questionNumber;
+        const strictQuestionSummary =
+          typeof parsed.question_summary === "string" ? parsed.question_summary.trim().slice(0, 260) : "";
+        const strictSteps = Array.isArray(parsed.steps)
+          ? parsed.steps.map((s) => String(s || "").trim().slice(0, 240)).filter(Boolean).slice(0, 14)
+          : [];
+        const strictFinalAnswer =
+          typeof parsed.final_answer === "string" ? parsed.final_answer.trim().slice(0, 180) : "";
+
+        if (strictSteps.length === 0 || !strictFinalAnswer) {
+          const errMsg = `Refused to render ${questionNumber}: strict JSON output missing non-empty steps or final_answer.`;
+          console.error(`[DirectPDF] HARD STOP — ${errMsg}`);
+          res.status(422).json({ error: errMsg });
+          return;
+        }
+
+        // Normalize & clamp all highlight boxes into 0.0..1.0 top-left coordinates relative to the cropped image
+        const normalizedHighlights: DirectPdfNormalizedHighlight[] = [];
+        if (Array.isArray(parsed.highlights)) {
+          for (const rh of parsed.highlights.slice(0, 12)) {
+            if (!rh || typeof rh !== "object") continue;
+            const norm = normalizeHighlightBox(rh as Record<string, unknown>);
+            if (norm) normalizedHighlights.push(norm);
+          }
+        }
 
         const allowedKinds = new Set<DirectPdfBeat["kind"]>([
           "intro",
@@ -2900,7 +3921,6 @@ async function createServer() {
           "plot",
           "answer",
         ]);
-
         const rawBeats = Array.isArray(parsed.beats) ? parsed.beats : [];
         const cleanBeats: DirectPdfBeat[] = [];
 
@@ -2913,207 +3933,19 @@ async function createServer() {
 
           const kindRaw = typeof b.kind === "string" ? (b.kind as DirectPdfBeat["kind"]) : "working";
           const kind: DirectPdfBeat["kind"] = allowedKinds.has(kindRaw) ? kindRaw : "working";
-          const focusYPct = clampNum(
-            b.focus_y_pct,
-            4,
-            95,
-            questionBox ? (questionBox[0] + questionBox[2]) / 20 : 25
-          );
 
-          const zones: DirectPdfHandwritingZone[] = [];
-          if (Array.isArray(b.handwriting_zones)) {
-            for (const rz of b.handwriting_zones.slice(0, 8)) {
-              const z = rz as Record<string, unknown>;
-              const txt = typeof z?.text === "string" ? z.text.trim().slice(0, 140) : "";
-              if (!txt) continue;
-              const size =
-                z.size === "xs" || z.size === "sm" || z.size === "lg" ? z.size : "md";
-              const align =
-                z.align === "center" || z.align === "right" ? z.align : "left";
-              zones.push({
-                x: clampNum(z.x, 2, 92, 12),
-                y: clampNum(z.y, 2, 96, focusYPct),
-                width: z.width !== undefined ? clampNum(z.width, 10, 92, 74) : undefined,
-                text: txt,
-                size,
-                tone: cleanTone(z.tone),
-                align,
-                underline: Boolean(z.underline),
-                box: Boolean(z.box),
-              });
-            }
-          }
+          const stepIndices = Array.isArray(b.step_indices)
+            ? b.step_indices
+                .map((n) => Math.floor(Number(n)))
+                .filter((n) => Number.isInteger(n) && n >= 0 && n < strictSteps.length)
+            : [];
 
-          const annotations: DirectPdfAnnotation[] = [];
-          if (Array.isArray(b.annotations)) {
-            for (const ra of b.annotations.slice(0, 10)) {
-              const a = ra as Record<string, unknown>;
-              if (!a || typeof a.type !== "string") continue;
-              const tone = cleanTone(a.tone ?? "red");
-              const label = typeof a.label === "string" ? a.label.trim().slice(0, 48) : undefined;
-              if (a.type === "highlighter") {
-                const hlTone: "yellow" | "green" | "pink" | "blue" =
-                  a.tone === "green" || a.tone === "pink" || a.tone === "blue" ? a.tone : "yellow";
-                annotations.push({
-                  type: "highlighter",
-                  x1: clampNum(a.x1, 2, 96, 12),
-                  y1: clampNum(a.y1, 2, 96, focusYPct),
-                  x2: clampNum(a.x2, 4, 98, 68),
-                  y2: clampNum(a.y2, 2, 96, clampNum(a.y1, 2, 96, focusYPct)),
-                  thickness: clampNum(a.thickness, 0.9, 3.2, 1.65),
-                  tone: hlTone,
-                });
-              } else if (a.type === "circle") {
-                annotations.push({
-                  type: "circle",
-                  cx: clampNum(a.cx, 2, 98, 50),
-                  cy: clampNum(a.cy, 2, 98, focusYPct),
-                  r: clampNum(a.r, 1.2, 35, 4),
-                  tone,
-                  label,
-                });
-              } else if (a.type === "line" || a.type === "dashed_line" || a.type === "arrow") {
-                annotations.push({
-                  type: a.type,
-                  x1: clampNum(a.x1, 1, 99, 20),
-                  y1: clampNum(a.y1, 1, 99, focusYPct),
-                  x2: clampNum(a.x2, 1, 99, 75),
-                  y2: clampNum(a.y2, 1, 99, focusYPct),
-                  tone,
-                  label,
-                });
-              } else if (a.type === "angle_arc" || a.type === "compass_arc") {
-                annotations.push({
-                  type: a.type,
-                  cx: clampNum(a.cx, 2, 98, 50),
-                  cy: clampNum(a.cy, 2, 98, focusYPct),
-                  r: clampNum(a.r, 1.8, 55, 8),
-                  start_deg: clampNum(a.start_deg, -360, 360, -60),
-                  end_deg: clampNum(a.end_deg, -360, 360, 0),
-                  tone,
-                  label,
-                });
-              } else if (a.type === "highlight_box") {
-                annotations.push({
-                  type: "highlight_box",
-                  x: clampNum(a.x, 1, 95, 15),
-                  y: clampNum(a.y, 1, 95, focusYPct),
-                  w: clampNum(a.w, 2, 92, 22),
-                  h: clampNum(a.h, 1.5, 50, 5),
-                  tone,
-                });
-              } else if (a.type === "dot") {
-                annotations.push({
-                  type: "dot",
-                  x: clampNum(a.x, 1, 99, 50),
-                  y: clampNum(a.y, 1, 99, focusYPct),
-                  style: a.style === "circle" ? "circle" : "cross",
-                  tone,
-                  label,
-                });
-              } else if (a.type === "curve" && Array.isArray(a.points) && a.points.length >= 2) {
-                const pts: Array<[number, number]> = [];
-                for (const pt of a.points.slice(0, 20)) {
-                  if (Array.isArray(pt) && pt.length >= 2) {
-                    pts.push([clampNum(pt[0], 1, 99, 50), clampNum(pt[1], 1, 99, focusYPct)]);
-                  }
-                }
-                if (pts.length >= 2) {
-                  annotations.push({ type: "curve", points: pts, tone });
-                }
-              } else if (a.type === "checkmark") {
-                annotations.push({
-                  type: "checkmark",
-                  x: clampNum(a.x, 2, 98, 85),
-                  y: clampNum(a.y, 2, 98, focusYPct),
-                  tone: cleanTone(a.tone ?? "green"),
-                });
-              }
-            }
-          }
-
-          let gridPlot: DirectPdfGridPlot | undefined;
-          if (b.grid_plot && typeof b.grid_plot === "object") {
-            const gp = b.grid_plot as Record<string, unknown>;
-            if (
-              Array.isArray(gp.origin_pct) &&
-              gp.origin_pct.length >= 2 &&
-              Array.isArray(gp.top_right_pct) &&
-              gp.top_right_pct.length >= 2 &&
-              Array.isArray(gp.points) &&
-              gp.points.length >= 1
-            ) {
-              const xMin = Number(gp.x_min);
-              const xMax = Number(gp.x_max);
-              const yMin = Number(gp.y_min);
-              const yMax = Number(gp.y_max);
-              if (
-                Number.isFinite(xMin) &&
-                Number.isFinite(xMax) &&
-                xMax > xMin &&
-                Number.isFinite(yMin) &&
-                Number.isFinite(yMax) &&
-                yMax > yMin
-              ) {
-                const pts: Array<[number, number]> = [];
-                for (const pt of gp.points.slice(0, 24)) {
-                  if (Array.isArray(pt) && pt.length >= 2) {
-                    const mx = Number(pt[0]);
-                    const my = Number(pt[1]);
-                    if (Number.isFinite(mx) && Number.isFinite(my)) {
-                      pts.push([mx, my]);
-                    }
-                  }
-                }
-                if (pts.length >= 1) {
-                  const guides: NonNullable<DirectPdfGridPlot["guides"]> = [];
-                  if (Array.isArray(gp.guides)) {
-                    for (const rg of gp.guides.slice(0, 8)) {
-                      const g = rg as Record<string, unknown>;
-                      if (
-                        Array.isArray(g?.from) &&
-                        g.from.length >= 2 &&
-                        Array.isArray(g?.to) &&
-                        g.to.length >= 2
-                      ) {
-                        const fx = Number(g.from[0]);
-                        const fy = Number(g.from[1]);
-                        const tx = Number(g.to[0]);
-                        const ty = Number(g.to[1]);
-                        if ([fx, fy, tx, ty].every(Number.isFinite)) {
-                          guides.push({
-                            from: [fx, fy],
-                            to: [tx, ty],
-                            label:
-                              typeof g.label === "string" && g.label.trim()
-                                ? g.label.trim().slice(0, 32)
-                                : undefined,
-                            tone: cleanTone(g.tone ?? "red"),
-                          });
-                        }
-                      }
-                    }
-                  }
-                  gridPlot = {
-                    origin_pct: [
-                      clampNum(gp.origin_pct[0], 2, 95, 22),
-                      clampNum(gp.origin_pct[1], 5, 96, 72),
-                    ],
-                    top_right_pct: [
-                      clampNum(gp.top_right_pct[0], 5, 98, 86),
-                      clampNum(gp.top_right_pct[1], 2, 92, 22),
-                    ],
-                    x_min: xMin,
-                    x_max: xMax,
-                    y_min: yMin,
-                    y_max: yMax,
-                    points: pts,
-                    connect:
-                      gp.connect === "straight" || gp.connect === "none" ? gp.connect : "smooth",
-                    tone: cleanTone(gp.tone ?? "blue"),
-                    guides: guides.length > 0 ? guides : undefined,
-                  };
-                }
+          const beatHighlights: DirectPdfNormalizedHighlight[] = [];
+          if (Array.isArray(b.highlight_indices)) {
+            for (const hIdxRaw of b.highlight_indices) {
+              const hIdx = Math.floor(Number(hIdxRaw));
+              if (Number.isInteger(hIdx) && hIdx >= 0 && hIdx < normalizedHighlights.length) {
+                beatHighlights.push(normalizedHighlights[hIdx]);
               }
             }
           }
@@ -3122,33 +3954,42 @@ async function createServer() {
             id: typeof b.id === "string" && b.id.trim() ? b.id.trim().slice(0, 32) : `beat_${i + 1}`,
             kind,
             spoken_narration: spoken,
-            focus_y_pct: focusYPct,
-            handwriting_zones: zones.length > 0 ? zones : undefined,
-            annotations: annotations.length > 0 ? annotations : undefined,
-            grid_plot: gridPlot,
+            focus_y_pct: 50,
+            step_indices: stepIndices.length > 0 ? stepIndices : undefined,
+            highlights: beatHighlights.length > 0 ? beatHighlights : undefined,
           });
         }
 
         if (cleanBeats.length === 0) {
-          res.status(502).json({
-            error: `Gemini returned an empty Direct-on-PDF solution for ${questionNumber}. Please try again.`,
-          });
+          const errMsg = `Refused to render ${questionNumber}: Gemini returned zero valid narration beats.`;
+          console.error(`[DirectPDF] HARD STOP — ${errMsg}`);
+          res.status(422).json({ error: errMsg });
           return;
         }
 
-        const overflowPlan = computeDirectPdfOverflowPlan(cleanBeats, questionBox);
+        // If highlights exist but beat 1 didn't link any, attach first 2 normalized highlights to Beat 1
+        if (normalizedHighlights.length > 0 && cleanBeats.every((b) => !b.highlights?.length)) {
+          cleanBeats[0].highlights = normalizedHighlights.slice(0, 3);
+        }
+
+        const overflowPlan = computeDirectPdfOverflowPlan(cleanBeats, clampedCropBox);
         const compiledHtml = buildDirectPdfPaperHtml({
           paperTitle,
-          questionNumber,
+          questionNumber: strictQuestionNumber,
           questionTitle,
           pageNumber,
           pageImageDataUrl,
-          questionBox,
+          croppedQuestionImageDataUrl: activeCropDataUrl || undefined,
+          questionSummary: strictQuestionSummary,
+          steps: strictSteps,
+          finalAnswer: strictFinalAnswer,
+          questionBox: clampedCropBox,
           penStyle,
           paperStyle: rawPaperStyle,
           cameraMode,
           aspectRatio,
           isRtl: isRtlScript,
+          debugBoxes,
           beats: cleanBeats,
         });
 
@@ -3156,20 +3997,18 @@ async function createServer() {
         const joinedNarration = narrationBeats.join(" ");
 
         res.json({
-          title:
-            typeof parsed.title === "string" && parsed.title.trim()
-              ? parsed.title.trim()
-              : `${questionNumber}: ${questionTitle}`,
+          question_number: strictQuestionNumber,
+          question_summary: strictQuestionSummary,
+          steps: strictSteps,
+          final_answer: strictFinalAnswer,
+          highlights: normalizedHighlights,
+          title: `${strictQuestionNumber}: ${questionTitle}`,
           role: "derivation",
           engine: "motion_html",
           scene_type: "2d",
           visual_engine: "manim_2d",
-          visual_plan:
-            typeof parsed.visual_plan === "string" && parsed.visual_plan.trim()
-              ? parsed.visual_plan.trim()
-              : `Direct-on-PDF iPad-style handwritten solution on Page ${pageNumber} for ${questionNumber}.`,
-          answer_summary:
-            typeof parsed.answer_summary === "string" ? parsed.answer_summary.trim() : "",
+          visual_plan: strictQuestionSummary,
+          answer_summary: strictFinalAnswer,
           narration: joinedNarration,
           narration_beats: narrationBeats,
           manim_code: compiledHtml,
@@ -3177,8 +4016,15 @@ async function createServer() {
           model_used: modelUsed,
           plan_data: {
             engine: "direct_pdf",
+            question_number: strictQuestionNumber,
+            question_summary: strictQuestionSummary,
+            steps: strictSteps,
+            final_answer: strictFinalAnswer,
+            highlights: normalizedHighlights,
+            cropped_image_data_url: activeCropDataUrl || undefined,
+            debug_boxes: debugBoxes,
             beats: cleanBeats,
-            question_box: questionBox,
+            question_box: clampedCropBox,
             page_number: pageNumber,
             overflow_sheets_count: overflowPlan.overflowSheetCount,
           },
@@ -4122,8 +4968,10 @@ async function createServer() {
       const body = (req.body || {}) as Record<string, unknown>;
       const planData = (body.plan_data || {}) as Record<string, unknown>;
       const engine = typeof planData.engine === "string" ? planData.engine : "";
-      const aspectRatio =
-        body.aspect_ratio === "9:16" || body.aspect_ratio === "1:1" ? body.aspect_ratio : "16:9";
+      const aspectRatio: "16:9" | "9:16" | "1:1" | "4:5" =
+        body.aspect_ratio === "9:16" || body.aspect_ratio === "1:1" || body.aspect_ratio === "4:5"
+          ? body.aspect_ratio
+          : "16:9";
       const paperTitle =
         typeof body.paper_title === "string" && body.paper_title.trim()
           ? body.paper_title.trim().slice(0, 140)
@@ -4156,6 +5004,39 @@ async function createServer() {
         body.camera_mode === "full_page" ? "full_page" : "zoomed_question";
       const isRtl = Boolean(body.is_rtl);
 
+      if (engine === "viral_paper") {
+        const planSteps = Array.isArray(planData.plan_steps)
+          ? planData.plan_steps.map((s: unknown) => String(s || "").trim()).filter(Boolean)
+          : [];
+        const beats = sanitizeViralPlannerBeats(planData.beats, planSteps.length || 3);
+        if (beats.length === 0) {
+          res.status(400).json({ error: "plan_data.beats is empty for viral_paper compilation." });
+          return;
+        }
+        const croppedImageDataUrl =
+          typeof body.cropped_image_data_url === "string" &&
+          body.cropped_image_data_url.startsWith("data:image/")
+            ? body.cropped_image_data_url
+            : undefined;
+        const html = buildViralPaperHtml({
+          paperTitle,
+          questionHeader: `${questionNumber} · ${questionTitle}`,
+          questionText:
+            typeof planData.question_display_text === "string" && planData.question_display_text.trim()
+              ? planData.question_display_text.trim()
+              : questionText,
+          croppedQuestionImageDataUrl: croppedImageDataUrl,
+          subject: typeof body.subject === "string" && body.subject.trim() ? body.subject.trim() : "general",
+          aspectRatio,
+          isRtl,
+          planSteps: planSteps.length > 0 ? planSteps : ["Understand problem", "Draw graphic", "Verify answer"],
+          subjectGraphic: sanitizeViralSubjectGraphic(planData.subject_graphic),
+          beats,
+        });
+        res.json({ html, aspect_ratio: aspectRatio });
+        return;
+      }
+
       if (engine === "direct_pdf") {
         const pageImageDataUrl =
           typeof body.page_image_data_url === "string" && body.page_image_data_url.startsWith("data:image/")
@@ -4186,18 +5067,43 @@ async function createServer() {
           ? Math.max(1, Math.round(Number(planData.page_number)))
           : 1;
 
+        const croppedRebuildImg =
+          typeof body.cropped_image_data_url === "string" &&
+          body.cropped_image_data_url.startsWith("data:image/")
+            ? body.cropped_image_data_url
+            : typeof planData.cropped_image_data_url === "string" &&
+                planData.cropped_image_data_url.startsWith("data:image/")
+              ? planData.cropped_image_data_url
+              : undefined;
+        const rebuildSummary =
+          typeof planData.question_summary === "string" ? planData.question_summary : undefined;
+        const rebuildSteps = Array.isArray(planData.steps)
+          ? planData.steps.map((s) => String(s || "").trim()).filter(Boolean)
+          : undefined;
+        const rebuildFinalAnswer =
+          typeof planData.final_answer === "string" ? planData.final_answer : undefined;
+        const rebuildDebugBoxes =
+          body.debug_boxes === true ||
+          planData.debug_boxes === true ||
+          String(process.env.DEBUG_BOXES || "").toLowerCase() === "true";
+
         const html = buildDirectPdfPaperHtml({
           paperTitle,
           questionNumber,
           questionTitle,
           pageNumber,
           pageImageDataUrl,
+          croppedQuestionImageDataUrl: croppedRebuildImg,
+          questionSummary: rebuildSummary,
+          steps: rebuildSteps,
+          finalAnswer: rebuildFinalAnswer,
           questionBox,
           penStyle,
           paperStyle: rawPaperStyle,
           cameraMode,
           aspectRatio,
           isRtl,
+          debugBoxes: rebuildDebugBoxes,
           beats,
         });
         res.json({ html, aspect_ratio: aspectRatio });
@@ -4491,11 +5397,13 @@ Return strictly valid JSON.`,
     aspect_ratio: "16:9" | "9:16" | "1:1" | "4:5";
     quality: "l" | "m";
     auto_thumbnail: boolean;
-    solver_engine: "direct_pdf" | "paper_html" | "manim";
+    enable_audio_polish: boolean;
+    solver_engine: "viral_paper" | "direct_pdf" | "paper_html" | "manim";
     paper_style: "lined_paper" | "whiteboard" | "chalkboard";
     pen_style: "stylus" | "hand_pen" | "none";
     camera_mode: "zoomed_question" | "full_page";
     explain_question_first: boolean;
+    debug_boxes: boolean;
     voice: string;
     speaker_persona: string;
     custom_speaker_persona: string;
@@ -4641,8 +5549,29 @@ Return strictly valid JSON.`,
       try {
         const primaryPage = item.page_numbers[0] || 1;
         let pageImageDataUrl = job.inline_page_images[primaryPage] || "";
+        let croppedQuestionImageDataUrl = item.cropped_image_data_url || "";
+        const clampedQBox = clampQuestionCropBox(item.question_box);
 
-        if (!pageImageDataUrl && job.paper_id && job.renderer_base) {
+        // Fetch tight single-question crop FIRST so Gemini & Split-Screen ONLY see the active question
+        if (!croppedQuestionImageDataUrl && clampedQBox && job.paper_id && job.renderer_base) {
+          try {
+            const cropUrl =
+              `${job.renderer_base}/db/papers/${encodeURIComponent(job.paper_id)}/page/${primaryPage}/crop` +
+              `?ymin=${clampedQBox[0]}&xmin=${clampedQBox[1]}&ymax=${clampedQBox[2]}&xmax=${clampedQBox[3]}`;
+            const cropRes = await fetch(cropUrl, {
+              method: "GET",
+              signal: AbortSignal.timeout(30_000),
+            });
+            if (cropRes.ok) {
+              const cData = (await cropRes.json()) as { data_url?: string };
+              if (cData.data_url) croppedQuestionImageDataUrl = cData.data_url;
+            }
+          } catch {
+            // fallback to page image fetch + inline crop below
+          }
+        }
+
+        if (!pageImageDataUrl && !croppedQuestionImageDataUrl && job.paper_id && job.renderer_base) {
           try {
             const pageRes = await fetch(
               `${job.renderer_base}/db/papers/${encodeURIComponent(job.paper_id)}/page/${primaryPage}?format=json`,
@@ -4657,7 +5586,31 @@ Return strictly valid JSON.`,
           }
         }
 
-        // 1. Solve question via internal Express solver endpoint
+        // If we have an inline full-page image + question box, crop strictly to the single target question
+        if (!croppedQuestionImageDataUrl && pageImageDataUrl && clampedQBox && job.renderer_base) {
+          try {
+            const cropRes = await fetch(`${job.renderer_base}/utils/crop-image`, {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                image_data_url: pageImageDataUrl,
+                box: clampedQBox,
+                pad_norm: 0.016,
+              }),
+              signal: AbortSignal.timeout(25_000),
+            });
+            if (cropRes.ok) {
+              const cData = (await cropRes.json()) as { data_url?: string };
+              if (cData.data_url) croppedQuestionImageDataUrl = cData.data_url;
+            }
+          } catch {
+            // Express direct_pdf fallback will still crop client-side in HTML canvas
+          }
+        }
+
+        const hasQuestionVisual = Boolean(croppedQuestionImageDataUrl || pageImageDataUrl);
+
+        // 1. Solve question via internal Express solver endpoint (isolated to single cropped question)
         const solveRes = await fetch(`${localOrigin}/api/solve-paper-question`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -4668,22 +5621,28 @@ Return strictly valid JSON.`,
             diagram_description: item.diagram_description || "",
             paper_title: job.title,
             subject: job.subject,
-            solver_engine: pageImageDataUrl ? job.solver_engine : job.solver_engine === "direct_pdf" ? "paper_html" : job.solver_engine,
+            solver_engine: hasQuestionVisual
+              ? job.solver_engine
+              : job.solver_engine === "direct_pdf"
+                ? "paper_html"
+                : job.solver_engine,
             paper_style: job.paper_style,
             pen_style: job.pen_style,
             camera_mode: job.camera_mode,
             page_number: primaryPage,
-            question_box: item.question_box || undefined,
+            question_box: clampedQBox || undefined,
             aspect_ratio: job.aspect_ratio,
             narration_language: job.detected_language,
             explain_question_first: job.explain_question_first,
+            debug_boxes: job.debug_boxes,
+            renderer_url: job.renderer_base,
             speaker_persona: job.speaker_persona,
             custom_speaker_persona: job.custom_speaker_persona,
             ai_model_tier: job.ai_model_tier,
             difficulty: item.difficulty,
             has_diagram: item.has_diagram,
             page_image_data_url: pageImageDataUrl || undefined,
-            cropped_image_data_url: item.cropped_image_data_url || undefined,
+            cropped_image_data_url: croppedQuestionImageDataUrl || undefined,
           }),
           signal: AbortSignal.timeout(180_000),
         });
@@ -4720,6 +5679,7 @@ Return strictly valid JSON.`,
         const renderEngine = solved.engine === "manim" ? "manim" : "motion_html";
         const renderPayload: Record<string, unknown> = {
           narration: (solved.narration || "").trim(),
+          narration_beats: Array.isArray(solved.narration_beats) ? solved.narration_beats : undefined,
           engine: renderEngine,
           voice: job.voice || "en-US-AndrewNeural",
           voice_rate: "+0%",
@@ -4727,6 +5687,7 @@ Return strictly valid JSON.`,
           quality: job.quality,
           aspect_ratio: job.aspect_ratio,
           subtitles: true,
+          enable_audio_polish: job.enable_audio_polish,
         };
         if (renderEngine === "motion_html") {
           renderPayload.html_code = solved.manim_code || "";
@@ -4985,12 +5946,15 @@ Return strictly valid JSON.`,
         aspect_ratio: aspectRatio,
         quality,
         auto_thumbnail: req.body?.auto_thumbnail !== false,
+        enable_audio_polish: req.body?.enable_audio_polish !== false,
         solver_engine:
-          req.body?.solver_engine === "manim"
-            ? "manim"
-            : req.body?.solver_engine === "paper_html"
-              ? "paper_html"
-              : "direct_pdf",
+          req.body?.solver_engine === "viral_paper"
+            ? "viral_paper"
+            : req.body?.solver_engine === "manim"
+              ? "manim"
+              : req.body?.solver_engine === "paper_html"
+                ? "paper_html"
+                : "direct_pdf",
         paper_style:
           req.body?.paper_style === "whiteboard" || req.body?.paper_style === "chalkboard"
             ? req.body.paper_style
@@ -5001,6 +5965,9 @@ Return strictly valid JSON.`,
             : "stylus",
         camera_mode: req.body?.camera_mode === "full_page" ? "full_page" : "zoomed_question",
         explain_question_first: req.body?.explain_question_first !== false,
+        debug_boxes:
+          req.body?.debug_boxes === true ||
+          String(process.env.DEBUG_BOXES || "").toLowerCase() === "true",
         voice: String(req.body?.voice || "en-US-AndrewNeural"),
         speaker_persona: String(req.body?.speaker_persona || "standard"),
         custom_speaker_persona: String(req.body?.custom_speaker_persona || ""),

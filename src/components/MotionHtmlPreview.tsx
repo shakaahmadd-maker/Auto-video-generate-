@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useState } from "react";
-import { Maximize2, Minimize2, RotateCcw, Sparkles } from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { Maximize2, Minimize2, Pause, Play, RotateCcw, Sparkles } from "lucide-react";
 import type { AspectRatio } from "../types";
 
 interface MotionHtmlPreviewProps {
@@ -73,9 +73,12 @@ export function MotionHtmlPreview({
   estimatedDurationSec,
   isRtl,
 }: MotionHtmlPreviewProps) {
+  const iframeRef = useRef<HTMLIFrameElement | null>(null);
   const [replayKey, setReplayKey] = useState(0);
   const [elapsedSec, setElapsedSec] = useState(0);
   const [expanded, setExpanded] = useState(false);
+  const [isPlaying, setIsPlaying] = useState(true);
+  const [activePhase, setActivePhase] = useState<"understand" | "plan" | "solve" | "takeaway" | null>(null);
 
   // Debounce live edits slightly so typing doesn't flash the iframe on every keystroke
   const [debouncedHtml, setDebouncedHtml] = useState(htmlCode);
@@ -83,13 +86,23 @@ export function MotionHtmlPreview({
     const timer = window.setTimeout(() => {
       setDebouncedHtml(htmlCode);
       setElapsedSec(0);
+      setIsPlaying(true);
+      setActivePhase(null);
     }, 320);
     return () => window.clearTimeout(timer);
   }, [htmlCode]);
 
+  const isViralPaperHtml = useMemo(
+    () =>
+      debouncedHtml.includes("__VIRAL_PAPER_READY__") ||
+      debouncedHtml.includes("viral_paper_seek"),
+    [debouncedHtml]
+  );
+
   // Elapsed timer synchronized with replayKey and debouncedHtml
   useEffect(() => {
     setElapsedSec(0);
+    setIsPlaying(true);
     const start = Date.now();
     const interval = window.setInterval(() => {
       const next = (Date.now() - start) / 1000;
@@ -97,6 +110,30 @@ export function MotionHtmlPreview({
     }, 250);
     return () => window.clearInterval(interval);
   }, [replayKey, debouncedHtml]);
+
+  const sendViralControl = (payload: Record<string, unknown>) => {
+    try {
+      iframeRef.current?.contentWindow?.postMessage(payload, "*");
+    } catch {
+      // ignore iframe postMessage errors
+    }
+  };
+
+  const handleJumpPhase = (phase: "understand" | "plan" | "solve" | "takeaway") => {
+    setActivePhase(phase);
+    setIsPlaying(true);
+    sendViralControl({ type: "viral_paper_seek_phase", phase, autoplay: true });
+  };
+
+  const handleTogglePlayPause = () => {
+    if (isPlaying) {
+      setIsPlaying(false);
+      sendViralControl({ type: "viral_paper_pause" });
+    } else {
+      setIsPlaying(true);
+      sendViralControl({ type: "viral_paper_play" });
+    }
+  };
 
   const srcDoc = useMemo(
     () => buildSandboxedSrcDoc(debouncedHtml, isRtl),
@@ -109,9 +146,11 @@ export function MotionHtmlPreview({
   const aspectContainerClass =
     aspectRatio === "9:16"
       ? "aspect-[9/16] max-h-[420px] mx-auto"
-      : aspectRatio === "1:1"
-        ? "aspect-square max-h-[380px] mx-auto"
-        : "aspect-video w-full";
+      : aspectRatio === "4:5"
+        ? "aspect-[4/5] max-h-[420px] mx-auto"
+        : aspectRatio === "1:1"
+          ? "aspect-square max-h-[380px] mx-auto"
+          : "aspect-video w-full";
 
   const clampedProgress = Math.min(
     100,
@@ -184,13 +223,16 @@ export function MotionHtmlPreview({
               expanded
                 ? aspectRatio === "9:16"
                   ? "aspect-[9/16] h-[540px] mx-auto"
-                  : aspectRatio === "1:1"
-                    ? "aspect-square h-[480px] mx-auto"
-                    : "aspect-video w-full"
+                  : aspectRatio === "4:5"
+                    ? "aspect-[4/5] h-[520px] mx-auto"
+                    : aspectRatio === "1:1"
+                      ? "aspect-square h-[480px] mx-auto"
+                      : "aspect-video w-full"
                 : aspectContainerClass
             }`}
           >
             <iframe
+              ref={iframeRef}
               key={`${replayKey}-${aspectRatio}-${isRtl ? "rtl" : "ltr"}`}
               title="Live Motion HTML Scene Preview"
               srcDoc={srcDoc}
@@ -201,6 +243,58 @@ export function MotionHtmlPreview({
           </div>
         )}
       </div>
+
+      {/* Interactive 4-Phase Jump Bar for Viral Taped-Paper & Planner scenes */}
+      {isViralPaperHtml && looksLikeHtml && (
+        <div className="px-3 py-2 border-t border-slate-800/90 bg-[#0E1420] flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-1.5 flex-wrap">
+            <button
+              type="button"
+              onClick={handleTogglePlayPause}
+              className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-semibold bg-slate-800 hover:bg-slate-700 text-slate-100 border border-slate-700/80 transition-colors cursor-pointer"
+            >
+              {isPlaying ? (
+                <>
+                  <Pause className="w-3 h-3 text-cyan-400" aria-hidden="true" />
+                  <span>Pause</span>
+                </>
+              ) : (
+                <>
+                  <Play className="w-3 h-3 text-emerald-400" aria-hidden="true" />
+                  <span>Play</span>
+                </>
+              )}
+            </button>
+            {(
+              [
+                { id: "understand", label: "1. Understand" },
+                { id: "plan", label: "2. Plan" },
+                { id: "solve", label: "3. Solve" },
+                { id: "takeaway", label: "4. Takeaway" },
+              ] as const
+            ).map((ph) => {
+              const active = activePhase === ph.id;
+              return (
+                <button
+                  key={ph.id}
+                  type="button"
+                  onClick={() => handleJumpPhase(ph.id)}
+                  className={`px-2 py-1 rounded-md text-[11px] font-medium border transition-colors cursor-pointer ${
+                    active
+                      ? "bg-[#FF6B00]/15 border-[#FF6B00]/70 text-[#FF6B00]"
+                      : "bg-[#090D14] border-slate-800 text-slate-300 hover:text-white hover:border-slate-700"
+                  }`}
+                >
+                  {ph.label}
+                </button>
+              );
+            })}
+          </div>
+          <span className="text-[10px] font-mono text-slate-500">
+            Jump phase
+          </span>
+        </div>
+      )}
 
       {/* Timeline Progress Strip */}
       <div className="h-1 bg-slate-900 w-full overflow-hidden">

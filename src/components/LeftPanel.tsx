@@ -75,6 +75,8 @@ interface LeftPanelProps {
   onEnableSciencePacksChange: (value: boolean) => void;
   subtitles: boolean;
   onSubtitlesChange: (value: boolean) => void;
+  enableAudioPolish: boolean;
+  onEnableAudioPolishChange: (value: boolean) => void;
   autoHeal: boolean;
   onAutoHealChange: (value: boolean) => void;
   backendUrl: string;
@@ -129,6 +131,8 @@ export function LeftPanel({
   onEnableSciencePacksChange,
   subtitles,
   onSubtitlesChange,
+  enableAudioPolish,
+  onEnableAudioPolishChange,
   autoHeal,
   onAutoHealChange,
   backendUrl,
@@ -216,9 +220,11 @@ export function LeftPanel({
             <span className="text-xs text-cyan-400 font-medium">
               {engineMode === "auto"
                 ? "Manim + Motion HTML"
-                : engineMode === "manim_only"
-                  ? "Python / Manim"
-                  : "HTML / CSS / JS"}
+                : engineMode === "viral_paper"
+                  ? "Viral Taped-Paper"
+                  : engineMode === "manim_only"
+                    ? "Python / Manim"
+                    : "HTML / CSS / JS"}
             </span>
           </div>
           <div
@@ -611,6 +617,50 @@ export function LeftPanel({
               }`}
             >
               No Captions
+            </button>
+          </div>
+        </section>
+
+        {/* Subtle Background Music & Transition SFX Toggle */}
+        <section className="space-y-2">
+          <div className="flex items-baseline justify-between gap-2">
+            <span className="block text-sm font-semibold text-slate-100 tracking-wide">
+              Background Music &amp; SFX
+            </span>
+            <span className="text-[11px] text-slate-400">
+              {enableAudioPolish ? "Subtle bed + ticks/chime" : "Voiceover only"}
+            </span>
+          </div>
+          <div
+            role="radiogroup"
+            aria-label="Subtle background music and transition SFX"
+            className="grid grid-cols-2 gap-1.5 p-1 rounded-lg bg-[#090D14] border border-slate-800/90"
+          >
+            <button
+              type="button"
+              role="radio"
+              aria-checked={enableAudioPolish}
+              onClick={() => onEnableAudioPolishChange(true)}
+              className={`px-3 py-2 rounded-md text-xs font-medium transition-colors whitespace-nowrap cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#FF6B00] ${
+                enableAudioPolish
+                  ? "bg-slate-800 text-white shadow-sm"
+                  : "text-slate-400 hover:text-slate-200"
+              }`}
+            >
+              Subtle Music &amp; SFX
+            </button>
+            <button
+              type="button"
+              role="radio"
+              aria-checked={!enableAudioPolish}
+              onClick={() => onEnableAudioPolishChange(false)}
+              className={`px-3 py-2 rounded-md text-xs font-medium transition-colors whitespace-nowrap cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#FF6B00] ${
+                !enableAudioPolish
+                  ? "bg-slate-800 text-white shadow-sm"
+                  : "text-slate-400 hover:text-slate-200"
+              }`}
+            >
+              Voice Only
             </button>
           </div>
         </section>

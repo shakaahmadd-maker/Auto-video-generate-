@@ -4,6 +4,7 @@ export type StudioTheme = "dark" | "light";
 
 export type TeachingTemplate =
   | "standard"
+  | "planner_visual"
   | "tutor_examples"
   | "deep_problem_solver"
   | "language_dialogue";
@@ -18,7 +19,7 @@ export type SceneType = "2d" | "3d";
 
 export type RenderEngine = "manim" | "motion_html";
 
-export type EngineMode = "auto" | "manim_only" | "motion_only";
+export type EngineMode = "auto" | "viral_paper" | "manim_only" | "motion_only";
 
 export const ENGINE_MODE_OPTIONS: Array<{
   id: EngineMode;
@@ -32,6 +33,13 @@ export const ENGINE_MODE_OPTIONS: Array<{
     shortLabel: "Auto Hybrid",
     description:
       "Manim for equations, graphs & derivations; Motion HTML for intros, flashcards, timelines & recaps.",
+  },
+  {
+    id: "viral_paper",
+    label: "Viral Taped-Paper + Planner (Color-Pencil)",
+    shortLabel: "Viral Taped-Paper",
+    description:
+      "Taped-paper question breakdown → pinned strategy checklist ticked live → color-changing pencil subject graphics.",
   },
   {
     id: "manim_only",
@@ -246,7 +254,7 @@ export type PaperStyle = "lined_paper" | "whiteboard" | "chalkboard";
 
 export type PenStyle = "stylus" | "hand_pen" | "none";
 
-export type PaperSolverEngine = "direct_pdf" | "paper_html" | "manim";
+export type PaperSolverEngine = "viral_paper" | "direct_pdf" | "paper_html" | "manim";
 
 export type DirectPdfCameraMode = "zoomed_question" | "full_page";
 
@@ -555,6 +563,12 @@ export const TEACHING_TEMPLATE_OPTIONS: Array<{
     id: "standard",
     label: "Standard Explainer",
     description: "Hook → Visual intuition → Step-by-step board breakdown → Recap",
+  },
+  {
+    id: "planner_visual",
+    label: "Planner: Understand → Plan → Solve (Visual)",
+    description:
+      "Taped-paper question breakdown, pinned live-ticked checklist, color-pencil subject graphics & takeaway",
   },
   {
     id: "tutor_examples",

@@ -41,6 +41,7 @@ interface PaperStepRenderProps {
   recentJobs: PaperJobRecord[];
   onQualityChange: (q: RenderQuality) => void;
   onAutoThumbnailChange: (val: boolean) => void;
+  onDebugBoxesChange: (val: boolean) => void;
   onStartBackgroundJob: () => void;
   onCancelJob: () => void;
   onRetryFailedOnly: () => void;
@@ -63,6 +64,7 @@ export const PaperStepRender: React.FC<PaperStepRenderProps> = ({
   recentJobs,
   onQualityChange,
   onAutoThumbnailChange,
+  onDebugBoxesChange,
   onStartBackgroundJob,
   onCancelJob,
   onRetryFailedOnly,
@@ -203,11 +205,13 @@ export const PaperStepRender: React.FC<PaperStepRenderProps> = ({
             </h2>
             <p className={`text-[11px] tabular-nums mt-0.5 ${mutedCls}`}>
               {selectedQuestions.length} question{selectedQuestions.length === 1 ? "" : "s"} staged ·{" "}
-              {settings.solverEngine === "direct_pdf"
-                ? "Direct-on-PDF + Auto Clean Paper Overflow"
-                : settings.solverEngine === "paper_html"
-                  ? "Clean Paper Notebook"
-                  : "Manim 2D/3D"}{" "}
+              {settings.solverEngine === "viral_paper"
+                ? "Viral Taped-Paper + Planner"
+                : settings.solverEngine === "direct_pdf"
+                  ? "Direct-on-PDF + Auto Clean Paper Overflow"
+                  : settings.solverEngine === "paper_html"
+                    ? "Clean Paper Notebook"
+                    : "Manim 2D/3D"}{" "}
               ·{" "}
               {settings.packagingMode === "both"
                 ? "Both Clips + Stitched Full Paper"
@@ -215,6 +219,7 @@ export const PaperStepRender: React.FC<PaperStepRenderProps> = ({
                   ? "Individual Clips Only"
                   : "Stitched Master Only"}{" "}
               · {getAiTierShortLabel(settings.aiModelTier)} · {settings.aspectRatio}
+              {settings.enableAudioPolish ? " · BGM & SFX" : ""}
             </p>
           </div>
 
@@ -275,6 +280,21 @@ export const PaperStepRender: React.FC<PaperStepRenderProps> = ({
                 className="accent-[#FF6B00] rounded"
               />
               <span>Auto-generate thumbnails</span>
+            </label>
+
+            {/* DEBUG_BOXES Alignment Verification Toggle */}
+            <label
+              className="inline-flex items-center gap-1.5 text-xs cursor-pointer select-none"
+              title="Draws a thin red border around the question crop and yellow borders around highlight boxes (DEBUG_BOXES=true)"
+            >
+              <input
+                type="checkbox"
+                checked={settings.debugBoxes}
+                disabled={isRunning}
+                onChange={(e) => onDebugBoxesChange(e.target.checked)}
+                className="accent-[#EF4444] rounded"
+              />
+              <span>DEBUG_BOXES (red crop / yellow HL)</span>
             </label>
           </div>
 

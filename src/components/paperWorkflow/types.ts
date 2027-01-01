@@ -35,6 +35,8 @@ export interface PaperPlanSettings {
   aiModelTier: PaperAiModelTier;
   quality: RenderQuality;
   autoThumbnail: boolean;
+  enableAudioPolish: boolean;
+  debugBoxes: boolean;
 }
 
 export interface ChunkParseProgress {
@@ -223,6 +225,8 @@ export function createDefaultPaperPlanSettings(overrides?: {
     aiModelTier: "smart_auto",
     quality: "m",
     autoThumbnail: true,
+    enableAudioPolish: true,
+    debugBoxes: false,
   };
 }
 

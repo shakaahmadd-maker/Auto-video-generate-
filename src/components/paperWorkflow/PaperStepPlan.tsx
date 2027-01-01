@@ -87,6 +87,11 @@ const ENGINE_CARDS: Array<{
   meta: string;
 }> = [
   {
+    id: "viral_paper",
+    title: "Viral Taped-Paper + Planner (Color-Pencil)",
+    meta: "Understand → Pinned Game Plan Checklist → Color-Pencil Subject Graphics & Takeaway",
+  },
+  {
     id: "direct_pdf",
     title: "Direct-on-PDF + Clean Paper Overflow",
     meta: "Writes on PDF page, auto-continues on Clean Paper",
@@ -266,11 +271,13 @@ export const PaperStepPlan: React.FC<PaperStepPlanProps> = ({
       : "";
 
   const engineSummary =
-    settings.solverEngine === "direct_pdf"
-      ? "Direct-on-PDF + Overflow"
-      : settings.solverEngine === "paper_html"
-        ? "Clean Paper Only"
-        : "Manim 2D/3D";
+    settings.solverEngine === "viral_paper"
+      ? "Viral Taped-Paper + Planner"
+      : settings.solverEngine === "direct_pdf"
+        ? "Direct-on-PDF + Overflow"
+        : settings.solverEngine === "paper_html"
+          ? "Clean Paper Only"
+          : "Manim 2D/3D";
 
   const packagingSummary =
     settings.packagingMode === "both"
@@ -882,7 +889,7 @@ export const PaperStepPlan: React.FC<PaperStepPlanProps> = ({
               </div>
 
               {/* Clean Paper / Overflow Sheet Style + Pen + Camera */}
-              {settings.solverEngine !== "manim" && (
+              {settings.solverEngine !== "manim" && settings.solverEngine !== "viral_paper" && (
                 <div className="space-y-3 pt-1">
                   <div className="space-y-1.5">
                     <label className={`block text-[11px] font-medium ${mutedCls}`}>
@@ -1148,6 +1155,21 @@ export const PaperStepPlan: React.FC<PaperStepPlanProps> = ({
                     className="accent-[#FF6B00] rounded"
                   />
                   <span>Highlight & explain question before solving Step 1</span>
+                </label>
+
+                <label className="flex items-center gap-2 text-xs cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={settings.enableAudioPolish}
+                    onChange={(e) =>
+                      onUpdateSettings((prev) => ({
+                        ...prev,
+                        enableAudioPolish: e.target.checked,
+                      }))
+                    }
+                    className="accent-[#FF6B00] rounded"
+                  />
+                  <span>Subtle background music & transition SFX (whoosh, checklist tick, chime)</span>
                 </label>
               </div>
             </div>

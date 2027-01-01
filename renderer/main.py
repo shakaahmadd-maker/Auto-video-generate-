@@ -4,6 +4,7 @@ Stack: FastAPI + Edge-TTS (100+ languages + word timestamps) + Manim CE (2D/3D)
        + Science, Coding & Language Packs (manim-physics, RDKit, SciPy, Pygments, Pillow, SVG) + FFmpeg
 """
 
+import array
 import ast
 import asyncio
 import base64
@@ -11,7 +12,9 @@ import glob
 import html as html_lib
 import importlib.util
 import json
+import math
 import os
+import random
 import re
 import shutil
 import sqlite3
@@ -19,6 +22,7 @@ import subprocess
 import tempfile
 import time
 import uuid
+import wave
 from pathlib import Path
 from typing import List, Literal, Optional
 
@@ -28,7 +32,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel
 
-app = FastAPI(title="ManimStudio Hybrid Free Render Engine", version="5.3.0")
+app = FastAPI(title="ManimStudio Hybrid Free Render Engine", version="5.4.1")
 
 cors_raw = os.getenv("CORS_ORIGINS", "*").strip()
 allow_origins = ["*"] if cors_raw == "*" else [o.strip() for o in cors_raw.split(",") if o.strip()]
@@ -255,6 +259,7 @@ class RenderRequest(BaseModel):
     scene_name: str = "GeneratedScene"
     aspect_ratio: Literal["16:9", "9:16", "1:1", "4:5"] = "16:9"
     subtitles: bool = False
+    enable_audio_polish: bool = False
     svg_diagram: Optional[str] = None
 
 
@@ -918,7 +923,7 @@ async def _render_motion_html_with_playwright(
     duration_sec: float,
     work_dir: Path,
     beat_durations_ms: Optional[List[int]] = None,
-) -> Path:
+) -> tuple[Path, List[dict]]:
     """Renders a self-contained Motion HTML5/CSS3/JS scene via offline Playwright Chromium."""
     try:
         from playwright.async_api import async_playwright
@@ -938,6 +943,7 @@ async def _render_motion_html_with_playwright(
     record_dir.mkdir(parents=True, exist_ok=True)
     clamped_duration = max(1.5, min(240.0, float(duration_sec)))
     page_errors: List[str] = []
+    sfx_events: List[dict] = []
 
     async with async_playwright() as pw:
         browser = await pw.chromium.launch(
@@ -967,6 +973,21 @@ async def _render_motion_html_with_playwright(
 
         try:
             await page.set_content(safe_html, wait_until="load", timeout=15_000)
+            try:
+                raw_sfx = await page.evaluate(
+                    "() => Array.isArray(window.__SFX_EVENTS_MS__) ? window.__SFX_EVENTS_MS__ : []"
+                )
+                if isinstance(raw_sfx, list):
+                    for ev in raw_sfx[:64]:
+                        if isinstance(ev, dict) and isinstance(ev.get("t_ms"), (int, float)):
+                            sfx_events.append(
+                                {
+                                    "t_ms": max(0, int(ev["t_ms"])),
+                                    "kind": str(ev.get("kind", "tick")),
+                                }
+                            )
+            except Exception:
+                sfx_events = []
             await page.wait_for_timeout(int(round(clamped_duration * 1000)))
         finally:
             video_obj = page.video
@@ -994,7 +1015,138 @@ async def _render_motion_html_with_playwright(
                 detail=f"Motion HTML script error prevented rendering:\n{'; '.join(page_errors[:5])}",
             )
 
-    return recorded_files[0]
+    return recorded_files[0], sfx_events
+
+
+def _synthesize_audio_polish_bed_wav(
+    duration_sec: float,
+    sfx_events: List[dict],
+    out_wav: Path,
+) -> None:
+    """Synthesizes a soft warm study ambient pad (~-23 dB) + subtle transition SFX into a WAV file."""
+    sr = 22050
+    dur = max(1.0, min(245.0, float(duration_sec)))
+    n_samples = int(sr * dur)
+    buf = [0.0] * n_samples
+    two_pi = 2.0 * math.pi
+
+    # Gentle warm major-9th study pad (C3=130.81, G3=196.00, D4=293.66, E4=329.63) at subtle -23 dB
+    fade_in = min(1.2, dur * 0.15)
+    fade_out = min(1.4, dur * 0.18)
+    base_gain = 0.052
+    for i in range(n_samples):
+        t = i / sr
+        env = 1.0
+        if t < fade_in:
+            env = t / fade_in
+        elif t > dur - fade_out:
+            env = max(0.0, (dur - t) / fade_out)
+        # Slow breathing modulation (0.14 Hz) so the bed feels alive and non-fatiguing
+        breath = 0.82 + 0.18 * math.sin(two_pi * 0.14 * t)
+        chord = (
+            0.44 * math.sin(two_pi * 130.81 * t)
+            + 0.28 * math.sin(two_pi * 196.00 * t + 0.4)
+            + 0.16 * math.sin(two_pi * 293.66 * t + 1.1)
+            + 0.12 * math.sin(two_pi * 329.63 * t + 2.0)
+        )
+        buf[i] = chord * base_gain * env * breath
+
+    # Layer subtle timed transition SFX (whoosh, tick, chime)
+    rng = random.Random(42)
+    for ev in sfx_events:
+        t_sec = max(0.0, float(ev.get("t_ms", 0)) / 1000.0)
+        start_idx = int(t_sec * sr)
+        if start_idx >= n_samples:
+            continue
+        kind = str(ev.get("kind", "tick")).lower()
+
+        if kind == "whoosh":
+            # Soft paper-card slide whoosh (180ms smooth low-passed breath)
+            length = int(0.18 * sr)
+            lp = 0.0
+            for j in range(length):
+                idx = start_idx + j
+                if idx >= n_samples:
+                    break
+                u = j / max(1, length)
+                env = math.sin(math.pi * u) ** 1.4
+                white = rng.uniform(-1.0, 1.0)
+                lp = lp * 0.86 + white * 0.14
+                sweep = math.sin(two_pi * (210.0 + 340.0 * u) * (j / sr)) * 0.25
+                buf[idx] += (lp * 0.16 + sweep * 0.06) * env
+
+        elif kind == "chime":
+            # Celebratory warm triad chime (C5, E5, G5, C6) for final boxed answer
+            length = int(0.52 * sr)
+            notes = [(523.25, 0.00), (659.25, 0.055), (783.99, 0.11), (1046.50, 0.165)]
+            for freq, offset_s in notes:
+                off = int(offset_s * sr)
+                for j in range(length):
+                    idx = start_idx + off + j
+                    if idx >= n_samples:
+                        break
+                    t_local = j / sr
+                    env = math.exp(-t_local * 6.8) * min(1.0, t_local / 0.008)
+                    buf[idx] += 0.085 * math.sin(two_pi * freq * t_local) * env
+
+        else:
+            # Crisp marimba-like checklist tick pop (95ms, 880Hz -> 1320Hz)
+            length = int(0.095 * sr)
+            for j in range(length):
+                idx = start_idx + j
+                if idx >= n_samples:
+                    break
+                t_local = j / sr
+                u = j / max(1, length)
+                freq = 880.0 + 420.0 * (u ** 0.7)
+                env = math.exp(-t_local * 32.0) * min(1.0, t_local / 0.004)
+                buf[idx] += 0.14 * math.sin(two_pi * freq * t_local) * env
+
+    pcm = array.array(
+        "h",
+        (max(-32767, min(32767, int(v * 32767.0))) for v in buf),
+    )
+    with wave.open(str(out_wav), "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(sr)
+        wf.writeframes(pcm.tobytes())
+
+
+async def _apply_procedural_audio_polish(
+    voice_path: Path,
+    target_dur: float,
+    sfx_events: List[dict],
+    work_dir: Path,
+) -> Path:
+    """Mixes subtle procedural study BGM + timed SFX underneath the voiceover, falling back cleanly on error."""
+    try:
+        bed_wav = work_dir / "audio_polish_bed.wav"
+        mixed_wav = work_dir / "voiceover_polished.wav"
+        await asyncio.to_thread(_synthesize_audio_polish_bed_wav, target_dur + 0.4, sfx_events, bed_wav)
+        mix_cmd = [
+            "ffmpeg",
+            "-y",
+            "-i",
+            str(voice_path),
+            "-i",
+            str(bed_wav),
+            "-filter_complex",
+            "[0:a]aformat=sample_rates=44100:channel_layouts=stereo,volume=1.0[v];"
+            "[1:a]aformat=sample_rates=44100:channel_layouts=stereo,volume=1.0[b];"
+            "[v][b]amix=inputs=2:duration=first:dropout_transition=0:normalize=0[aout]",
+            "-map",
+            "[aout]",
+            "-c:a",
+            "pcm_s16le",
+            str(mixed_wav),
+        ]
+        res = await asyncio.to_thread(_run_cmd, mix_cmd, str(work_dir), 60)
+        if res.returncode == 0 and mixed_wav.exists() and mixed_wav.stat().st_size > 1024:
+            return mixed_wav
+    except Exception:
+        pass
+    return voice_path
 
 
 async def _render_single_clip(req: RenderRequest, output_mp4: Path) -> float:
@@ -1094,8 +1246,9 @@ async def _render_single_clip(req: RenderRequest, output_mp4: Path) -> float:
             is_silent_template = not (req.audio_base64 and req.audio_base64.strip()) and not (req.narration or "").strip() and len(clean_beats) < 2
             target_dur = audio_duration if is_silent_template else (audio_duration + 0.35)
 
+            sfx_events: List[dict] = []
             if req.engine == "motion_html":
-                raw_video = await _render_motion_html_with_playwright(
+                raw_video, sfx_events = await _render_motion_html_with_playwright(
                     req.html_code or req.manim_code,
                     width,
                     height,
@@ -1164,13 +1317,22 @@ async def _render_single_clip(req: RenderRequest, output_mp4: Path) -> float:
                 style = "FontName=Noto Sans,FontSize=15,PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000,BackColour=&H75000000,BorderStyle=3,Outline=1,Shadow=0,MarginV=12"
                 vf_filters.append(f"subtitles='{escaped_srt}':force_style='{style}'")
 
+            final_audio_path = audio_path
+            if req.enable_audio_polish:
+                final_audio_path = await _apply_procedural_audio_polish(
+                    audio_path,
+                    target_dur,
+                    sfx_events,
+                    work_dir,
+                )
+
             ffmpeg_cmd = [
                 "ffmpeg",
                 "-y",
                 "-i",
                 str(raw_video),
                 "-i",
-                str(audio_path),
+                str(final_audio_path),
                 "-vf",
                 ",".join(vf_filters),
                 "-c:v",
@@ -1209,7 +1371,7 @@ def root():
     return {
         "service": "ManimStudio Hybrid Free Render Engine",
         "status": "ok",
-        "version": "5.0.0",
+        "version": "5.4.1",
         "health": "/health",
     }
 
@@ -1218,7 +1380,7 @@ def root():
 def health():
     return {
         "status": "ok",
-        "version": "5.3.0",
+        "version": "5.4.1",
         "capabilities": [
             "single_scene",
             "multi_scene",
@@ -1248,6 +1410,7 @@ def health():
             "long_pdf_storage",
             "paper_job_persistence",
             "master_video_stitch",
+            "procedural_audio_polish",
         ],
         "tools": {
             "manim": shutil.which("manim") is not None,
@@ -3116,6 +3279,151 @@ def get_long_pdf_page_image(
             }
         )
     return FileResponse(str(cached_jpg), media_type="image/jpeg")
+
+
+def _crop_pil_image_top_left(
+    img,
+    ymin: float,
+    xmin: float,
+    ymax: float,
+    xmax: float,
+    pad_norm: float = 0.016,
+    bottom_left_origin: bool = False,
+):
+    """
+    Crops a single question region using a single top-left origin (y = 0 at top).
+    Accepts normalized 0.0..1.0 OR 0..1000 coordinates.
+    If bottom_left_origin=True, converts via y_top = page_height - (y_bottom + box_height).
+    Automatically excludes exam copyright footers / [Turn over] below y = 0.915 unless the
+    question itself starts below y = 0.82.
+    """
+    w, h = img.size
+    vals = [float(ymin), float(xmin), float(ymax), float(xmax)]
+    scale = 1000.0 if max(vals) > 1.05 else 1.0
+    ny1, nx1, ny2, nx2 = [v / scale for v in vals]
+
+    if bottom_left_origin:
+        box_h = max(0.02, abs(ny2 - ny1))
+        y_bottom = min(ny1, ny2)
+        ny1 = max(0.0, 1.0 - (y_bottom + box_h))
+        ny2 = min(1.0, ny1 + box_h)
+
+    ny1 = max(0.0, min(0.95, ny1))
+    nx1 = max(0.0, min(0.95, nx1))
+    ny2 = max(ny1 + 0.04, min(1.0, ny2))
+    nx2 = max(nx1 + 0.06, min(1.0, nx2))
+
+    # Exclude copyright / [Turn over] footer line unless question starts near bottom
+    max_y_limit = 0.915 if ny1 < 0.82 else 1.0
+    if ny2 > max_y_limit:
+        ny2 = max(ny1 + 0.05, max_y_limit)
+
+    ny1 = max(0.0, ny1 - pad_norm)
+    nx1 = max(0.0, nx1 - pad_norm)
+    ny2 = min(max_y_limit, ny2 + pad_norm)
+    nx2 = min(1.0, nx2 + pad_norm)
+
+    left = max(0, min(w - 24, int(round(nx1 * w))))
+    top = max(0, min(h - 24, int(round(ny1 * h))))
+    right = max(left + 24, min(w, int(round(nx2 * w))))
+    bottom = max(top + 24, min(h, int(round(ny2 * h))))
+
+    cropped = img.crop((left, top, right, bottom)).convert("RGB")
+    if cropped.width > 1120:
+        ratio = 1120.0 / float(cropped.width)
+        cropped = cropped.resize(
+            (1120, max(24, int(round(cropped.height * ratio)))),
+        )
+    return cropped, [round(ny1, 4), round(nx1, 4), round(ny2, 4), round(nx2, 4)]
+
+
+class CropImageUtilRequest(BaseModel):
+    image_data_url: str
+    box: List[float]
+    pad_norm: float = 0.016
+    bottom_left_origin: bool = False
+
+
+@app.get("/db/papers/{paper_id}/page/{page_num}/crop")
+def get_long_pdf_page_crop(
+    paper_id: str,
+    page_num: int,
+    ymin: float = Query(...),
+    xmin: float = Query(...),
+    ymax: float = Query(...),
+    xmax: float = Query(...),
+    pad_norm: float = Query(default=0.016),
+):
+    """Returns a tightly cropped JPEG data URL containing ONLY the requested question box."""
+    # Ensure full page raster exists (top-left origin via PyMuPDF get_pixmap)
+    get_long_pdf_page_image(paper_id=paper_id, page_num=page_num, format="image")
+    pid = _safe_id(paper_id)
+    cached_jpg = PAPERS_DIR / pid / f"page_{page_num:04d}.jpg"
+    if not cached_jpg.exists():
+        raise HTTPException(status_code=404, detail="Cached page image not found.")
+
+    try:
+        from io import BytesIO
+        from PIL import Image  # type: ignore
+
+        with Image.open(str(cached_jpg)) as img:
+            cropped, box_norm = _crop_pil_image_top_left(
+                img, ymin=ymin, xmin=xmin, ymax=ymax, xmax=xmax, pad_norm=pad_norm
+            )
+            buf = BytesIO()
+            cropped.save(buf, format="JPEG", quality=90)
+            b64 = base64.b64encode(buf.getvalue()).decode("ascii")
+            return JSONResponse(
+                {
+                    "paper_id": pid,
+                    "page_number": page_num,
+                    "crop_box_norm": box_norm,
+                    "width": cropped.width,
+                    "height": cropped.height,
+                    "data_url": f"data:image/jpeg;base64,{b64}",
+                }
+            )
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Failed to crop PDF page {page_num}: {exc}")
+
+
+@app.post("/utils/crop-image")
+def crop_inline_image_util(req: CropImageUtilRequest):
+    """Crops a base64 image data URL strictly to [ymin, xmin, ymax, xmax] (top-left origin)."""
+    if not req.image_data_url or "," not in req.image_data_url or len(req.box) != 4:
+        raise HTTPException(status_code=400, detail="Valid image_data_url and 4-element box required.")
+    try:
+        from io import BytesIO
+        from PIL import Image  # type: ignore
+
+        raw_b64 = req.image_data_url.split(",", 1)[1]
+        img_bytes = base64.b64decode(raw_b64)
+        with Image.open(BytesIO(img_bytes)) as img:
+            cropped, box_norm = _crop_pil_image_top_left(
+                img,
+                ymin=req.box[0],
+                xmin=req.box[1],
+                ymax=req.box[2],
+                xmax=req.box[3],
+                pad_norm=req.pad_norm,
+                bottom_left_origin=req.bottom_left_origin,
+            )
+            buf = BytesIO()
+            cropped.save(buf, format="JPEG", quality=90)
+            b64 = base64.b64encode(buf.getvalue()).decode("ascii")
+            return JSONResponse(
+                {
+                    "crop_box_norm": box_norm,
+                    "width": cropped.width,
+                    "height": cropped.height,
+                    "data_url": f"data:image/jpeg;base64,{b64}",
+                }
+            )
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Failed to crop inline image: {exc}")
+
 
 
 @app.post("/db/paper-jobs")

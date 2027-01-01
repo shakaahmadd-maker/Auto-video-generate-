@@ -16,7 +16,9 @@ import {
   uploadDokployLongPdf,
 } from "../utils/dokployDb";
 import {
+  cropRegionFromPageImage,
   inspectPdfPageCount,
+  isValidBoundingBox,
   renderPdfPageRangeToImages,
 } from "../utils/pdfPageRenderer";
 import { PaperStepOutput } from "./paperWorkflow/PaperStepOutput";
@@ -643,6 +645,35 @@ export const PdfPaperWorkflowTabs: React.FC<PdfPaperWorkflowTabsProps> = ({
         }
       }
 
+      // Pre-crop ONLY the single target question region whenever a local page image + questionBox are available
+      const preparedItems = await Promise.all(
+        selectedQuestions.map(async (q) => {
+          const primaryPage = q.pageNumbers[0] || q.pageNumber || 1;
+          let croppedUrl = q.croppedImageDataUrl;
+          if (!croppedUrl && isValidBoundingBox(q.questionBox)) {
+            const localPage = inlinePageImages[primaryPage] || cachedPagesRef.current.get(primaryPage);
+            if (localPage) {
+              croppedUrl = await cropRegionFromPageImage(localPage, q.questionBox, 18).catch(
+                () => undefined
+              );
+            }
+          }
+          return {
+            number: q.number,
+            title: q.title,
+            questionText: q.questionText,
+            diagramDescription: q.diagramDescription || "",
+            difficulty: q.difficulty,
+            hasDiagram: q.hasDiagram,
+            pageNumbers: q.pageNumbers,
+            pageNumber: primaryPage,
+            questionBox: q.questionBox,
+            figureBox: q.figureBox,
+            croppedImageDataUrl: croppedUrl,
+          };
+        })
+      );
+
       const res = await fetch("/api/paper-jobs/start", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -657,28 +688,18 @@ export const PdfPaperWorkflowTabs: React.FC<PdfPaperWorkflowTabsProps> = ({
           aspect_ratio: settings.aspectRatio,
           quality: settings.quality,
           auto_thumbnail: settings.autoThumbnail,
+          enable_audio_polish: settings.enableAudioPolish,
           solver_engine: settings.solverEngine,
           paper_style: settings.paperStyle,
           pen_style: settings.penStyle,
           camera_mode: settings.cameraMode,
           explain_question_first: settings.explainQuestionFirst,
+          debug_boxes: settings.debugBoxes,
           voice: settings.voice,
           speaker_persona: settings.speakerPersona,
           custom_speaker_persona: settings.customSpeakerPersona,
           inline_page_images: inlinePageImages,
-          items: selectedQuestions.map((q) => ({
-            number: q.number,
-            title: q.title,
-            questionText: q.questionText,
-            diagramDescription: q.diagramDescription || "",
-            difficulty: q.difficulty,
-            hasDiagram: q.hasDiagram,
-            pageNumbers: q.pageNumbers,
-            pageNumber: q.pageNumbers[0] || q.pageNumber || 1,
-            questionBox: q.questionBox,
-            figureBox: q.figureBox,
-            croppedImageDataUrl: q.croppedImageDataUrl,
-          })),
+          items: preparedItems,
         }),
       });
 
@@ -988,6 +1009,7 @@ export const PdfPaperWorkflowTabs: React.FC<PdfPaperWorkflowTabsProps> = ({
           recentJobs={recentJobs}
           onQualityChange={(q) => setSettings((prev) => ({ ...prev, quality: q }))}
           onAutoThumbnailChange={(v) => setSettings((prev) => ({ ...prev, autoThumbnail: v }))}
+          onDebugBoxesChange={(v) => setSettings((prev) => ({ ...prev, debugBoxes: v }))}
           onStartBackgroundJob={() => void handleStartBackgroundJob()}
           onCancelJob={() => void handleCancelJob()}
           onRetryFailedOnly={() => void handleRetryFailedOnly()}
