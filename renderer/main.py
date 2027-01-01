@@ -28,7 +28,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel
 
-app = FastAPI(title="ManimStudio Hybrid Free Render Engine", version="5.0.0")
+app = FastAPI(title="ManimStudio Hybrid Free Render Engine", version="5.3.0")
 
 cors_raw = os.getenv("CORS_ORIGINS", "*").strip()
 allow_origins = ["*"] if cors_raw == "*" else [o.strip() for o in cors_raw.split(",") if o.strip()]
@@ -74,7 +74,8 @@ DATA_DIR = _resolve_persistent_data_dir()
 VIDEOS_DIR = DATA_DIR / "videos"
 THUMBS_DIR = DATA_DIR / "thumbnails"
 LOGOS_DIR = DATA_DIR / "logos"
-for _d in (VIDEOS_DIR, THUMBS_DIR, LOGOS_DIR):
+PAPERS_DIR = DATA_DIR / "papers"
+for _d in (VIDEOS_DIR, THUMBS_DIR, LOGOS_DIR, PAPERS_DIR):
     _d.mkdir(parents=True, exist_ok=True)
 
 DB_PATH = DATA_DIR / "manimstudio.db"
@@ -136,6 +137,85 @@ def _init_db() -> None:
                 thumb_file TEXT DEFAULT NULL,
                 created_at INTEGER NOT NULL
             );
+
+            CREATE TABLE IF NOT EXISTS custom_templates (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                category TEXT NOT NULL DEFAULT 'edu_news',
+                description TEXT NOT NULL DEFAULT '',
+                html_code TEXT NOT NULL,
+                fields_json TEXT NOT NULL DEFAULT '[]',
+                defaults_json TEXT NOT NULL DEFAULT '{}',
+                is_rtl INTEGER NOT NULL DEFAULT 0,
+                created_at INTEGER NOT NULL,
+                updated_at INTEGER NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS template_batches (
+                batch_id TEXT PRIMARY KEY,
+                batch_name TEXT NOT NULL,
+                status TEXT NOT NULL DEFAULT 'queued',
+                cancelled INTEGER NOT NULL DEFAULT 0,
+                total INTEGER NOT NULL DEFAULT 0,
+                completed INTEGER NOT NULL DEFAULT 0,
+                failed INTEGER NOT NULL DEFAULT 0,
+                current_index INTEGER NOT NULL DEFAULT 0,
+                current_title TEXT NOT NULL DEFAULT '',
+                saved_videos_json TEXT NOT NULL DEFAULT '[]',
+                errors_json TEXT NOT NULL DEFAULT '[]',
+                created_at INTEGER NOT NULL,
+                updated_at INTEGER NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS papers (
+                paper_id TEXT PRIMARY KEY,
+                filename TEXT NOT NULL,
+                title TEXT NOT NULL,
+                total_pages INTEGER NOT NULL DEFAULT 1,
+                detected_subject TEXT NOT NULL DEFAULT 'auto',
+                detected_language TEXT NOT NULL DEFAULT 'English',
+                disk_dir TEXT NOT NULL,
+                created_at INTEGER NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS paper_jobs (
+                job_id TEXT PRIMARY KEY,
+                paper_id TEXT DEFAULT NULL,
+                title TEXT NOT NULL,
+                status TEXT NOT NULL DEFAULT 'queued',
+                cancelled INTEGER NOT NULL DEFAULT 0,
+                packaging_mode TEXT NOT NULL DEFAULT 'both',
+                aspect_ratio TEXT NOT NULL DEFAULT '16:9',
+                quality TEXT NOT NULL DEFAULT 'm',
+                config_json TEXT NOT NULL DEFAULT '{}',
+                master_video_id TEXT DEFAULT NULL,
+                chapters_text TEXT DEFAULT NULL,
+                total_items INTEGER NOT NULL DEFAULT 0,
+                completed_items INTEGER NOT NULL DEFAULT 0,
+                failed_items INTEGER NOT NULL DEFAULT 0,
+                current_label TEXT NOT NULL DEFAULT '',
+                created_at INTEGER NOT NULL,
+                updated_at INTEGER NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS paper_job_items (
+                item_id TEXT PRIMARY KEY,
+                job_id TEXT NOT NULL,
+                sort_order INTEGER NOT NULL DEFAULT 0,
+                question_number TEXT NOT NULL,
+                question_title TEXT NOT NULL,
+                question_text TEXT NOT NULL DEFAULT '',
+                page_numbers_json TEXT NOT NULL DEFAULT '[1]',
+                question_box_json TEXT DEFAULT NULL,
+                figure_box_json TEXT DEFAULT NULL,
+                status TEXT NOT NULL DEFAULT 'pending',
+                overflow_sheets_count INTEGER NOT NULL DEFAULT 0,
+                saved_video_id TEXT DEFAULT NULL,
+                duration_sec REAL NOT NULL DEFAULT 0,
+                error_message TEXT DEFAULT NULL,
+                updated_at INTEGER NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_paper_job_items_job ON paper_job_items(job_id, sort_order);
             """
         )
         now_ms = int(time.time() * 1000)
@@ -155,10 +235,11 @@ MAX_CONCURRENT_RENDERS = max(1, int(os.getenv("MAX_CONCURRENT_RENDERS", "2")))
 CLIP_TTL_SECONDS = max(300, int(os.getenv("CLIP_TTL_SECONDS", "7200")))
 RENDER_SEMAPHORE = asyncio.Semaphore(MAX_CONCURRENT_RENDERS)
 JOBS: dict[str, dict] = {}
+TEMPLATE_BATCHES: dict[str, dict] = {}
 
 
 class RenderRequest(BaseModel):
-    narration: str
+    narration: str = ""
     narration_beats: Optional[List[str]] = None
     manim_code: str = ""
     engine: Literal["manim", "motion_html"] = "manim"
@@ -169,9 +250,10 @@ class RenderRequest(BaseModel):
     audio_base64: Optional[str] = None
     audio_mime_type: Optional[str] = None
     beat_durations_ms: Optional[List[int]] = None
+    silent_duration_sec: Optional[float] = None
     quality: Literal["l", "m"] = "l"
     scene_name: str = "GeneratedScene"
-    aspect_ratio: Literal["16:9", "9:16", "1:1"] = "16:9"
+    aspect_ratio: Literal["16:9", "9:16", "1:1", "4:5"] = "16:9"
     subtitles: bool = False
     svg_diagram: Optional[str] = None
 
@@ -747,10 +829,12 @@ async def _generate_edge_tts_beats_with_srt(
 
 def _resolution_for(quality: str, aspect_ratio: str) -> tuple[int, int, int]:
     if aspect_ratio == "9:16":
-        return (480, 854, 15) if quality == "l" else (720, 1280, 30)
+        return (480, 854, 15) if quality == "l" else (1080, 1920, 30)
+    if aspect_ratio == "4:5":
+        return (540, 675, 15) if quality == "l" else (1080, 1350, 30)
     if aspect_ratio == "1:1":
-        return (480, 480, 15) if quality == "l" else (720, 720, 30)
-    return (854, 480, 15) if quality == "l" else (1280, 720, 30)
+        return (540, 540, 15) if quality == "l" else (1080, 1080, 30)
+    return (854, 480, 15) if quality == "l" else (1920, 1080, 30)
 
 
 def _preflight_validate_manim_code(code: str, scene_name: str) -> None:
@@ -973,6 +1057,29 @@ async def _render_single_clip(req: RenderRequest, output_mp4: Path) -> float:
                     rate=req.voice_rate,
                     pitch=req.voice_pitch,
                 )
+            elif not (req.narration or "").strip():
+                silent_sec = max(2.0, min(120.0, float(req.silent_duration_sec or 8.0)))
+                audio_path = work_dir / "silent.wav"
+                silent_cmd = [
+                    "ffmpeg",
+                    "-y",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "anullsrc=r=44100:cl=stereo",
+                    "-t",
+                    f"{silent_sec:.2f}",
+                    "-c:a",
+                    "pcm_s16le",
+                    str(audio_path),
+                ]
+                s_res = await asyncio.to_thread(_run_cmd, silent_cmd, str(work_dir), 30)
+                if s_res.returncode != 0 or not audio_path.exists():
+                    raise HTTPException(
+                        status_code=500,
+                        detail=f"FFmpeg silent audio generation failed: {(s_res.stderr or '')[-800:]}",
+                    )
+                audio_duration = silent_sec
             else:
                 audio_duration = await _generate_edge_tts_with_srt(
                     req.narration,
@@ -984,7 +1091,8 @@ async def _render_single_clip(req: RenderRequest, output_mp4: Path) -> float:
                 )
 
             width, height, fps = _resolution_for(req.quality, req.aspect_ratio)
-            target_dur = audio_duration + 0.35
+            is_silent_template = not (req.audio_base64 and req.audio_base64.strip()) and not (req.narration or "").strip() and len(clean_beats) < 2
+            target_dur = audio_duration if is_silent_template else (audio_duration + 0.35)
 
             if req.engine == "motion_html":
                 raw_video = await _render_motion_html_with_playwright(
@@ -1110,7 +1218,7 @@ def root():
 def health():
     return {
         "status": "ok",
-        "version": "5.0.0",
+        "version": "5.3.0",
         "capabilities": [
             "single_scene",
             "multi_scene",
@@ -1132,12 +1240,21 @@ def health():
             "auto_thumbnails",
             "channel_branding",
             "multi_platform_campaigns",
+            "template_studio",
+            "aspect_4x5",
+            "custom_templates",
+            "server_batch_jobs",
+            "sqlite_batch_persistence",
+            "long_pdf_storage",
+            "paper_job_persistence",
+            "master_video_stitch",
         ],
         "tools": {
             "manim": shutil.which("manim") is not None,
             "playwright": _has_pkg("playwright"),
             "ffmpeg": shutil.which("ffmpeg") is not None,
             "ffprobe": shutil.which("ffprobe") is not None,
+            "pymupdf": _has_pkg("fitz"),
         },
         "science_packs": {
             "manim_physics": _has_pkg("manim_physics"),
@@ -1552,11 +1669,11 @@ class SaveClipToDbRequest(BaseModel):
     clip_id: str
     title: str
     filename: str = "video.mp4"
-    aspect_ratio: Literal["16:9", "9:16", "1:1"] = "16:9"
+    aspect_ratio: Literal["16:9", "9:16", "1:1", "4:5"] = "16:9"
     voice: str = ""
     quality: Literal["l", "m"] = "l"
     scene_count: int = 1
-    kind: Literal["full_paper", "question_short", "lesson"] = "lesson"
+    kind: Literal["full_paper", "question_short", "lesson", "template_video"] = "lesson"
     platform: str = "youtube_16x9"
     campaign_id: Optional[str] = None
     campaign_name: Optional[str] = None
@@ -1571,11 +1688,11 @@ class UploadVideoToDbRequest(BaseModel):
     video_base64: str
     title: str
     filename: str = "video.mp4"
-    aspect_ratio: Literal["16:9", "9:16", "1:1"] = "16:9"
+    aspect_ratio: Literal["16:9", "9:16", "1:1", "4:5"] = "16:9"
     voice: str = ""
     quality: Literal["l", "m"] = "l"
     scene_count: int = 1
-    kind: Literal["full_paper", "question_short", "lesson"] = "lesson"
+    kind: Literal["full_paper", "question_short", "lesson", "template_video"] = "lesson"
     platform: str = "youtube_16x9"
     campaign_id: Optional[str] = None
     campaign_name: Optional[str] = None
@@ -1669,6 +1786,7 @@ def _build_thumbnail_html(
     accent = accent_color if re.match(r"^#[0-9a-fA-F]{6}$", accent_color or "") else "#6366f1"
 
     is_vertical = aspect_ratio == "9:16"
+    is_portrait_45 = aspect_ratio == "4:5"
     is_square = aspect_ratio == "1:1"
 
     if thumbnail_style == "clean_exam":
@@ -1715,6 +1833,28 @@ def _build_thumbnail_html(
           <div style="position:relative;flex:1;max-height:920px;border-radius:32px;overflow:hidden;border:4px solid {accent};box-shadow:0 24px 60px rgba(0,0,0,0.45);background:#0f172a;">
             <img src="{frame_data_url}" style="width:100%;height:100%;object-fit:cover;display:block;" />
             <div style="position:absolute;bottom:24px;right:24px;background:rgba(2,6,23,0.88);color:#fff;font-size:28px;font-weight:800;padding:10px 22px;border-radius:14px;border:1px solid rgba(255,255,255,0.2);">{safe_dur}</div>
+          </div>
+        </div>
+        """
+    elif is_portrait_45:
+        layout_html = f"""
+        <div style="width:100%;height:100%;display:flex;flex-direction:column;justify-content:space-between;padding:58px 54px;box-sizing:border-box;">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:16px;">
+            <div style="display:flex;align-items:center;gap:14px;background:{brand_bg};padding:12px 20px;border-radius:16px;border:2px solid {card_border};">
+              {logo_block}
+              <div style="font-size:26px;font-weight:800;color:{text_color};">{safe_channel}</div>
+            </div>
+            <div style="background:{accent};color:#fff;font-size:20px;font-weight:900;padding:12px 22px;border-radius:12px;letter-spacing:0.06em;text-transform:uppercase;">{safe_badge}</div>
+          </div>
+
+          <div style="margin:20px 0;">
+            <div style="font-size:52px;font-weight:900;line-height:1.12;color:{text_color};letter-spacing:-0.02em;">{safe_title}</div>
+            {f'<div style="margin-top:12px;font-size:26px;font-weight:600;color:{sub_color};">{safe_sub}</div>' if safe_sub else ''}
+          </div>
+
+          <div style="position:relative;flex:1;max-height:740px;border-radius:26px;overflow:hidden;border:4px solid {accent};box-shadow:0 20px 48px rgba(0,0,0,0.42);background:#0f172a;">
+            <img src="{frame_data_url}" style="width:100%;height:100%;object-fit:cover;display:block;" />
+            <div style="position:absolute;bottom:20px;right:20px;background:rgba(2,6,23,0.88);color:#fff;font-size:24px;font-weight:800;padding:8px 18px;border-radius:12px;">{safe_dur}</div>
           </div>
         </div>
         """
@@ -1804,6 +1944,8 @@ async def _generate_video_thumbnail(
     """Extracts a real solved frame and renders a branded studio thumbnail with Playwright."""
     if aspect_ratio == "9:16":
         tw, th = 1080, 1920
+    elif aspect_ratio == "4:5":
+        tw, th = 1080, 1350
     elif aspect_ratio == "1:1":
         tw, th = 1080, 1080
     else:
@@ -2363,4 +2505,920 @@ def delete_db_campaign(campaign_id: str):
         conn.execute("DELETE FROM campaigns WHERE id = ?", (cid,))
         conn.commit()
     return JSONResponse({"deleted": True, "id": cid})
+
+
+# ==============================================================================
+# ZERO-AI-COST TEMPLATE LIBRARY (VPS SQLITE) + SERVER-SIDE BULK RENDER QUEUE
+# ==============================================================================
+
+class UpsertCustomTemplateRequest(BaseModel):
+    id: Optional[str] = None
+    name: str
+    category: str = "edu_news"
+    description: str = ""
+    html_code: str
+    fields: List[dict] = []
+    defaults: dict = {}
+    is_rtl: bool = False
+
+
+class TemplateBatchItem(BaseModel):
+    title: str
+    filename: Optional[str] = None
+    html_code: str
+    aspect_ratio: Literal["16:9", "9:16", "1:1", "4:5"] = "9:16"
+    quality: Literal["l", "m"] = "m"
+    narration: str = ""
+    voice: str = "en-US-AndrewNeural"
+    voice_rate: str = "+0%"
+    voice_pitch: str = "+0Hz"
+    audio_base64: Optional[str] = None
+    audio_mime_type: Optional[str] = None
+    silent_duration_sec: float = 8.0
+    subtitles: bool = False
+    platform: Optional[str] = None
+    template_name: Optional[str] = None
+    auto_thumbnail: bool = True
+    embed_thumbnail: bool = True
+
+
+class StartTemplateBatchRequest(BaseModel):
+    batch_name: str = "Template Batch"
+    items: List[TemplateBatchItem]
+
+
+def _row_to_template_dict(row: sqlite3.Row) -> dict:
+    try:
+        fields = json.loads(row["fields_json"] or "[]")
+    except Exception:
+        fields = []
+    try:
+        defaults = json.loads(row["defaults_json"] or "{}")
+    except Exception:
+        defaults = {}
+    return {
+        "id": row["id"],
+        "name": row["name"],
+        "category": row["category"],
+        "description": row["description"],
+        "htmlCode": row["html_code"],
+        "fields": fields,
+        "defaults": defaults,
+        "isRtl": bool(row["is_rtl"]),
+        "createdAt": row["created_at"],
+        "updatedAt": row["updated_at"],
+    }
+
+
+@app.get("/db/templates")
+def list_db_templates():
+    with _db_connect() as conn:
+        rows = conn.execute("SELECT * FROM custom_templates ORDER BY updated_at DESC").fetchall()
+    return JSONResponse({"templates": [_row_to_template_dict(r) for r in rows]})
+
+
+@app.post("/db/templates")
+def upsert_db_template(req: UpsertCustomTemplateRequest):
+    html_clean = _preflight_validate_html_code(req.html_code)
+    tid = _safe_id(req.id) if req.id and req.id.strip() else f"tpl_{uuid.uuid4().hex[:14]}"
+    now_ms = int(time.time() * 1000)
+    with _db_connect() as conn:
+        existing = conn.execute("SELECT created_at FROM custom_templates WHERE id = ?", (tid,)).fetchone()
+        created_at = int(existing["created_at"]) if existing else now_ms
+        conn.execute(
+            """
+            INSERT INTO custom_templates (
+                id, name, category, description, html_code, fields_json, defaults_json, is_rtl, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(id) DO UPDATE SET
+                name = excluded.name,
+                category = excluded.category,
+                description = excluded.description,
+                html_code = excluded.html_code,
+                fields_json = excluded.fields_json,
+                defaults_json = excluded.defaults_json,
+                is_rtl = excluded.is_rtl,
+                updated_at = excluded.updated_at
+            """,
+            (
+                tid,
+                (req.name or "Custom Motion Template").strip()[:120],
+                (req.category or "edu_news").strip()[:48],
+                (req.description or "").strip()[:300],
+                html_clean,
+                json.dumps(req.fields or []),
+                json.dumps(req.defaults or {}),
+                1 if req.is_rtl else 0,
+                created_at,
+                now_ms,
+            ),
+        )
+        conn.commit()
+        saved_row = conn.execute("SELECT * FROM custom_templates WHERE id = ?", (tid,)).fetchone()
+    return JSONResponse({"saved": True, "template": _row_to_template_dict(saved_row)})
+
+
+@app.delete("/db/templates/{template_id}")
+def delete_db_template(template_id: str):
+    tid = _safe_id(template_id)
+    with _db_connect() as conn:
+        conn.execute("DELETE FROM custom_templates WHERE id = ?", (tid,))
+        conn.commit()
+    return JSONResponse({"deleted": True, "id": tid})
+
+
+def _platform_for_aspect(aspect_ratio: str) -> str:
+    if aspect_ratio == "9:16":
+        return "reels_9x16"
+    if aspect_ratio == "4:5":
+        return "portrait_4x5"
+    if aspect_ratio == "1:1":
+        return "square_1x1"
+    return "youtube_16x9"
+
+
+def _save_template_batch_state(state: dict) -> None:
+    """Persist template batch progress to Dokploy SQLite so mobile reconnects and container restarts never lose job history."""
+    try:
+        with _db_connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO template_batches (
+                    batch_id, batch_name, status, cancelled, total, completed, failed,
+                    current_index, current_title, saved_videos_json, errors_json,
+                    created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(batch_id) DO UPDATE SET
+                    batch_name = excluded.batch_name,
+                    status = excluded.status,
+                    cancelled = excluded.cancelled,
+                    total = excluded.total,
+                    completed = excluded.completed,
+                    failed = excluded.failed,
+                    current_index = excluded.current_index,
+                    current_title = excluded.current_title,
+                    saved_videos_json = excluded.saved_videos_json,
+                    errors_json = excluded.errors_json,
+                    updated_at = excluded.updated_at
+                """,
+                (
+                    state["batch_id"],
+                    str(state.get("batch_name", "Template Batch"))[:120],
+                    str(state.get("status", "queued"))[:32],
+                    1 if state.get("cancelled") else 0,
+                    int(state.get("total", 0)),
+                    int(state.get("completed", 0)),
+                    int(state.get("failed", 0)),
+                    int(state.get("current_index", 0)),
+                    str(state.get("current_title", ""))[:120],
+                    json.dumps(state.get("saved_videos", [])),
+                    json.dumps(state.get("errors", [])),
+                    int(state.get("created_at", int(time.time() * 1000))),
+                    int(state.get("updated_at", int(time.time() * 1000))),
+                ),
+            )
+            conn.commit()
+    except Exception:
+        pass
+
+
+def _row_to_template_batch_dict(row: sqlite3.Row) -> dict:
+    try:
+        saved_videos = json.loads(row["saved_videos_json"] or "[]")
+    except Exception:
+        saved_videos = []
+    try:
+        errors = json.loads(row["errors_json"] or "[]")
+    except Exception:
+        errors = []
+    return {
+        "batch_id": row["batch_id"],
+        "batch_name": row["batch_name"],
+        "status": row["status"],
+        "cancelled": bool(row["cancelled"]),
+        "total": int(row["total"]),
+        "completed": int(row["completed"]),
+        "failed": int(row["failed"]),
+        "current_index": int(row["current_index"]),
+        "current_title": row["current_title"],
+        "saved_videos": saved_videos if isinstance(saved_videos, list) else [],
+        "errors": errors if isinstance(errors, list) else [],
+        "created_at": int(row["created_at"]),
+        "updated_at": int(row["updated_at"]),
+    }
+
+
+def _load_template_batch_state(batch_id: str) -> Optional[dict]:
+    with _db_connect() as conn:
+        row = conn.execute(
+            "SELECT * FROM template_batches WHERE batch_id = ?",
+            (batch_id,),
+        ).fetchone()
+    if not row:
+        return None
+    return _row_to_template_batch_dict(row)
+
+
+@app.post("/jobs/template-batch")
+async def start_template_batch_job(req: StartTemplateBatchRequest):
+    """Server-side background queue for single or CSV bulk template rendering.
+    Continues automatically on the VPS even if the user closes their mobile browser tab."""
+    if not req.items:
+        raise HTTPException(status_code=400, detail="Batch must contain at least 1 template item.")
+    if len(req.items) > 200:
+        raise HTTPException(status_code=400, detail="Batch limit is 200 items per job.")
+
+    for idx, item in enumerate(req.items):
+        try:
+            _preflight_validate_html_code(item.html_code)
+        except HTTPException as exc:
+            raise HTTPException(status_code=exc.status_code, detail=f"Item #{idx + 1}: {exc.detail}")
+
+    batch_id = f"tbatch_{uuid.uuid4().hex[:16]}"
+    now_ms = int(time.time() * 1000)
+    batch_name = (req.batch_name or "Template Batch").strip()[:120]
+
+    TEMPLATE_BATCHES[batch_id] = {
+        "batch_id": batch_id,
+        "batch_name": batch_name,
+        "status": "queued",
+        "cancelled": False,
+        "total": len(req.items),
+        "completed": 0,
+        "failed": 0,
+        "current_index": 0,
+        "current_title": req.items[0].title[:120],
+        "saved_videos": [],
+        "errors": [],
+        "created_at": now_ms,
+        "updated_at": now_ms,
+    }
+    _save_template_batch_state(TEMPLATE_BATCHES[batch_id])
+
+    async def _batch_worker():
+        state = TEMPLATE_BATCHES[batch_id]
+        state["status"] = "running"
+        state["updated_at"] = int(time.time() * 1000)
+        _save_template_batch_state(state)
+        for idx, item in enumerate(req.items):
+            if state.get("cancelled"):
+                state["status"] = "cancelled"
+                state["updated_at"] = int(time.time() * 1000)
+                _save_template_batch_state(state)
+                return
+
+            state["current_index"] = idx + 1
+            state["current_title"] = (item.title or f"Video {idx + 1}")[:120]
+            state["updated_at"] = int(time.time() * 1000)
+            _save_template_batch_state(state)
+
+            clip_id = uuid.uuid4().hex
+            tmp_mp4 = CLIPS_DIR / f"tpl_{clip_id}.mp4"
+            try:
+                render_req = RenderRequest(
+                    narration=(item.narration or "").strip(),
+                    engine="motion_html",
+                    html_code=item.html_code,
+                    voice=item.voice or "en-US-AndrewNeural",
+                    voice_rate=item.voice_rate or "+0%",
+                    voice_pitch=item.voice_pitch or "+0Hz",
+                    audio_base64=item.audio_base64,
+                    audio_mime_type=item.audio_mime_type,
+                    silent_duration_sec=max(2.0, min(120.0, float(item.silent_duration_sec or 8.0))),
+                    quality=item.quality,
+                    aspect_ratio=item.aspect_ratio,
+                    subtitles=bool(item.subtitles and (item.narration or "").strip()),
+                )
+                await _render_single_clip(render_req, tmp_mp4)
+                slug = re.sub(r"[^a-z0-9]+", "-", (item.title or f"template-{idx + 1}").lower()).strip("-")[:60] or f"template-{idx + 1}"
+                saved = await _persist_mp4_to_db(
+                    src_mp4=tmp_mp4,
+                    title=(item.title or f"Template Video {idx + 1}").strip()[:160],
+                    filename=item.filename or f"{slug}-{item.aspect_ratio.replace(':', 'x')}.mp4",
+                    aspect_ratio=item.aspect_ratio,
+                    voice=item.voice if (item.narration or "").strip() else ("custom-audio" if item.audio_base64 else "silent-motion"),
+                    quality=item.quality,
+                    scene_count=1,
+                    kind="template_video",
+                    platform=item.platform or _platform_for_aspect(item.aspect_ratio),
+                    campaign_id=batch_id,
+                    campaign_name=batch_name,
+                    paper_title=item.template_name or batch_name,
+                    question_number=f"Row {idx + 1}" if len(req.items) > 1 else None,
+                    chapters_text=None,
+                    auto_thumbnail=item.auto_thumbnail,
+                    embed_thumbnail=item.embed_thumbnail,
+                )
+                state["saved_videos"].append(saved)
+                state["completed"] += 1
+            except HTTPException as exc:
+                state["failed"] += 1
+                state["errors"].append({"index": idx + 1, "title": item.title, "error": str(exc.detail)[:600]})
+            except Exception as exc:
+                state["failed"] += 1
+                state["errors"].append({"index": idx + 1, "title": item.title, "error": f"{type(exc).__name__}: {str(exc)[:600]}"})
+            finally:
+                tmp_mp4.unlink(missing_ok=True)
+                state["updated_at"] = int(time.time() * 1000)
+                _save_template_batch_state(state)
+
+        if state.get("cancelled"):
+            state["status"] = "cancelled"
+        elif state["completed"] == 0 and state["failed"] > 0:
+            state["status"] = "error"
+        else:
+            state["status"] = "done"
+        state["updated_at"] = int(time.time() * 1000)
+        _save_template_batch_state(state)
+
+    asyncio.create_task(_batch_worker())
+    return JSONResponse({"batch_id": batch_id, "status": "queued", "total": len(req.items)})
+
+
+@app.get("/jobs/template-batches")
+def list_template_batches(limit: int = Query(default=20, ge=1, le=100)):
+    with _db_connect() as conn:
+        rows = conn.execute(
+            "SELECT * FROM template_batches ORDER BY updated_at DESC LIMIT ?",
+            (limit,),
+        ).fetchall()
+    batches = []
+    for row in rows:
+        item = _row_to_template_batch_dict(row)
+        live = TEMPLATE_BATCHES.get(item["batch_id"])
+        batches.append(live if live else item)
+    return JSONResponse({"batches": batches})
+
+
+@app.get("/jobs/template-batch/{batch_id}")
+def get_template_batch_status(batch_id: str):
+    bid = _safe_id(batch_id)
+    state = TEMPLATE_BATCHES.get(bid)
+    if not state:
+        state = _load_template_batch_state(bid)
+    if not state:
+        raise HTTPException(status_code=404, detail="Template batch job not found or expired.")
+    return JSONResponse(state)
+
+
+@app.post("/jobs/template-batch/{batch_id}/cancel")
+def cancel_template_batch_job(batch_id: str):
+    bid = _safe_id(batch_id)
+    state = TEMPLATE_BATCHES.get(bid)
+    if not state:
+        db_state = _load_template_batch_state(bid)
+        if not db_state:
+            raise HTTPException(status_code=404, detail="Template batch job not found.")
+        db_state["cancelled"] = True
+        if db_state.get("status") in ("queued", "running"):
+            db_state["status"] = "cancelled"
+        db_state["updated_at"] = int(time.time() * 1000)
+        _save_template_batch_state(db_state)
+        return JSONResponse({"batch_id": bid, "cancelled": True, "status": db_state["status"]})
+    state["cancelled"] = True
+    state["updated_at"] = int(time.time() * 1000)
+    _save_template_batch_state(state)
+    return JSONResponse({"batch_id": bid, "cancelled": True, "status": state["status"]})
+
+
+# =============================================================================
+# LONG-PDF STORAGE, LAZY PAGE RASTERIZATION & PERSISTENT PAPER JOBS (v5.3.0)
+# =============================================================================
+
+
+class UploadPaperPdfRequest(BaseModel):
+    filename: str = "paper.pdf"
+    title: Optional[str] = None
+    pdf_base64: str
+
+
+class CreatePaperJobItemInput(BaseModel):
+    item_id: Optional[str] = None
+    sort_order: int = 0
+    question_number: str = "Q1"
+    question_title: str = "Question"
+    question_text: str = ""
+    page_numbers: List[int] = [1]
+    question_box: Optional[List[int]] = None
+    figure_box: Optional[List[int]] = None
+
+
+class CreatePaperJobRequest(BaseModel):
+    job_id: Optional[str] = None
+    paper_id: Optional[str] = None
+    title: str = "PDF Paper Solution"
+    packaging_mode: Literal["both", "clips_only", "master_only"] = "both"
+    aspect_ratio: Literal["16:9", "9:16", "1:1", "4:5"] = "16:9"
+    quality: Literal["l", "m"] = "m"
+    config: dict = {}
+    items: List[CreatePaperJobItemInput] = []
+
+
+class UpdatePaperJobRequest(BaseModel):
+    status: Optional[str] = None
+    cancelled: Optional[bool] = None
+    master_video_id: Optional[str] = None
+    chapters_text: Optional[str] = None
+    completed_items: Optional[int] = None
+    failed_items: Optional[int] = None
+    current_label: Optional[str] = None
+
+
+class UpdatePaperJobItemRequest(BaseModel):
+    status: Optional[str] = None
+    overflow_sheets_count: Optional[int] = None
+    saved_video_id: Optional[str] = None
+    duration_sec: Optional[float] = None
+    error_message: Optional[str] = None
+
+
+class StitchPaperJobRequest(BaseModel):
+    title: Optional[str] = None
+    auto_thumbnail: bool = True
+    embed_thumbnail: bool = True
+
+
+def _format_yt_timestamp(total_sec: float) -> str:
+    secs = max(0, int(round(total_sec)))
+    hrs = secs // 3600
+    mins = (secs % 3600) // 60
+    rem = secs % 60
+    if hrs > 0:
+        return f"{hrs}:{mins:02d}:{rem:02d}"
+    return f"{mins:02d}:{rem:02d}"
+
+
+def _row_to_paper_job_item(row: sqlite3.Row) -> dict:
+    try:
+        pages = json.loads(row["page_numbers_json"] or "[1]")
+    except Exception:
+        pages = [1]
+    try:
+        qbox = json.loads(row["question_box_json"]) if row["question_box_json"] else None
+    except Exception:
+        qbox = None
+    try:
+        fbox = json.loads(row["figure_box_json"]) if row["figure_box_json"] else None
+    except Exception:
+        fbox = None
+    return {
+        "item_id": row["item_id"],
+        "job_id": row["job_id"],
+        "sort_order": int(row["sort_order"]),
+        "question_number": row["question_number"],
+        "question_title": row["question_title"],
+        "question_text": row["question_text"],
+        "page_numbers": pages if isinstance(pages, list) else [1],
+        "question_box": qbox,
+        "figure_box": fbox,
+        "status": row["status"],
+        "overflow_sheets_count": int(row["overflow_sheets_count"] or 0),
+        "saved_video_id": row["saved_video_id"],
+        "duration_sec": float(row["duration_sec"] or 0.0),
+        "error_message": row["error_message"],
+        "updated_at": int(row["updated_at"]),
+    }
+
+
+def _row_to_paper_job(row: sqlite3.Row, items: Optional[List[dict]] = None) -> dict:
+    try:
+        cfg = json.loads(row["config_json"] or "{}")
+    except Exception:
+        cfg = {}
+    out = {
+        "job_id": row["job_id"],
+        "paper_id": row["paper_id"],
+        "title": row["title"],
+        "status": row["status"],
+        "cancelled": bool(row["cancelled"]),
+        "packaging_mode": row["packaging_mode"],
+        "aspect_ratio": row["aspect_ratio"],
+        "quality": row["quality"],
+        "config": cfg if isinstance(cfg, dict) else {},
+        "master_video_id": row["master_video_id"],
+        "chapters_text": row["chapters_text"],
+        "total_items": int(row["total_items"]),
+        "completed_items": int(row["completed_items"]),
+        "failed_items": int(row["failed_items"]),
+        "current_label": row["current_label"] or "",
+        "created_at": int(row["created_at"]),
+        "updated_at": int(row["updated_at"]),
+    }
+    if items is not None:
+        out["items"] = items
+    return out
+
+
+@app.post("/db/papers/upload")
+def upload_long_pdf_paper(req: UploadPaperPdfRequest):
+    raw_b64 = (req.pdf_base64 or "").strip()
+    if "," in raw_b64 and raw_b64.startswith("data:"):
+        raw_b64 = raw_b64.split(",", 1)[1]
+    try:
+        pdf_bytes = base64.b64decode(raw_b64)
+    except Exception as exc:
+        raise HTTPException(status_code=422, detail=f"Invalid base64 PDF upload: {exc}")
+    if not pdf_bytes:
+        raise HTTPException(status_code=422, detail="Uploaded PDF file is empty.")
+    if len(pdf_bytes) > 60 * 1024 * 1024:
+        raise HTTPException(status_code=413, detail="PDF exceeds 60 MB server upload limit.")
+
+    paper_id = f"paper_{uuid.uuid4().hex[:14]}"
+    paper_dir = PAPERS_DIR / paper_id
+    paper_dir.mkdir(parents=True, exist_ok=True)
+    pdf_path = paper_dir / "source.pdf"
+    pdf_path.write_bytes(pdf_bytes)
+
+    total_pages = 1
+    has_pymupdf = False
+    try:
+        import fitz  # type: ignore
+        has_pymupdf = True
+        with fitz.open(str(pdf_path)) as doc:
+            total_pages = max(1, len(doc))
+    except ImportError:
+        has_pymupdf = False
+    except Exception as exc:
+        shutil.rmtree(paper_dir, ignore_errors=True)
+        raise HTTPException(status_code=422, detail=f"Could not inspect PDF file: {exc}")
+
+    clean_filename = (req.filename or "paper.pdf").strip()[:160]
+    clean_title = (req.title or Path(clean_filename).stem or "Exam Paper").strip()[:160]
+    now_ms = int(time.time() * 1000)
+
+    with _db_connect() as conn:
+        conn.execute(
+            """
+            INSERT INTO papers (paper_id, filename, title, total_pages, detected_subject, detected_language, disk_dir, created_at)
+            VALUES (?, ?, ?, ?, 'auto', 'English', ?, ?)
+            """,
+            (paper_id, clean_filename, clean_title, total_pages, paper_id, now_ms),
+        )
+        conn.commit()
+
+    return JSONResponse(
+        {
+            "paper_id": paper_id,
+            "filename": clean_filename,
+            "title": clean_title,
+            "total_pages": total_pages,
+            "has_pymupdf": has_pymupdf,
+            "created_at": now_ms,
+        }
+    )
+
+
+@app.get("/db/papers/{paper_id}/page/{page_num}")
+def get_long_pdf_page_image(
+    paper_id: str,
+    page_num: int,
+    format: Literal["image", "json"] = Query(default="image"),
+):
+    pid = _safe_id(paper_id)
+    if page_num < 1 or page_num > 1000:
+        raise HTTPException(status_code=400, detail="Invalid page_num.")
+
+    paper_dir = PAPERS_DIR / pid
+    pdf_path = paper_dir / "source.pdf"
+    if not pdf_path.exists():
+        raise HTTPException(status_code=404, detail="Uploaded PDF paper not found on server.")
+
+    cached_jpg = paper_dir / f"page_{page_num:04d}.jpg"
+    if not cached_jpg.exists():
+        try:
+            import fitz  # type: ignore
+        except ImportError:
+            raise HTTPException(
+                status_code=501,
+                detail="PyMuPDF (pymupdf) is not installed in this renderer container. Rebuild Dokploy image or use client-side chunk rendering.",
+            )
+        try:
+            with fitz.open(str(pdf_path)) as doc:
+                if page_num > len(doc):
+                    raise HTTPException(status_code=404, detail=f"Page {page_num} exceeds PDF length ({len(doc)}).")
+                page = doc.load_page(page_num - 1)
+                rect = page.rect
+                scale = min(2.2, max(1.15, 1240.0 / max(1.0, float(rect.width))))
+                pix = page.get_pixmap(matrix=fitz.Matrix(scale, scale), alpha=False)
+                pix.save(str(cached_jpg), output="jpeg", jpg_quality=84)
+        except HTTPException:
+            raise
+        except Exception as exc:
+            raise HTTPException(status_code=500, detail=f"Failed to rasterize PDF page {page_num}: {exc}")
+
+    if format == "json":
+        b64 = base64.b64encode(cached_jpg.read_bytes()).decode("ascii")
+        return JSONResponse(
+            {
+                "paper_id": pid,
+                "page_number": page_num,
+                "data_url": f"data:image/jpeg;base64,{b64}",
+            }
+        )
+    return FileResponse(str(cached_jpg), media_type="image/jpeg")
+
+
+@app.post("/db/paper-jobs")
+def create_db_paper_job(req: CreatePaperJobRequest):
+    job_id = _safe_id(req.job_id) if req.job_id else f"pjob_{uuid.uuid4().hex[:14]}"
+    now_ms = int(time.time() * 1000)
+
+    with _db_connect() as conn:
+        conn.execute(
+            """
+            INSERT OR REPLACE INTO paper_jobs (
+                job_id, paper_id, title, status, cancelled, packaging_mode,
+                aspect_ratio, quality, config_json, master_video_id, chapters_text,
+                total_items, completed_items, failed_items, current_label,
+                created_at, updated_at
+            ) VALUES (?, ?, ?, 'queued', 0, ?, ?, ?, ?, NULL, NULL, ?, 0, 0, ?, ?, ?)
+            """,
+            (
+                job_id,
+                req.paper_id,
+                (req.title or "PDF Paper Solution").strip()[:160],
+                req.packaging_mode,
+                req.aspect_ratio,
+                req.quality,
+                json.dumps(req.config or {}),
+                len(req.items),
+                req.items[0].question_number if req.items else "",
+                now_ms,
+                now_ms,
+            ),
+        )
+        conn.execute("DELETE FROM paper_job_items WHERE job_id = ?", (job_id,))
+        for idx, item in enumerate(req.items):
+            item_id = _safe_id(item.item_id) if item.item_id else f"pitem_{uuid.uuid4().hex[:12]}"
+            conn.execute(
+                """
+                INSERT INTO paper_job_items (
+                    item_id, job_id, sort_order, question_number, question_title,
+                    question_text, page_numbers_json, question_box_json, figure_box_json,
+                    status, overflow_sheets_count, saved_video_id, duration_sec,
+                    error_message, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', 0, NULL, 0, NULL, ?)
+                """,
+                (
+                    item_id,
+                    job_id,
+                    item.sort_order if item.sort_order else idx,
+                    (item.question_number or f"Q{idx + 1}")[:24],
+                    (item.question_title or f"Question {idx + 1}")[:160],
+                    (item.question_text or "")[:8000],
+                    json.dumps(item.page_numbers or [1]),
+                    json.dumps(item.question_box) if item.question_box else None,
+                    json.dumps(item.figure_box) if item.figure_box else None,
+                    now_ms,
+                ),
+            )
+        conn.commit()
+        job_row = conn.execute("SELECT * FROM paper_jobs WHERE job_id = ?", (job_id,)).fetchone()
+        item_rows = conn.execute(
+            "SELECT * FROM paper_job_items WHERE job_id = ? ORDER BY sort_order ASC",
+            (job_id,),
+        ).fetchall()
+
+    return JSONResponse({"job": _row_to_paper_job(job_row, [_row_to_paper_job_item(r) for r in item_rows])})
+
+
+@app.get("/db/paper-jobs")
+def list_db_paper_jobs(limit: int = Query(default=20, ge=1, le=100)):
+    with _db_connect() as conn:
+        rows = conn.execute(
+            "SELECT * FROM paper_jobs ORDER BY updated_at DESC LIMIT ?",
+            (limit,),
+        ).fetchall()
+    return JSONResponse({"jobs": [_row_to_paper_job(r) for r in rows]})
+
+
+@app.get("/db/paper-jobs/{job_id}")
+def get_db_paper_job(job_id: str):
+    jid = _safe_id(job_id)
+    with _db_connect() as conn:
+        job_row = conn.execute("SELECT * FROM paper_jobs WHERE job_id = ?", (jid,)).fetchone()
+        if not job_row:
+            raise HTTPException(status_code=404, detail="Paper job not found in Dokploy SQLite.")
+        item_rows = conn.execute(
+            "SELECT * FROM paper_job_items WHERE job_id = ? ORDER BY sort_order ASC",
+            (jid,),
+        ).fetchall()
+    return JSONResponse({"job": _row_to_paper_job(job_row, [_row_to_paper_job_item(r) for r in item_rows])})
+
+
+@app.patch("/db/paper-jobs/{job_id}")
+def update_db_paper_job(job_id: str, req: UpdatePaperJobRequest):
+    jid = _safe_id(job_id)
+    now_ms = int(time.time() * 1000)
+    with _db_connect() as conn:
+        existing = conn.execute("SELECT * FROM paper_jobs WHERE job_id = ?", (jid,)).fetchone()
+        if not existing:
+            raise HTTPException(status_code=404, detail="Paper job not found.")
+        conn.execute(
+            """
+            UPDATE paper_jobs SET
+                status = COALESCE(?, status),
+                cancelled = COALESCE(?, cancelled),
+                master_video_id = COALESCE(?, master_video_id),
+                chapters_text = COALESCE(?, chapters_text),
+                completed_items = COALESCE(?, completed_items),
+                failed_items = COALESCE(?, failed_items),
+                current_label = COALESCE(?, current_label),
+                updated_at = ?
+            WHERE job_id = ?
+            """,
+            (
+                req.status,
+                (1 if req.cancelled else 0) if req.cancelled is not None else None,
+                req.master_video_id,
+                req.chapters_text,
+                req.completed_items,
+                req.failed_items,
+                req.current_label,
+                now_ms,
+                jid,
+            ),
+        )
+        conn.commit()
+        updated = conn.execute("SELECT * FROM paper_jobs WHERE job_id = ?", (jid,)).fetchone()
+    return JSONResponse({"job": _row_to_paper_job(updated)})
+
+
+@app.patch("/db/paper-jobs/{job_id}/items/{item_id}")
+def update_db_paper_job_item(job_id: str, item_id: str, req: UpdatePaperJobItemRequest):
+    jid = _safe_id(job_id)
+    iid = _safe_id(item_id)
+    now_ms = int(time.time() * 1000)
+    with _db_connect() as conn:
+        existing = conn.execute(
+            "SELECT * FROM paper_job_items WHERE job_id = ? AND item_id = ?",
+            (jid, iid),
+        ).fetchone()
+        if not existing:
+            raise HTTPException(status_code=404, detail="Paper job item not found.")
+        conn.execute(
+            """
+            UPDATE paper_job_items SET
+                status = COALESCE(?, status),
+                overflow_sheets_count = COALESCE(?, overflow_sheets_count),
+                saved_video_id = COALESCE(?, saved_video_id),
+                duration_sec = COALESCE(?, duration_sec),
+                error_message = ?,
+                updated_at = ?
+            WHERE job_id = ? AND item_id = ?
+            """,
+            (
+                req.status,
+                req.overflow_sheets_count,
+                req.saved_video_id,
+                req.duration_sec,
+                req.error_message if req.error_message is not None else existing["error_message"],
+                now_ms,
+                jid,
+                iid,
+            ),
+        )
+        # Recompute aggregate job counts
+        counts = conn.execute(
+            """
+            SELECT
+                SUM(CASE WHEN status = 'saved' THEN 1 ELSE 0 END) AS saved_cnt,
+                SUM(CASE WHEN status = 'failed' THEN 1 ELSE 0 END) AS fail_cnt
+            FROM paper_job_items WHERE job_id = ?
+            """,
+            (jid,),
+        ).fetchone()
+        conn.execute(
+            "UPDATE paper_jobs SET completed_items = ?, failed_items = ?, updated_at = ? WHERE job_id = ?",
+            (int(counts["saved_cnt"] or 0), int(counts["fail_cnt"] or 0), now_ms, jid),
+        )
+        conn.commit()
+        updated_item = conn.execute(
+            "SELECT * FROM paper_job_items WHERE job_id = ? AND item_id = ?",
+            (jid, iid),
+        ).fetchone()
+    return JSONResponse({"item": _row_to_paper_job_item(updated_item)})
+
+
+@app.post("/db/paper-jobs/{job_id}/stitch")
+async def stitch_db_paper_job_master(job_id: str, req: StitchPaperJobRequest):
+    jid = _safe_id(job_id)
+    with _db_connect() as conn:
+        job_row = conn.execute("SELECT * FROM paper_jobs WHERE job_id = ?", (jid,)).fetchone()
+        if not job_row:
+            raise HTTPException(status_code=404, detail="Paper job not found.")
+        item_rows = conn.execute(
+            """
+            SELECT pji.*, sv.video_file, sv.duration_sec AS sv_duration_sec
+            FROM paper_job_items pji
+            JOIN saved_videos sv ON sv.id = pji.saved_video_id
+            WHERE pji.job_id = ? AND pji.status = 'saved' AND pji.saved_video_id IS NOT NULL
+            ORDER BY pji.sort_order ASC
+            """,
+            (jid,),
+        ).fetchall()
+
+    if not item_rows:
+        raise HTTPException(status_code=400, detail="No saved question videos exist for this paper job yet.")
+
+    clip_paths: List[Path] = []
+    chapter_lines: List[str] = []
+    running_sec = 0.0
+    for row in item_rows:
+        vp = VIDEOS_DIR / row["video_file"]
+        if not vp.exists():
+            continue
+        clip_paths.append(vp)
+        label = f"{row['question_number']} — {row['question_title']}".strip(" —")
+        chapter_lines.append(f"{_format_yt_timestamp(running_sec)} {label}")
+        dur = float(row["sv_duration_sec"] or row["duration_sec"] or 0.0)
+        if dur <= 0:
+            dur = await asyncio.to_thread(_probe_duration_sec, vp)
+        running_sec += max(0.5, dur)
+
+    if not clip_paths:
+        raise HTTPException(status_code=404, detail="Saved clip files could not be located on disk.")
+
+    chapters_text = "\n".join(chapter_lines)
+    master_title = (req.title or f"{job_row['title']} — Full Walkthrough").strip()[:160]
+    slug = re.sub(r"[^a-z0-9]+", "-", master_title.lower()).strip("-")[:60] or "full-paper"
+    aspect_ratio = job_row["aspect_ratio"] or "16:9"
+    quality = job_row["quality"] or "m"
+
+    with tempfile.TemporaryDirectory(prefix="manimstudio_paper_stitch_") as tmp:
+        out_mp4 = Path(tmp) / "master.mp4"
+        if len(clip_paths) == 1:
+            shutil.copyfile(clip_paths[0], out_mp4)
+        else:
+            list_file = Path(tmp) / "concat.txt"
+            lines = [
+                f"file '{str(p).replace(chr(39), chr(39) + chr(92) + chr(39) + chr(39))}'"
+                for p in clip_paths
+            ]
+            list_file.write_text("\n".join(lines), encoding="utf-8")
+            cmd = [
+                "ffmpeg",
+                "-y",
+                "-f",
+                "concat",
+                "-safe",
+                "0",
+                "-i",
+                str(list_file),
+                "-c:v",
+                "libx264",
+                "-preset",
+                "veryfast",
+                "-crf",
+                "20",
+                "-c:a",
+                "aac",
+                "-b:a",
+                "160k",
+                "-movflags",
+                "+faststart",
+                str(out_mp4),
+            ]
+            res = await asyncio.to_thread(_run_cmd, cmd, tmp, 480)
+            if res.returncode != 0:
+                raise HTTPException(
+                    status_code=500,
+                    detail=f"Master paper FFmpeg stitch failed:\n{(res.stderr or res.stdout)[-2500:]}",
+                )
+
+        saved_master = await _persist_mp4_to_db(
+            src_mp4=out_mp4,
+            title=master_title,
+            filename=f"{slug}-{aspect_ratio.replace(':', 'x')}.mp4",
+            aspect_ratio=aspect_ratio,
+            voice="paper-master",
+            quality=quality,
+            scene_count=len(clip_paths),
+            kind="full_paper",
+            platform=_platform_for_aspect(aspect_ratio),
+            campaign_id=jid,
+            campaign_name=job_row["title"],
+            paper_title=job_row["title"],
+            question_number=f"Full Paper ({len(clip_paths)} Qs)",
+            chapters_text=chapters_text,
+            auto_thumbnail=req.auto_thumbnail,
+            embed_thumbnail=req.embed_thumbnail,
+        )
+
+    now_ms = int(time.time() * 1000)
+    with _db_connect() as conn:
+        conn.execute(
+            """
+            UPDATE paper_jobs
+            SET master_video_id = ?, chapters_text = ?, updated_at = ?
+            WHERE job_id = ?
+            """,
+            (saved_master["id"], chapters_text, now_ms, jid),
+        )
+        conn.commit()
+
+    return JSONResponse({"master_video": saved_master, "chapters_text": chapters_text})
+
+
+
 

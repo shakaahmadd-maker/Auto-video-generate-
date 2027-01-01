@@ -8,10 +8,9 @@ import { BackendSetupTab } from "./components/BackendSetupTab";
 import { BatchQueueTab } from "./components/BatchQueueTab";
 import { SavedVideosTab } from "./components/SavedVideosTab";
 import { CampaignsTab } from "./components/CampaignsTab";
-import {
-  PdfPaperSolverTab,
-  type SolvedPaperProgress,
-} from "./components/PdfPaperSolverTab";
+import { TemplateWorkflowTabs } from "./components/TemplateWorkflowTabs";
+import { PdfPaperWorkflowTabs } from "./components/PdfPaperWorkflowTabs";
+import { type SolvedPaperProgress } from "./components/PdfPaperSolverTab";
 import { VideoEditorTab } from "./components/VideoEditorTab";
 import {
   clearAllDokployVideos,
@@ -21,6 +20,7 @@ import {
   getDokployBrand,
   getDokployVideoStreamUrl,
   listDokployCampaigns,
+  listDokployTemplates,
   listDokployVideos,
   renameDokployVideo,
   saveClipToDokployDb,
@@ -45,6 +45,7 @@ import {
   type CampaignRecord,
   type CampaignRunProgress,
   type ConnectionStatus,
+  type CustomTemplateRecord,
   type DirectPdfCameraMode,
   type EngineMode,
   type ExtractedPaperQuestion,
@@ -520,6 +521,7 @@ export default function App() {
   ]);
   const [campaignAutoThumbnail, setCampaignAutoThumbnail] = useState(true);
   const [campaignHistory, setCampaignHistory] = useState<CampaignRecord[]>([]);
+  const [customTemplates, setCustomTemplates] = useState<CustomTemplateRecord[]>([]);
   const [campaignFilterId, setCampaignFilterId] = useState<string | null>(null);
   const [campaignRunProgress, setCampaignRunProgress] = useState<CampaignRunProgress>({
     active: false,
@@ -545,7 +547,7 @@ export default function App() {
   const latestRenderBlobRef = useRef<Blob | null>(null);
   const audioPreviewRef = useRef<HTMLAudioElement | null>(null);
 
-  // Sync videos, channel logo branding, and campaign history exclusively from Dokploy SQLite DB (NO browser storage)
+  // Sync videos, channel logo branding, custom templates, and campaign history exclusively from Dokploy SQLite DB
   const refreshDokployLibrary = async (targetUrl?: string) => {
     const base = normalizeUrl(targetUrl ?? backendUrl);
     if (!base) {
@@ -555,19 +557,21 @@ export default function App() {
     setIsLoadingSavedVideos(true);
     setDokployDbError(null);
     try {
-      const [videosList, brand, campaignsList] = await Promise.all([
+      const [videosList, brand, campaignsList, templatesList] = await Promise.all([
         listDokployVideos(base),
         getDokployBrand(base).catch(() => null),
         listDokployCampaigns(base).catch(() => [] as CampaignRecord[]),
+        listDokployTemplates(base).catch(() => [] as CustomTemplateRecord[]),
       ]);
       setSavedVideos(videosList);
       if (brand) setBrandSettings(brand);
       setCampaignHistory(campaignsList);
+      setCustomTemplates(templatesList);
     } catch (err) {
       setDokployDbError(
         err instanceof Error
           ? err.message
-          : "Could not load videos from Dokploy SQLite database. Ensure renderer v5.0.0 is deployed."
+          : "Could not load videos from Dokploy SQLite database. Ensure renderer v5.1.0 is deployed."
       );
     } finally {
       setIsLoadingSavedVideos(false);
@@ -3379,16 +3383,19 @@ export default function App() {
             "16:9": [],
             "9:16": [],
             "1:1": [],
+            "4:5": [],
           };
           const chapterEntriesByAspect: Record<AspectRatio, Array<{ startSec: number; label: string }>> = {
             "16:9": [],
             "9:16": [],
             "1:1": [],
+            "4:5": [],
           };
           const elapsedByAspect: Record<AspectRatio, number> = {
             "16:9": 0,
             "9:16": 0,
             "1:1": 0,
+            "4:5": 0,
           };
 
           for (let qIdx = 0; qIdx < rawQuestions.length; qIdx++) {
@@ -4435,6 +4442,26 @@ export default function App() {
               <button
                 type="button"
                 role="tab"
+                aria-selected={activeTab === "templates"}
+                onClick={() => setActiveTab("templates")}
+                className={`relative py-3.5 text-sm font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:text-white ${
+                  activeTab === "templates"
+                    ? "text-white"
+                    : "text-slate-400 hover:text-slate-200"
+                }`}
+              >
+                <span>Templates</span>
+                <span className="ml-1.5 text-xs tabular-nums text-slate-500">
+                  {34 + customTemplates.length}
+                </span>
+                {activeTab === "templates" && (
+                  <span className="absolute inset-x-0 bottom-0 h-0.5 bg-[#FF6B00]" />
+                )}
+              </button>
+
+              <button
+                type="button"
+                role="tab"
                 aria-selected={activeTab === "video_editor"}
                 onClick={() => setActiveTab("video_editor")}
                 className={`relative py-3.5 text-sm font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:text-white ${
@@ -4709,115 +4736,64 @@ export default function App() {
               />
             )}
 
-            {activeTab === "paper" && (
-              <PdfPaperSolverTab
-                parsedPaper={parsedPaper}
-                solverEngine={paperSolverEngine}
-                onSolverEngineChange={setPaperSolverEngine}
-                cameraMode={paperCameraMode}
-                onCameraModeChange={setPaperCameraMode}
-                explainQuestionFirst={explainQuestionFirst}
-                onExplainQuestionFirstChange={setExplainQuestionFirst}
-                speakerPersona={speakerPersona}
-                onSpeakerPersonaChange={handleSpeakerPersonaChange}
-                customSpeakerPersona={customSpeakerPersona}
-                onCustomSpeakerPersonaChange={setCustomSpeakerPersona}
-                paperStyle={paperStyle}
-                onPaperStyleChange={setPaperStyle}
-                penStyle={penStyle}
-                onPenStyleChange={setPenStyle}
-                outputMode={paperOutputMode}
-                onOutputModeChange={setPaperOutputMode}
-                aspectRatio={aspectRatio}
-                voice={voice}
-                isParsingPaper={isParsingPaper}
-                parsePaperError={parsePaperError}
-                isSolvingPaper={isSolvingPaper}
-                solvePaperError={solvePaperError}
-                solveProgress={solveProgress}
-                onUploadPaperFile={(file) => void handleUploadPaperFile(file)}
-                onParseRawPaperText={(rawText) => void handleParseRawPaperText(rawText)}
-                onUpdatePaperTitle={(nextTitle) =>
-                  setParsedPaper((prev) => (prev ? { ...prev, paperTitle: nextTitle } : prev))
-                }
-                onToggleQuestion={(id) =>
-                  setParsedPaper((prev) =>
-                    prev
-                      ? {
-                          ...prev,
-                          questions: prev.questions.map((q) =>
-                            q.id === id ? { ...q, selected: !q.selected } : q
-                          ),
-                        }
-                      : prev
-                  )
-                }
-                onSelectAllQuestions={(selected) =>
-                  setParsedPaper((prev) =>
-                    prev
-                      ? {
-                          ...prev,
-                          questions: prev.questions.map((q) => ({ ...q, selected })),
-                        }
-                      : prev
-                  )
-                }
-                onUpdateQuestion={(id, updates) =>
-                  setParsedPaper((prev) =>
-                    prev
-                      ? {
-                          ...prev,
-                          questions: prev.questions.map((q) =>
-                            q.id === id ? { ...q, ...updates } : q
-                          ),
-                        }
-                      : prev
-                  )
-                }
-                onAddManualQuestion={() =>
-                  setParsedPaper((prev) =>
-                    prev
-                      ? {
-                          ...prev,
-                          questions: [
-                            ...prev.questions,
-                            {
-                              id: createId("pq"),
-                              number: `Q${prev.questions.length + 1}`,
-                              title: `Custom Question ${prev.questions.length + 1}`,
-                              questionText: "",
-                              difficulty: "medium",
-                              hasDiagram: false,
-                              diagramDescription: "",
-                              selected: true,
-                            },
-                          ],
-                        }
-                      : prev
-                  )
-                }
-                onRemoveQuestion={(id) =>
-                  setParsedPaper((prev) =>
-                    prev
-                      ? {
-                          ...prev,
-                          questions: prev.questions.filter((q) => q.id !== id),
-                        }
-                      : prev
-                  )
-                }
-                onClearPaper={() => {
-                  paperSolveAbortRef.current?.abort();
-                  setIsSolvingPaper(false);
-                  setParsedPaper(null);
-                  setParsePaperError(null);
-                  setSolvePaperError(null);
-                  setSolveProgress(null);
+            {activeTab === "templates" && (
+              <TemplateWorkflowTabs
+                theme={theme}
+                backendUrl={normalizeUrl(backendUrl)}
+                isConnected={connectionStatus.state === "connected"}
+                brandSettings={brandSettings}
+                customTemplates={customTemplates}
+                savedVideos={savedVideos}
+                loadingVideos={isLoadingSavedVideos}
+                videosError={dokployDbError}
+                onRefreshCustomTemplates={async () => {
+                  const base = normalizeUrl(backendUrl);
+                  if (!base) return;
+                  const list = await listDokployTemplates(base).catch(() => [] as CustomTemplateRecord[]);
+                  setCustomTemplates(list);
                 }}
-                onSolveSelected={() => void handleSolveSelectedPaperQuestions()}
-                onCancelSolve={() => {
-                  paperSolveAbortRef.current?.abort();
-                  setIsSolvingPaper(false);
+                onVideosSaved={async () => {
+                  await refreshDokployLibrary(backendUrl);
+                }}
+                onRenameVideo={handleRenameSavedVideo}
+                onDeleteVideo={handleDeleteSavedVideo}
+                onClearAllVideos={handleClearSavedVideos}
+                onOpenInVideoEditor={(_item, blob) => {
+                  latestRenderBlobRef.current = blob;
+                  setActiveTab("video_editor");
+                }}
+                onOpenBackendSetup={() => {
+                  setActiveTab("backend");
+                  setMobileView("workspace");
+                }}
+              />
+            )}
+
+            {activeTab === "paper" && (
+              <PdfPaperWorkflowTabs
+                theme={theme}
+                backendUrl={normalizeUrl(backendUrl)}
+                isConnected={connectionStatus.state === "connected"}
+                defaultAspectRatio={aspectRatio}
+                defaultVoice={voice}
+                defaultSpeakerPersona={speakerPersona}
+                defaultCustomSpeakerPersona={customSpeakerPersona}
+                savedVideos={savedVideos}
+                loadingVideos={isLoadingSavedVideos}
+                videosError={dokployDbError}
+                onVideosSaved={async () => {
+                  await refreshDokployLibrary(backendUrl);
+                }}
+                onRenameVideo={handleRenameSavedVideo}
+                onDeleteVideo={handleDeleteSavedVideo}
+                onClearAllVideos={handleClearSavedVideos}
+                onOpenInVideoEditor={(_item, blob) => {
+                  latestRenderBlobRef.current = blob;
+                  setActiveTab("video_editor");
+                }}
+                onOpenBackendSetup={() => {
+                  setActiveTab("backend");
+                  setMobileView("workspace");
                 }}
               />
             )}

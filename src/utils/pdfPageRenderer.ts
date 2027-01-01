@@ -8,12 +8,31 @@ const MAX_RENDERED_PAGES = 24;
 const MAX_CROP_WIDTH = 920;
 
 /**
- * Renders an uploaded PDF (up to 24 pages) or single image file into crisp JPEG data URLs
- * so either full original exam pages (Direct-on-PDF mode) or cropped figures can be solved live.
+ * Quickly inspects the total page count of an uploaded PDF (supports 1..500+ pages)
+ * without rasterizing all pages into browser memory.
  */
-export async function renderPaperFileToPageImages(file: File): Promise<string[]> {
+export async function inspectPdfPageCount(file: File): Promise<number> {
   const mime = file.type.toLowerCase();
+  if (mime.startsWith("image/")) return 1;
+  if (mime !== "application/pdf") return 1;
+  const arrayBuffer = await file.arrayBuffer();
+  const loadingTask = pdfjsLib.getDocument({
+    data: new Uint8Array(arrayBuffer),
+  });
+  const pdf = await loadingTask.promise;
+  return Math.max(1, pdf.numPages || 1);
+}
 
+/**
+ * Lazily renders ONLY a requested page range [startPage..endPage] (1-indexed, inclusive)
+ * into crisp ~1240px JPEG data URLs so 200+ page PDFs never exhaust mobile browser RAM.
+ */
+export async function renderPdfPageRangeToImages(
+  file: File,
+  startPage: number,
+  endPage: number
+): Promise<Array<{ pageNumber: number; dataUrl: string }>> {
+  const mime = file.type.toLowerCase();
   if (mime.startsWith("image/")) {
     const dataUrl = await new Promise<string>((resolve, reject) => {
       const reader = new FileReader();
@@ -21,26 +40,23 @@ export async function renderPaperFileToPageImages(file: File): Promise<string[]>
       reader.onerror = () => reject(new Error("Could not read image file."));
       reader.readAsDataURL(file);
     });
-    return dataUrl ? [dataUrl] : [];
+    return dataUrl ? [{ pageNumber: 1, dataUrl }] : [];
   }
-
-  if (mime !== "application/pdf") {
-    return [];
-  }
+  if (mime !== "application/pdf") return [];
 
   const arrayBuffer = await file.arrayBuffer();
   const loadingTask = pdfjsLib.getDocument({
     data: new Uint8Array(arrayBuffer),
   });
   const pdf = await loadingTask.promise;
-  const pageCount = Math.min(pdf.numPages, MAX_RENDERED_PAGES);
-  const pageImages: string[] = [];
+  const safeStart = Math.max(1, Math.min(pdf.numPages, Math.floor(startPage)));
+  const safeEnd = Math.max(safeStart, Math.min(pdf.numPages, Math.floor(endPage)));
+  const out: Array<{ pageNumber: number; dataUrl: string }> = [];
 
-  for (let pageNum = 1; pageNum <= pageCount; pageNum++) {
+  for (let pageNum = safeStart; pageNum <= safeEnd; pageNum++) {
     const page = await pdf.getPage(pageNum);
     const baseViewport = page.getViewport({ scale: 1 });
-    // Target ~1240px width: razor-sharp exam text & grid lines while keeping each JPEG compact (~150-260 KB)
-    const targetScale = Math.min(2.1, Math.max(1.15, 1240 / Math.max(1, baseViewport.width)));
+    const targetScale = Math.min(2.0, Math.max(1.15, 1240 / Math.max(1, baseViewport.width)));
     const viewport = page.getViewport({ scale: targetScale });
 
     const canvas = document.createElement("canvas");
@@ -58,10 +74,20 @@ export async function renderPaperFileToPageImages(file: File): Promise<string[]>
       canvas,
     }).promise;
 
-    pageImages.push(canvas.toDataURL("image/jpeg", 0.84));
+    out.push({ pageNumber: pageNum, dataUrl: canvas.toDataURL("image/jpeg", 0.84) });
   }
 
-  return pageImages;
+  return out;
+}
+
+/**
+ * Renders an uploaded PDF (up to 24 pages) or single image file into crisp JPEG data URLs
+ * so either full original exam pages (Direct-on-PDF mode) or cropped figures can be solved live.
+ */
+export async function renderPaperFileToPageImages(file: File): Promise<string[]> {
+  const count = await inspectPdfPageCount(file);
+  const pages = await renderPdfPageRangeToImages(file, 1, Math.min(count, MAX_RENDERED_PAGES));
+  return pages.map((p) => p.dataUrl);
 }
 
 export function isValidBoundingBox(box: unknown): box is PaperBoundingBox {

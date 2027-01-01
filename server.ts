@@ -14,6 +14,7 @@ import {
 } from "./paperHtmlBuilder.ts";
 import {
   buildDirectPdfPaperHtml,
+  computeDirectPdfOverflowPlan,
   type DirectPdfAnnotation,
   type DirectPdfBeat,
   type DirectPdfGridPlot,
@@ -24,8 +25,87 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const MODEL_ID = "gemini-3.5-flash-lite";
+const ECONOMY_PAPER_MODEL_ID = "gemini-2.5-flash-lite";
+const BALANCED_PAPER_MODEL_ID = "gemini-3.1-flash-lite";
 const TTS_MODEL_ID = "gemini-3.8-flash-lite-tts";
 const TTS_VOICE_DESIGN_MODEL_ID = "gemini-3.8-flash-tts";
+
+type PaperAiModelTier = "smart_auto" | "economy" | "balanced" | "high_accuracy";
+
+function normalizePaperModelTier(raw: unknown): PaperAiModelTier {
+  if (raw === "economy" || raw === "balanced" || raw === "high_accuracy" || raw === "smart_auto") {
+    return raw;
+  }
+  return "smart_auto";
+}
+
+function resolvePaperModelChain(params: {
+  tier: PaperAiModelTier;
+  task: "parse_chunk" | "solve_question";
+  difficulty?: "easy" | "medium" | "hard";
+  hasDiagram?: boolean;
+}): string[] {
+  const { tier, task, difficulty, hasDiagram } = params;
+  if (tier === "high_accuracy") {
+    return [MODEL_ID];
+  }
+  if (tier === "economy") {
+    return [ECONOMY_PAPER_MODEL_ID, MODEL_ID];
+  }
+  if (tier === "balanced") {
+    return [BALANCED_PAPER_MODEL_ID, MODEL_ID];
+  }
+  // smart_auto: automatically pick cheapest model that fits the exact step & question complexity
+  if (task === "parse_chunk") {
+    return [ECONOMY_PAPER_MODEL_ID, MODEL_ID];
+  }
+  if (difficulty === "hard" || hasDiagram) {
+    return [MODEL_ID];
+  }
+  if (difficulty === "easy") {
+    return [ECONOMY_PAPER_MODEL_ID, MODEL_ID];
+  }
+  return [BALANCED_PAPER_MODEL_ID, MODEL_ID];
+}
+
+async function runPaperInteractionWithFallback(
+  ai: GoogleGenAI,
+  modelChain: string[],
+  buildParams: (model: string) => Record<string, unknown>
+) {
+  let lastErr: unknown;
+  for (let i = 0; i < modelChain.length; i++) {
+    const model = modelChain[i];
+    try {
+      const params = { ...buildParams(model), stream: false as const };
+      const interaction = await runWithRetry(() =>
+        ai.interactions.create(
+          params as unknown as Parameters<GoogleGenAI["interactions"]["create"]>[0] & {
+            stream?: false;
+          }
+        )
+      );
+      return {
+        interaction: interaction as { output_text?: string },
+        modelUsed: model,
+      };
+    } catch (err) {
+      lastErr = err;
+      const msg = err instanceof Error ? err.message.toLowerCase() : String(err).toLowerCase();
+      const isModelUnavailable =
+        msg.includes("not found") ||
+        msg.includes("not supported") ||
+        msg.includes("invalid model") ||
+        msg.includes("404") ||
+        msg.includes("unsupported");
+      if (i < modelChain.length - 1 && isModelUnavailable) {
+        continue;
+      }
+      throw err;
+    }
+  }
+  throw lastErr;
+}
 
 type ServerSpeakerPersonaId =
   | "standard"
@@ -949,7 +1029,7 @@ RULES:
 
 async function createServer() {
   const app = express();
-  app.use(express.json({ limit: "60mb" }));
+  app.use(express.json({ limit: "85mb" }));
 
   // Generate Single-Scene Narration + Hybrid Code (Manim Python OR Motion HTML) via server-side Gemini API
   app.post("/api/generate", async (req: Request, res: Response) => {
@@ -2236,9 +2316,14 @@ async function createServer() {
         });
       }
 
-      const interaction = await runWithRetry(() =>
-        ai.interactions.create({
-          model: MODEL_ID,
+      const aiModelTier = normalizePaperModelTier(req.body?.ai_model_tier);
+      const parseModelChain = resolvePaperModelChain({ tier: aiModelTier, task: "parse_chunk" });
+
+      const { interaction } = await runPaperInteractionWithFallback(
+        ai,
+        parseModelChain,
+        (model) => ({
+          model,
           system_instruction: PARSE_PAPER_SYSTEM_INSTRUCTION,
           input: inputBlocks,
           store: false,
@@ -2499,7 +2584,9 @@ async function createServer() {
           ? "9:16"
           : req.body?.aspect_ratio === "1:1"
             ? "1:1"
-            : "16:9";
+            : req.body?.aspect_ratio === "4:5"
+              ? "4:5"
+              : "16:9";
       const narrationLanguage =
         typeof req.body?.narration_language === "string" && req.body.narration_language.trim()
           ? req.body.narration_language.trim().slice(0, 60)
@@ -2569,6 +2656,19 @@ async function createServer() {
         /[\u0600-\u06FF]/.test(questionText);
 
       const ai = getGeminiClient();
+      const aiModelTier = normalizePaperModelTier(req.body?.ai_model_tier);
+      const questionDifficulty: "easy" | "medium" | "hard" =
+        req.body?.difficulty === "easy" || req.body?.difficulty === "hard"
+          ? req.body.difficulty
+          : "medium";
+      const questionHasDiagram =
+        Boolean(req.body?.has_diagram) || Boolean(diagramDescription) || Boolean(croppedImageDataUrl);
+      const solveModelChain = resolvePaperModelChain({
+        tier: aiModelTier,
+        task: "solve_question",
+        difficulty: questionDifficulty,
+        hasDiagram: questionHasDiagram,
+      });
 
       // === PATH 0: DIRECT ON ORIGINAL PDF PAPER (iPad / GoodNotes Style) ===
       if (solverEngine === "direct_pdf" && pageImageDataUrl && pageImageBase64 && pageImageMime) {
@@ -2576,9 +2676,11 @@ async function createServer() {
           ? `Approximate printed region of ${questionNumber} on this page (0..100%): top=${(questionBox[0] / 10).toFixed(1)}%, left=${(questionBox[1] / 10).toFixed(1)}%, bottom=${(questionBox[2] / 10).toFixed(1)}%, right=${(questionBox[3] / 10).toFixed(1)}%.`
           : `Locate ${questionNumber} carefully on the attached PDF page image.`;
 
-        const interaction = await runWithRetry(() =>
-          ai.interactions.create({
-            model: MODEL_ID,
+        const { interaction, modelUsed } = await runPaperInteractionWithFallback(
+          ai,
+          solveModelChain,
+          (model) => ({
+            model,
             system_instruction: DIRECT_PDF_SOLVER_SYSTEM_INSTRUCTION,
             input: [
               {
@@ -3034,6 +3136,7 @@ async function createServer() {
           return;
         }
 
+        const overflowPlan = computeDirectPdfOverflowPlan(cleanBeats, questionBox);
         const compiledHtml = buildDirectPdfPaperHtml({
           paperTitle,
           questionNumber,
@@ -3070,11 +3173,14 @@ async function createServer() {
           narration: joinedNarration,
           narration_beats: narrationBeats,
           manim_code: compiledHtml,
+          overflow_sheets_count: overflowPlan.overflowSheetCount,
+          model_used: modelUsed,
           plan_data: {
             engine: "direct_pdf",
             beats: cleanBeats,
             question_box: questionBox,
             page_number: pageNumber,
+            overflow_sheets_count: overflowPlan.overflowSheetCount,
           },
         });
         return;
@@ -3123,9 +3229,11 @@ async function createServer() {
             .join("\n"),
         });
 
-        const interaction = await runWithRetry(() =>
-          ai.interactions.create({
-            model: MODEL_ID,
+        const { interaction, modelUsed } = await runPaperInteractionWithFallback(
+          ai,
+          solveModelChain,
+          (model) => ({
+            model,
             system_instruction: REAL_PAPER_TUTOR_SYSTEM_INSTRUCTION,
             input: inputBlocks,
             store: false,
@@ -3579,6 +3687,7 @@ async function createServer() {
           narration: joinedNarration,
           narration_beats: narrationBeats,
           manim_code: compiledHtml,
+          model_used: modelUsed,
           plan_data: {
             engine: "paper_html",
             beats: cleanBeats,
@@ -3639,9 +3748,11 @@ async function createServer() {
           .join("\n"),
       });
 
-      const interaction = await runWithRetry(() =>
-        ai.interactions.create({
-          model: MODEL_ID,
+      const { interaction } = await runPaperInteractionWithFallback(
+        ai,
+        solveModelChain,
+        (model) => ({
+          model,
           system_instruction: PAPER_PEN_SOLVER_SYSTEM_INSTRUCTION,
           input: manimInputBlocks,
           store: false,
@@ -4133,10 +4244,893 @@ async function createServer() {
     }
   });
 
+  // =========================================================================
+  // CHUNKED LONG-PDF PARSER (1..200+ Pages in 5-page Overlapping Windows)
+  // =========================================================================
+  app.post("/api/parse-paper-chunk", async (req: Request, res: Response) => {
+    try {
+      const rawPages = Array.isArray(req.body?.pages) ? req.body.pages : [];
+      const fileName =
+        typeof req.body?.file_name === "string" && req.body.file_name.trim()
+          ? req.body.file_name.trim().slice(0, 140)
+          : "Long Exam Paper";
+      const totalPages = Math.max(1, Number(req.body?.total_pages) || rawPages.length || 1);
+
+      if (rawPages.length === 0) {
+        res.status(400).json({ error: "No page images provided in PDF chunk." });
+        return;
+      }
+
+      const cleanPages: Array<{ pageNumber: number; mime: string; base64: string }> = [];
+      for (const p of rawPages.slice(0, 6)) {
+        const pageNum = Math.max(1, Math.floor(Number(p?.page_number) || 1));
+        const rawUrl = typeof p?.image_data_url === "string" ? p.image_data_url.trim() : "";
+        const m = rawUrl.match(/^data:(image\/(?:png|jpeg|jpg|webp));base64,([A-Za-z0-9+/=]+)$/i);
+        if (m) {
+          cleanPages.push({
+            pageNumber: pageNum,
+            mime: m[1].toLowerCase() === "image/jpg" ? "image/jpeg" : m[1].toLowerCase(),
+            base64: m[2],
+          });
+        }
+      }
+
+      if (cleanPages.length === 0) {
+        res.status(400).json({ error: "No valid JPEG/PNG page images found in chunk." });
+        return;
+      }
+
+      const pageNumsLabel = cleanPages.map((p) => p.pageNumber).join(", ");
+      const ai = getGeminiClient();
+      const inputBlocks: Array<
+        | { type: "image"; mime_type: string; data: string }
+        | { type: "text"; text: string }
+      > = [];
+
+      for (const cp of cleanPages) {
+        inputBlocks.push({
+          type: "text",
+          text: `=== REAL PDF PAGE ${cp.pageNumber} (of ${totalPages}) ===`,
+        });
+        inputBlocks.push({
+          type: "image",
+          mime_type: cp.mime,
+          data: cp.base64,
+        });
+      }
+
+      inputBlocks.push({
+        type: "text",
+        text: `Document: "${fileName}". Extract EVERY numbered exam question visible on real PDF pages [${pageNumsLabel}].
+CRITICAL RULES FOR CHUNKED EXTRACTION:
+1. Set "page_number" strictly to the EXACT real PDF page number labeled above (one of [${pageNumsLabel}]) where the question appears.
+2. Skip cover sheets, blank pages, formula tables, and instruction-only pages.
+3. If the top of the first page in this chunk continues an earlier question from a previous page (for example, starts with "(b)" or "(c)" without a new question number), set "continues_from_previous": true and keep its text intact so our merger can attach it cleanly to the previous question.
+4. For each question, include tight normalized [ymin, xmin, ymax, xmax] (0..1000) "question_box" and "figure_box" (when has_diagram is true).
+Return strictly valid JSON.`,
+      });
+
+      const chunkAiTier = normalizePaperModelTier(req.body?.ai_model_tier);
+      const chunkModelChain = resolvePaperModelChain({ tier: chunkAiTier, task: "parse_chunk" });
+
+      const { interaction, modelUsed } = await runPaperInteractionWithFallback(
+        ai,
+        chunkModelChain,
+        (model) => ({
+          model,
+          system_instruction: PARSE_PAPER_SYSTEM_INSTRUCTION,
+          input: inputBlocks,
+          store: false,
+          response_format: {
+            type: "text",
+            mime_type: "application/json",
+            schema: {
+              type: "object",
+              properties: {
+                paper_title: { type: "string" },
+                detected_subject: {
+                  type: "string",
+                  enum: [
+                    "auto",
+                    "mathematics",
+                    "physics",
+                    "chemistry",
+                    "biology",
+                    "computer_science",
+                    "language_learning",
+                    "astronomy",
+                    "history_geography",
+                    "economics_business",
+                  ],
+                },
+                detected_language: { type: "string" },
+                summary: { type: "string" },
+                questions: {
+                  type: "array",
+                  items: {
+                    type: "object",
+                    properties: {
+                      number: { type: "string" },
+                      title: { type: "string" },
+                      question_text: { type: "string" },
+                      difficulty: { type: "string", enum: ["easy", "medium", "hard"] },
+                      has_diagram: { type: "boolean" },
+                      diagram_description: { type: "string" },
+                      page_number: { type: "integer" },
+                      continues_from_previous: { type: "boolean" },
+                      figure_box: { type: "array", items: { type: "integer" } },
+                      question_box: { type: "array", items: { type: "integer" } },
+                    },
+                    required: [
+                      "number",
+                      "title",
+                      "question_text",
+                      "difficulty",
+                      "has_diagram",
+                      "page_number",
+                    ],
+                  },
+                },
+              },
+              required: [
+                "paper_title",
+                "detected_subject",
+                "detected_language",
+                "questions",
+              ],
+            },
+          },
+        })
+      );
+
+      const parsed = parseJsonPayload<{
+        paper_title?: string;
+        detected_subject?: string;
+        detected_language?: string;
+        summary?: string;
+        questions?: Array<Record<string, unknown>>;
+      }>(interaction.output_text);
+
+      const allowedPageNums = new Set(cleanPages.map((c) => c.pageNumber));
+      const fallbackPage = cleanPages[0].pageNumber;
+
+      const parseBox = (raw: unknown): [number, number, number, number] | undefined => {
+        if (!Array.isArray(raw) || raw.length !== 4) return undefined;
+        const nums = raw.map((v) => Math.max(0, Math.min(1000, Math.round(Number(v)))));
+        if (nums.some((n) => !Number.isFinite(n))) return undefined;
+        if (nums[2] - nums[0] < 20 || nums[3] - nums[1] < 25) return undefined;
+        return [nums[0], nums[1], nums[2], nums[3]];
+      };
+
+      const cleanQuestions = (Array.isArray(parsed.questions) ? parsed.questions : [])
+        .map((q, idx) => {
+          const rawP = Math.floor(Number(q.page_number) || fallbackPage);
+          const pageNumber = allowedPageNums.has(rawP) ? rawP : fallbackPage;
+          return {
+            number:
+              typeof q.number === "string" && q.number.trim()
+                ? q.number.trim().slice(0, 24)
+                : `Q${idx + 1}`,
+            title:
+              typeof q.title === "string" && q.title.trim()
+                ? q.title.trim().slice(0, 140)
+                : `Page ${pageNumber} Question`,
+            question_text:
+              typeof q.question_text === "string" ? q.question_text.trim().slice(0, 6000) : "",
+            difficulty:
+              q.difficulty === "easy" || q.difficulty === "hard" ? q.difficulty : "medium",
+            has_diagram: Boolean(q.has_diagram),
+            diagram_description:
+              typeof q.diagram_description === "string"
+                ? q.diagram_description.trim().slice(0, 400)
+                : "",
+            page_number: pageNumber,
+            continues_from_previous: Boolean(q.continues_from_previous),
+            figure_box: parseBox(q.figure_box),
+            question_box: parseBox(q.question_box),
+          };
+        })
+        .filter((q) => q.question_text.length > 0 || q.title.length > 0);
+
+      res.json({
+        paper_title:
+          typeof parsed.paper_title === "string" && parsed.paper_title.trim()
+            ? parsed.paper_title.trim().slice(0, 140)
+            : fileName,
+        detected_subject:
+          typeof parsed.detected_subject === "string" ? parsed.detected_subject : "auto",
+        detected_language:
+          typeof parsed.detected_language === "string" ? parsed.detected_language : "English",
+        summary: typeof parsed.summary === "string" ? parsed.summary.trim().slice(0, 400) : "",
+        model_used: modelUsed,
+        questions: cleanQuestions,
+      });
+    } catch (err) {
+      const formatted = formatGeminiError(err);
+      res.status(formatted.status).json({ error: formatted.message });
+    }
+  });
+
+  // =========================================================================
+  // SERVER-SIDE BACKGROUND LONG-PDF SOLVE, RENDER & STITCH ORCHESTRATOR
+  // Continues running even if user closes their mobile browser tab!
+  // =========================================================================
+  interface OrchPaperItem {
+    item_id: string;
+    job_id: string;
+    sort_order: number;
+    question_number: string;
+    question_title: string;
+    question_text: string;
+    diagram_description?: string;
+    difficulty: "easy" | "medium" | "hard";
+    has_diagram: boolean;
+    page_numbers: number[];
+    question_box?: [number, number, number, number] | null;
+    figure_box?: [number, number, number, number] | null;
+    cropped_image_data_url?: string;
+    status: "pending" | "solving" | "rendering" | "saved" | "failed";
+    overflow_sheets_count: number;
+    saved_video_id?: string | null;
+    duration_sec: number;
+    error_message?: string | null;
+    updated_at: number;
+  }
+
+  interface OrchPaperJob {
+    job_id: string;
+    paper_id: string | null;
+    renderer_base: string;
+    title: string;
+    subject: string;
+    detected_language: string;
+    status: "queued" | "running" | "stitching" | "done" | "partial_error" | "cancelled" | "error";
+    cancelled: boolean;
+    packaging_mode: "both" | "clips_only" | "master_only";
+    ai_model_tier: PaperAiModelTier;
+    aspect_ratio: "16:9" | "9:16" | "1:1" | "4:5";
+    quality: "l" | "m";
+    auto_thumbnail: boolean;
+    solver_engine: "direct_pdf" | "paper_html" | "manim";
+    paper_style: "lined_paper" | "whiteboard" | "chalkboard";
+    pen_style: "stylus" | "hand_pen" | "none";
+    camera_mode: "zoomed_question" | "full_page";
+    explain_question_first: boolean;
+    voice: string;
+    speaker_persona: string;
+    custom_speaker_persona: string;
+    master_video_id: string | null;
+    chapters_text: string | null;
+    total_items: number;
+    completed_items: number;
+    failed_items: number;
+    current_label: string;
+    created_at: number;
+    updated_at: number;
+    items: OrchPaperItem[];
+    inline_page_images: Record<number, string>;
+  }
+
+  const PAPER_ORCH_JOBS = new Map<string, OrchPaperJob>();
+
+  function resolveInternalRendererBase(clientRendererUrl: string): string {
+    const cleaned = (clientRendererUrl || "").trim().replace(/\/+$/, "");
+    if (!cleaned || cleaned === "/api/renderer" || cleaned.endsWith("/api/renderer")) {
+      const envUrl = (process.env.RENDERER_URL || "").trim().replace(/\/+$/, "");
+      if (envUrl) return envUrl;
+    }
+    return cleaned;
+  }
+
+  function serializeOrchJob(job: OrchPaperJob) {
+    return {
+      job_id: job.job_id,
+      paper_id: job.paper_id,
+      title: job.title,
+      status: job.status,
+      cancelled: job.cancelled,
+      packaging_mode: job.packaging_mode,
+      aspect_ratio: job.aspect_ratio,
+      quality: job.quality,
+      master_video_id: job.master_video_id,
+      chapters_text: job.chapters_text,
+      total_items: job.total_items,
+      completed_items: job.completed_items,
+      failed_items: job.failed_items,
+      current_label: job.current_label,
+      created_at: job.created_at,
+      updated_at: job.updated_at,
+      items: job.items.map((it) => ({
+        item_id: it.item_id,
+        job_id: it.job_id,
+        sort_order: it.sort_order,
+        question_number: it.question_number,
+        question_title: it.question_title,
+        question_text: it.question_text,
+        page_numbers: it.page_numbers,
+        question_box: it.question_box ?? null,
+        figure_box: it.figure_box ?? null,
+        status: it.status,
+        overflow_sheets_count: it.overflow_sheets_count,
+        saved_video_id: it.saved_video_id ?? null,
+        duration_sec: it.duration_sec,
+        error_message: it.error_message ?? null,
+        updated_at: it.updated_at,
+      })),
+    };
+  }
+
+  async function syncJobPatchToDokploy(job: OrchPaperJob) {
+    if (!job.renderer_base) return;
+    try {
+      await fetch(`${job.renderer_base}/db/paper-jobs/${encodeURIComponent(job.job_id)}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          status: job.status,
+          cancelled: job.cancelled,
+          master_video_id: job.master_video_id,
+          chapters_text: job.chapters_text,
+          completed_items: job.completed_items,
+          failed_items: job.failed_items,
+          current_label: job.current_label,
+        }),
+        signal: AbortSignal.timeout(12_000),
+      });
+    } catch {
+      // ignore if older renderer container lacks v5.3.0 /db/paper-jobs
+    }
+  }
+
+  async function syncItemPatchToDokploy(job: OrchPaperJob, item: OrchPaperItem) {
+    if (!job.renderer_base) return;
+    try {
+      await fetch(
+        `${job.renderer_base}/db/paper-jobs/${encodeURIComponent(job.job_id)}/items/${encodeURIComponent(item.item_id)}`,
+        {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            status: item.status,
+            overflow_sheets_count: item.overflow_sheets_count,
+            saved_video_id: item.saved_video_id ?? null,
+            duration_sec: item.duration_sec,
+            error_message: item.error_message ?? null,
+          }),
+          signal: AbortSignal.timeout(12_000),
+        }
+      );
+    } catch {
+      // ignore if older renderer container lacks v5.3.0
+    }
+  }
+
+  async function runPaperJobItemsWorker(job: OrchPaperJob, onlyFailed: boolean) {
+    const localPort = Number(process.env.PORT) || 3000;
+    const localOrigin = `http://127.0.0.1:${localPort}`;
+
+    job.status = "running";
+    job.cancelled = false;
+    job.updated_at = Date.now();
+    await syncJobPatchToDokploy(job);
+
+    for (const item of job.items) {
+      if (job.cancelled) {
+        job.status = "cancelled";
+        job.current_label = "Cancelled by user";
+        job.updated_at = Date.now();
+        await syncJobPatchToDokploy(job);
+        return;
+      }
+
+      if (onlyFailed && item.status !== "failed") {
+        continue;
+      }
+      if (!onlyFailed && item.status === "saved") {
+        continue;
+      }
+
+      item.status = "solving";
+      item.error_message = null;
+      item.updated_at = Date.now();
+      job.current_label = `Solving ${item.question_number}: ${item.question_title}`;
+      job.updated_at = Date.now();
+      await syncItemPatchToDokploy(job, item);
+      await syncJobPatchToDokploy(job);
+
+      try {
+        const primaryPage = item.page_numbers[0] || 1;
+        let pageImageDataUrl = job.inline_page_images[primaryPage] || "";
+
+        if (!pageImageDataUrl && job.paper_id && job.renderer_base) {
+          try {
+            const pageRes = await fetch(
+              `${job.renderer_base}/db/papers/${encodeURIComponent(job.paper_id)}/page/${primaryPage}?format=json`,
+              { method: "GET", signal: AbortSignal.timeout(30_000) }
+            );
+            if (pageRes.ok) {
+              const pData = (await pageRes.json()) as { data_url?: string };
+              if (pData.data_url) pageImageDataUrl = pData.data_url;
+            }
+          } catch {
+            // proceed with clean paper fallback if page fetch fails
+          }
+        }
+
+        // 1. Solve question via internal Express solver endpoint
+        const solveRes = await fetch(`${localOrigin}/api/solve-paper-question`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            number: item.question_number,
+            title: item.question_title,
+            question_text: item.question_text,
+            diagram_description: item.diagram_description || "",
+            paper_title: job.title,
+            subject: job.subject,
+            solver_engine: pageImageDataUrl ? job.solver_engine : job.solver_engine === "direct_pdf" ? "paper_html" : job.solver_engine,
+            paper_style: job.paper_style,
+            pen_style: job.pen_style,
+            camera_mode: job.camera_mode,
+            page_number: primaryPage,
+            question_box: item.question_box || undefined,
+            aspect_ratio: job.aspect_ratio,
+            narration_language: job.detected_language,
+            explain_question_first: job.explain_question_first,
+            speaker_persona: job.speaker_persona,
+            custom_speaker_persona: job.custom_speaker_persona,
+            ai_model_tier: job.ai_model_tier,
+            difficulty: item.difficulty,
+            has_diagram: item.has_diagram,
+            page_image_data_url: pageImageDataUrl || undefined,
+            cropped_image_data_url: item.cropped_image_data_url || undefined,
+          }),
+          signal: AbortSignal.timeout(180_000),
+        });
+
+        if (!solveRes.ok) {
+          const errBody = await solveRes.text().catch(() => "");
+          throw new Error(`Solve failed (HTTP ${solveRes.status}): ${errBody.slice(0, 300)}`);
+        }
+
+        const solved = (await solveRes.json()) as {
+          title?: string;
+          engine?: "manim" | "motion_html";
+          narration?: string;
+          narration_beats?: string[];
+          manim_code?: string;
+          overflow_sheets_count?: number;
+        };
+
+        if (job.cancelled) {
+          job.status = "cancelled";
+          job.updated_at = Date.now();
+          await syncJobPatchToDokploy(job);
+          return;
+        }
+
+        item.overflow_sheets_count = Math.max(0, Number(solved.overflow_sheets_count) || 0);
+        item.status = "rendering";
+        item.updated_at = Date.now();
+        job.current_label = `Rendering ${item.question_number}: ${item.question_title}`;
+        job.updated_at = Date.now();
+        await syncItemPatchToDokploy(job, item);
+        await syncJobPatchToDokploy(job);
+
+        const renderEngine = solved.engine === "manim" ? "manim" : "motion_html";
+        const renderPayload: Record<string, unknown> = {
+          narration: (solved.narration || "").trim(),
+          engine: renderEngine,
+          voice: job.voice || "en-US-AndrewNeural",
+          voice_rate: "+0%",
+          voice_pitch: "+0Hz",
+          quality: job.quality,
+          aspect_ratio: job.aspect_ratio,
+          subtitles: true,
+        };
+        if (renderEngine === "motion_html") {
+          renderPayload.html_code = solved.manim_code || "";
+        } else {
+          renderPayload.manim_code = solved.manim_code || "";
+        }
+
+        // 2. Dispatch async render to Dokploy VPS
+        const startRenderRes = await fetch(`${job.renderer_base}/jobs/render-scene`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(renderPayload),
+          signal: AbortSignal.timeout(45_000),
+        });
+        if (!startRenderRes.ok) {
+          const errTxt = await startRenderRes.text().catch(() => "");
+          throw new Error(`Dokploy render start failed (HTTP ${startRenderRes.status}): ${errTxt.slice(0, 300)}`);
+        }
+        const { job_id: renderJobId } = (await startRenderRes.json()) as { job_id: string };
+
+        // 3. Poll Dokploy async render job until done
+        let clipId = "";
+        let clipDuration = 0;
+        const pollDeadline = Date.now() + 12 * 60 * 1000;
+        while (Date.now() < pollDeadline) {
+          if (job.cancelled) {
+            job.status = "cancelled";
+            job.updated_at = Date.now();
+            await syncJobPatchToDokploy(job);
+            return;
+          }
+          await new Promise((r) => setTimeout(r, 2000));
+          const pollRes = await fetch(
+            `${job.renderer_base}/jobs/${encodeURIComponent(renderJobId)}`,
+            { method: "GET", signal: AbortSignal.timeout(15_000) }
+          );
+          if (!pollRes.ok) continue;
+          const pollData = (await pollRes.json()) as {
+            status?: string;
+            clip_id?: string;
+            duration_sec?: number;
+            error?: string;
+          };
+          if (pollData.status === "done" && pollData.clip_id) {
+            clipId = pollData.clip_id;
+            clipDuration = Number(pollData.duration_sec) || 0;
+            break;
+          }
+          if (pollData.status === "error") {
+            throw new Error(pollData.error || "Dokploy render engine failed on this question.");
+          }
+        }
+        if (!clipId) {
+          throw new Error("Dokploy render timed out for this question.");
+        }
+
+        // 4. Save finished clip to Dokploy SQLite saved_videos
+        const slug =
+          `${item.question_number}-${item.question_title}`
+            .toLowerCase()
+            .replace(/[^a-z0-9]+/g, "-")
+            .replace(/^-+|-+$/g, "")
+            .slice(0, 56) || `q-${item.sort_order + 1}`;
+
+        const saveRes = await fetch(`${job.renderer_base}/db/videos/save-from-clip`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            clip_id: clipId,
+            title: `${item.question_number} — ${item.question_title}`.slice(0, 150),
+            filename: `${slug}-${job.aspect_ratio.replace(":", "x")}.mp4`,
+            aspect_ratio: job.aspect_ratio,
+            voice: job.voice || "en-US-AndrewNeural",
+            quality: job.quality,
+            scene_count: 1,
+            kind: "question_short",
+            platform:
+              job.aspect_ratio === "9:16"
+                ? "shorts_reels_9x16"
+                : job.aspect_ratio === "4:5"
+                  ? "portrait_4x5"
+                  : job.aspect_ratio === "1:1"
+                    ? "instagram_square_1x1"
+                    : "youtube_16x9",
+            campaign_id: job.job_id,
+            campaign_name: job.title,
+            paper_title: job.title,
+            question_number: item.question_number,
+            auto_thumbnail: job.auto_thumbnail,
+            embed_thumbnail: job.auto_thumbnail,
+          }),
+          signal: AbortSignal.timeout(60_000),
+        });
+
+        if (!saveRes.ok) {
+          const saveErr = await saveRes.text().catch(() => "");
+          throw new Error(`Failed saving clip to Dokploy DB: ${saveErr.slice(0, 300)}`);
+        }
+
+        const savedData = (await saveRes.json()) as {
+          video?: { id?: string; durationSec?: number };
+        };
+
+        item.status = "saved";
+        item.saved_video_id = savedData.video?.id || null;
+        item.duration_sec = Number(savedData.video?.durationSec) || clipDuration || 0;
+        item.error_message = null;
+        item.updated_at = Date.now();
+      } catch (err) {
+        item.status = "failed";
+        item.error_message =
+          err instanceof Error ? err.message.slice(0, 500) : String(err).slice(0, 500);
+        item.updated_at = Date.now();
+      }
+
+      job.completed_items = job.items.filter((i) => i.status === "saved").length;
+      job.failed_items = job.items.filter((i) => i.status === "failed").length;
+      job.updated_at = Date.now();
+      await syncItemPatchToDokploy(job, item);
+      await syncJobPatchToDokploy(job);
+    }
+
+    // 5. Stitch Master Full-Paper Video + YouTube Chapters if requested
+    if (
+      !job.cancelled &&
+      job.completed_items > 0 &&
+      (job.packaging_mode === "both" || job.packaging_mode === "master_only")
+    ) {
+      job.status = "stitching";
+      job.current_label = `Stitching ${job.completed_items} clips into Master Full-Paper MP4 + Chapters`;
+      job.updated_at = Date.now();
+      await syncJobPatchToDokploy(job);
+
+      try {
+        const stitchRes = await fetch(
+          `${job.renderer_base}/db/paper-jobs/${encodeURIComponent(job.job_id)}/stitch`,
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              title: `${job.title} — Full Walkthrough`,
+              auto_thumbnail: job.auto_thumbnail,
+              embed_thumbnail: job.auto_thumbnail,
+            }),
+            signal: AbortSignal.timeout(8 * 60 * 1000),
+          }
+        );
+        if (stitchRes.ok) {
+          const stitchData = (await stitchRes.json()) as {
+            master_video?: { id?: string };
+            chapters_text?: string;
+          };
+          job.master_video_id = stitchData.master_video?.id || null;
+          job.chapters_text = stitchData.chapters_text || null;
+        }
+      } catch {
+        // Non-fatal: individual clips are still safely saved in Dokploy SQLite
+      }
+    }
+
+    if (job.cancelled) {
+      job.status = "cancelled";
+      job.current_label = "Cancelled";
+    } else if (job.completed_items === 0 && job.failed_items > 0) {
+      job.status = "error";
+      job.current_label = "All items failed — inspect errors below";
+    } else if (job.failed_items > 0) {
+      job.status = "partial_error";
+      job.current_label = `${job.completed_items} saved · ${job.failed_items} failed (click Retry Failed)`;
+    } else {
+      job.status = "done";
+      job.current_label = `Completed ${job.completed_items} question${job.completed_items === 1 ? "" : "s"}`;
+    }
+    job.updated_at = Date.now();
+    await syncJobPatchToDokploy(job);
+  }
+
+  app.post("/api/paper-jobs/start", async (req: Request, res: Response) => {
+    try {
+      const rendererBase = resolveInternalRendererBase(String(req.body?.renderer_url || ""));
+      if (!rendererBase) {
+        res.status(400).json({ error: "Dokploy Renderer URL is required to run background paper jobs." });
+        return;
+      }
+      const rawItems = Array.isArray(req.body?.items) ? req.body.items : [];
+      if (rawItems.length === 0) {
+        res.status(400).json({ error: "Select at least 1 question before starting a solve & render job." });
+        return;
+      }
+
+      const jobId = `pjob_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+      const now = Date.now();
+      const packagingMode: "both" | "clips_only" | "master_only" =
+        req.body?.packaging_mode === "clips_only" || req.body?.packaging_mode === "master_only"
+          ? req.body.packaging_mode
+          : "both";
+      const aspectRatio: "16:9" | "9:16" | "1:1" | "4:5" =
+        req.body?.aspect_ratio === "9:16" ||
+        req.body?.aspect_ratio === "1:1" ||
+        req.body?.aspect_ratio === "4:5"
+          ? req.body.aspect_ratio
+          : "16:9";
+      const quality: "l" | "m" = req.body?.quality === "l" ? "l" : "m";
+
+      const items: OrchPaperItem[] = rawItems.slice(0, 200).map((raw: Record<string, unknown>, idx: number) => ({
+        item_id: `pitem_${idx + 1}_${Math.random().toString(36).slice(2, 7)}`,
+        job_id: jobId,
+        sort_order: idx,
+        question_number: String(raw.number || `Q${idx + 1}`).slice(0, 24),
+        question_title: String(raw.title || `Question ${idx + 1}`).slice(0, 150),
+        question_text: String(raw.questionText || raw.question_text || "").slice(0, 8000),
+        diagram_description: String(raw.diagramDescription || raw.diagram_description || "").slice(0, 500),
+        difficulty:
+          raw.difficulty === "easy" || raw.difficulty === "hard" ? raw.difficulty : "medium",
+        has_diagram: Boolean(raw.hasDiagram ?? raw.has_diagram),
+        page_numbers: Array.isArray(raw.pageNumbers) && raw.pageNumbers.length > 0
+          ? raw.pageNumbers.map((n: unknown) => Math.max(1, Math.floor(Number(n) || 1)))
+          : [Math.max(1, Math.floor(Number(raw.pageNumber || raw.page_number) || 1))],
+        question_box: Array.isArray(raw.questionBox) && raw.questionBox.length === 4
+          ? (raw.questionBox as [number, number, number, number])
+          : null,
+        figure_box: Array.isArray(raw.figureBox) && raw.figureBox.length === 4
+          ? (raw.figureBox as [number, number, number, number])
+          : null,
+        cropped_image_data_url:
+          typeof raw.croppedImageDataUrl === "string" ? raw.croppedImageDataUrl : undefined,
+        status: "pending",
+        overflow_sheets_count: 0,
+        saved_video_id: null,
+        duration_sec: 0,
+        error_message: null,
+        updated_at: now,
+      }));
+
+      const inlinePages: Record<number, string> = {};
+      if (req.body?.inline_page_images && typeof req.body.inline_page_images === "object") {
+        for (const [k, v] of Object.entries(req.body.inline_page_images as Record<string, unknown>)) {
+          const pn = Number(k);
+          if (Number.isFinite(pn) && typeof v === "string" && v.startsWith("data:image/")) {
+            inlinePages[pn] = v;
+          }
+        }
+      }
+
+      const job: OrchPaperJob = {
+        job_id: jobId,
+        paper_id: typeof req.body?.paper_id === "string" && req.body.paper_id.trim() ? req.body.paper_id.trim() : null,
+        renderer_base: rendererBase,
+        title: String(req.body?.title || "Exam Paper Solution").trim().slice(0, 150),
+        subject: String(req.body?.subject || "mathematics").slice(0, 48),
+        detected_language: String(req.body?.detected_language || "English").slice(0, 48),
+        status: "queued",
+        cancelled: false,
+        packaging_mode: packagingMode,
+        ai_model_tier: normalizePaperModelTier(req.body?.ai_model_tier),
+        aspect_ratio: aspectRatio,
+        quality,
+        auto_thumbnail: req.body?.auto_thumbnail !== false,
+        solver_engine:
+          req.body?.solver_engine === "manim"
+            ? "manim"
+            : req.body?.solver_engine === "paper_html"
+              ? "paper_html"
+              : "direct_pdf",
+        paper_style:
+          req.body?.paper_style === "whiteboard" || req.body?.paper_style === "chalkboard"
+            ? req.body.paper_style
+            : "lined_paper",
+        pen_style:
+          req.body?.pen_style === "hand_pen" || req.body?.pen_style === "none"
+            ? req.body.pen_style
+            : "stylus",
+        camera_mode: req.body?.camera_mode === "full_page" ? "full_page" : "zoomed_question",
+        explain_question_first: req.body?.explain_question_first !== false,
+        voice: String(req.body?.voice || "en-US-AndrewNeural"),
+        speaker_persona: String(req.body?.speaker_persona || "standard"),
+        custom_speaker_persona: String(req.body?.custom_speaker_persona || ""),
+        master_video_id: null,
+        chapters_text: null,
+        total_items: items.length,
+        completed_items: 0,
+        failed_items: 0,
+        current_label: items[0]?.question_number || "",
+        created_at: now,
+        updated_at: now,
+        items,
+        inline_page_images: inlinePages,
+      };
+
+      PAPER_ORCH_JOBS.set(jobId, job);
+
+      // Persist initial paper_job + items to Dokploy SQLite (non-blocking fallback if pre-v5.3.0)
+      try {
+        await fetch(`${rendererBase}/db/paper-jobs`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            job_id: job.job_id,
+            paper_id: job.paper_id,
+            title: job.title,
+            packaging_mode: job.packaging_mode,
+            aspect_ratio: job.aspect_ratio,
+            quality: job.quality,
+            config: {
+              solver_engine: job.solver_engine,
+              paper_style: job.paper_style,
+              pen_style: job.pen_style,
+              camera_mode: job.camera_mode,
+              voice: job.voice,
+              speaker_persona: job.speaker_persona,
+            },
+            items: job.items.map((it) => ({
+              item_id: it.item_id,
+              sort_order: it.sort_order,
+              question_number: it.question_number,
+              question_title: it.question_title,
+              question_text: it.question_text,
+              page_numbers: it.page_numbers,
+              question_box: it.question_box,
+              figure_box: it.figure_box,
+            })),
+          }),
+          signal: AbortSignal.timeout(15_000),
+        });
+      } catch {
+        // Pre-v5.3.0 Dokploy container: in-memory orchestrator still runs and saves videos to /db/videos!
+      }
+
+      // Kick off background worker off-thread
+      void runPaperJobItemsWorker(job, false);
+
+      res.json({ job: serializeOrchJob(job) });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Failed to start background paper job.";
+      res.status(500).json({ error: msg });
+    }
+  });
+
+  app.get("/api/paper-jobs/:jobId", async (req: Request, res: Response) => {
+    const jobId = String(req.params.jobId || "").trim();
+    const live = PAPER_ORCH_JOBS.get(jobId);
+    if (live) {
+      res.json({ job: serializeOrchJob(live) });
+      return;
+    }
+    const rendererBase = resolveInternalRendererBase(String(req.query.renderer_url || ""));
+    if (rendererBase) {
+      try {
+        const dbRes = await fetch(`${rendererBase}/db/paper-jobs/${encodeURIComponent(jobId)}`, {
+          method: "GET",
+          signal: AbortSignal.timeout(12_000),
+        });
+        if (dbRes.ok) {
+          const data = await dbRes.json();
+          res.json(data);
+          return;
+        }
+      } catch {
+        // fall through to 404
+      }
+    }
+    res.status(404).json({ error: "Paper job not found." });
+  });
+
+  app.post("/api/paper-jobs/:jobId/cancel", async (req: Request, res: Response) => {
+    const jobId = String(req.params.jobId || "").trim();
+    const live = PAPER_ORCH_JOBS.get(jobId);
+    if (live) {
+      live.cancelled = true;
+      live.status = "cancelled";
+      live.updated_at = Date.now();
+      await syncJobPatchToDokploy(live);
+      res.json({ job: serializeOrchJob(live) });
+      return;
+    }
+    res.status(404).json({ error: "Active paper job not found to cancel." });
+  });
+
+  app.post("/api/paper-jobs/:jobId/retry-failed", async (req: Request, res: Response) => {
+    const jobId = String(req.params.jobId || "").trim();
+    const live = PAPER_ORCH_JOBS.get(jobId);
+    if (!live) {
+      res.status(404).json({ error: "Cannot retry: job is no longer in server memory. Start a fresh run for the failed questions." });
+      return;
+    }
+    const failedCount = live.items.filter((i) => i.status === "failed").length;
+    if (failedCount === 0) {
+      res.status(400).json({ error: "No failed questions to retry in this job." });
+      return;
+    }
+    if (live.status === "running" || live.status === "stitching") {
+      res.status(409).json({ error: "Job is already running." });
+      return;
+    }
+    void runPaperJobItemsWorker(live, true);
+    res.json({ job: serializeOrchJob(live) });
+  });
+
   // Built-in Reverse Proxy for bundled/configured renderer (RENDERER_URL=http://renderer:8000 or https://render.yourdomain.com)
   const ALLOWED_GET_PATTERNS = [
     /^\/health$/,
     /^\/jobs\/[a-zA-Z0-9]{8,64}$/,
+    /^\/jobs\/template-batches$/,
+    /^\/jobs\/template-batch\/[a-zA-Z0-9_-]{8,64}$/,
     /^\/clips\/[a-zA-Z0-9_]{8,64}$/,
     /^\/db\/brand$/,
     /^\/db\/brand\/logo$/,
@@ -4144,6 +5138,10 @@ async function createServer() {
     /^\/db\/videos\/[a-zA-Z0-9_-]{4,64}\/stream$/,
     /^\/db\/videos\/[a-zA-Z0-9_-]{4,64}\/thumbnail$/,
     /^\/db\/campaigns$/,
+    /^\/db\/templates$/,
+    /^\/db\/papers\/[a-zA-Z0-9_-]{4,64}\/page\/\d{1,4}$/,
+    /^\/db\/paper-jobs$/,
+    /^\/db\/paper-jobs\/[a-zA-Z0-9_-]{4,64}$/,
   ];
   const ALLOWED_POST_PATTERNS = [
     /^\/render$/,
@@ -4153,20 +5151,29 @@ async function createServer() {
     /^\/jobs\/render-scene$/,
     /^\/jobs\/stitch$/,
     /^\/jobs\/edit-video$/,
+    /^\/jobs\/template-batch$/,
+    /^\/jobs\/template-batch\/[a-zA-Z0-9_-]{8,64}\/cancel$/,
     /^\/db\/brand$/,
     /^\/db\/brand\/logo$/,
     /^\/db\/videos\/save-from-clip$/,
     /^\/db\/videos\/upload$/,
     /^\/db\/campaigns$/,
+    /^\/db\/templates$/,
+    /^\/db\/papers\/upload$/,
+    /^\/db\/paper-jobs$/,
+    /^\/db\/paper-jobs\/[a-zA-Z0-9_-]{4,64}\/stitch$/,
   ];
   const ALLOWED_PATCH_PATTERNS = [
     /^\/db\/videos\/[a-zA-Z0-9_-]{4,64}$/,
+    /^\/db\/paper-jobs\/[a-zA-Z0-9_-]{4,64}$/,
+    /^\/db\/paper-jobs\/[a-zA-Z0-9_-]{4,64}\/items\/[a-zA-Z0-9_-]{4,64}$/,
   ];
   const ALLOWED_DELETE_PATTERNS = [
     /^\/db\/brand\/logo$/,
     /^\/db\/videos$/,
     /^\/db\/videos\/[a-zA-Z0-9_-]{4,64}$/,
     /^\/db\/campaigns\/[a-zA-Z0-9_-]{4,64}$/,
+    /^\/db\/templates\/[a-zA-Z0-9_-]{4,64}$/,
   ];
 
   app.use("/api/renderer", async (req: Request, res: Response) => {
@@ -4205,7 +5212,8 @@ async function createServer() {
         (isGet && subPath.startsWith("/jobs/")) ||
         (isGet && subPath === "/db/brand") ||
         (isGet && subPath === "/db/videos") ||
-        (isGet && subPath === "/db/campaigns");
+        (isGet && subPath === "/db/campaigns") ||
+        (isGet && subPath === "/db/templates");
 
       const upstreamHeaders: Record<string, string> = {};
       if (!isGet && !isDelete) {

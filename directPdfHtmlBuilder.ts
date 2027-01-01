@@ -124,6 +124,8 @@ export interface DirectPdfBeat {
   spoken_narration: string;
   /** Vertical page focus (0..100%) for smooth downward camera panning */
   focus_y_pct: number;
+  /** Optional explicit routing: 'overflow' forces a clean continuation sheet */
+  sheet?: "pdf" | "overflow";
   handwriting_zones?: DirectPdfHandwritingZone[];
   annotations?: DirectPdfAnnotation[];
   grid_plot?: DirectPdfGridPlot;
@@ -139,9 +141,80 @@ export interface BuildDirectPdfPaperHtmlOptions {
   penStyle: "stylus" | "hand_pen" | "none";
   paperStyle?: "lined_paper" | "whiteboard" | "chalkboard" | null;
   cameraMode: "zoomed_question" | "full_page";
-  aspectRatio: "16:9" | "9:16" | "1:1";
+  aspectRatio: "16:9" | "9:16" | "1:1" | "4:5";
   isRtl: boolean;
   beats: DirectPdfBeat[];
+}
+
+export interface DirectPdfOverflowPlan {
+  /** 0 = original PDF page; 1, 2, ... = Clean Paper continuation sheets */
+  beatSheetIndex: number[];
+  overflowSheetCount: number;
+}
+
+/**
+ * Deterministically routes long multi-part derivations onto Clean Paper continuation
+ * sheets whenever handwriting exceeds the available blank working space on the PDF page.
+ */
+export function computeDirectPdfOverflowPlan(
+  beats: DirectPdfBeat[],
+  questionBox?: [number, number, number, number]
+): DirectPdfOverflowPlan {
+  const MAX_PDF_LINES = 6;
+  const MAX_OVERFLOW_LINES_PER_SHEET = 7;
+  const maxSafePdfY = questionBox
+    ? Math.min(91, Math.max(58, questionBox[2] / 10 + 6))
+    : 89;
+
+  let pdfLinesUsed = 0;
+  let overflowActive = false;
+  let currentOverflowSheet = 0;
+  let currentOverflowLines = 0;
+
+  const beatSheetIndex = beats.map((beat, idx) => {
+    const zones = Array.isArray(beat.handwriting_zones) ? beat.handwriting_zones : [];
+    const hasVisualOnPdf =
+      (Array.isArray(beat.annotations) && beat.annotations.length > 0) ||
+      Boolean(beat.grid_plot && beat.grid_plot.points?.length);
+
+    if (!overflowActive) {
+      const explicitOverflow = beat.sheet === "overflow";
+      const spillsBottom = zones.some((z) => Number(z.y) > maxSafePdfY);
+      const exceedsPdfCapacity =
+        idx > 0 &&
+        !hasVisualOnPdf &&
+        zones.length > 0 &&
+        (pdfLinesUsed >= MAX_PDF_LINES ||
+          (pdfLinesUsed + zones.length > MAX_PDF_LINES + 1 && pdfLinesUsed >= 4) ||
+          (spillsBottom && pdfLinesUsed >= 3));
+
+      if (explicitOverflow || exceedsPdfCapacity) {
+        overflowActive = true;
+        currentOverflowSheet = 1;
+        currentOverflowLines = 0;
+      } else {
+        pdfLinesUsed += zones.length;
+        return 0;
+      }
+    }
+
+    // Already on overflow continuation sheets
+    const lineCount = Math.max(1, zones.length);
+    if (
+      currentOverflowLines > 0 &&
+      currentOverflowLines + lineCount > MAX_OVERFLOW_LINES_PER_SHEET
+    ) {
+      currentOverflowSheet += 1;
+      currentOverflowLines = 0;
+    }
+    currentOverflowLines += lineCount;
+    return currentOverflowSheet;
+  });
+
+  return {
+    beatSheetIndex,
+    overflowSheetCount: currentOverflowSheet,
+  };
 }
 
 function escapeHtml(str: string): string {
@@ -217,15 +290,54 @@ export function buildDirectPdfPaperHtml(opts: BuildDirectPdfPaperHtmlOptions): s
     ? "'Amiri', 'Noto Naskh Arabic', 'Kalam', Georgia, serif"
     : "'Caveat', 'Kalam', 'Patrick Hand', 'Segoe Print', 'Comic Sans MS', cursive";
 
+  const overflowPlan = computeDirectPdfOverflowPlan(opts.beats, opts.questionBox);
+
   const payload = {
     beats: opts.beats,
+    beatSheetIndex: overflowPlan.beatSheetIndex,
+    overflowSheetCount: overflowPlan.overflowSheetCount,
     fallbackDurationsMs,
     cameraMode: opts.cameraMode,
     isRtl: opts.isRtl,
     initialFocusPct,
     questionBox: opts.questionBox ?? null,
     aspectRatio: opts.aspectRatio,
+    questionNumber: opts.questionNumber,
+    questionTitle: opts.questionTitle,
+    pageNumber: opts.pageNumber,
+    paperStyle: opts.paperStyle || "lined_paper",
   };
+
+  const overflowPalette =
+    opts.paperStyle === "chalkboard"
+      ? {
+          bg: "#0F172A",
+          line: "rgba(148,163,184,0.16)",
+          margin: "rgba(56,189,248,0.28)",
+          ink: "#F8FAFC",
+          headerBg: "#1E293B",
+          headerBorder: "#334155",
+          sub: "#94A3B8",
+        }
+      : opts.paperStyle === "whiteboard"
+        ? {
+            bg: "#FFFFFF",
+            line: "rgba(148,163,184,0.16)",
+            margin: "rgba(203,213,225,0.45)",
+            ink: "#0F172A",
+            headerBg: "#F8FAFC",
+            headerBorder: "#E2E8F0",
+            sub: "#475569",
+          }
+        : {
+            bg: "#FDFBF7",
+            line: "rgba(148,163,184,0.34)",
+            margin: "rgba(248,113,113,0.45)",
+            ink: "#15327A",
+            headerBg: "#EFF6FF",
+            headerBorder: "#BFDBFE",
+            sub: "#475569",
+          };
 
   const deskBackground =
     opts.paperStyle === "whiteboard"
@@ -405,13 +517,109 @@ export function buildDirectPdfPaperHtml(opts: BuildDirectPdfPaperHtmlOptions): s
       color: #94a3b8;
       font-weight: 500;
     }
+
+    /* Automatic Clean Paper Overflow Continuation Stage */
+    #overflow-stage {
+      position: fixed;
+      inset: 0;
+      z-index: 45;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 4.5vh 3.5vw;
+      background: ${deskBackground};
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 0.28s ease;
+    }
+    #overflow-stage.active {
+      opacity: 1;
+    }
+    .overflow-sheet {
+      position: relative;
+      width: min(92vw, 1080px);
+      height: min(88vh, 920px);
+      border-radius: 10px;
+      background-color: ${overflowPalette.bg};
+      background-image: repeating-linear-gradient(
+        to bottom,
+        transparent 0px,
+        transparent 46px,
+        ${overflowPalette.line} 46px,
+        ${overflowPalette.line} 47px
+      );
+      box-shadow: ${sheetShadow};
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+    }
+    .overflow-sheet::before {
+      content: "";
+      position: absolute;
+      top: 0;
+      bottom: 0;
+      ${opts.isRtl ? "right: 64px;" : "left: 64px;"}
+      width: 2px;
+      background: ${overflowPalette.margin};
+      pointer-events: none;
+    }
+    .overflow-header {
+      position: relative;
+      z-index: 2;
+      padding: 16px 28px 14px ${opts.isRtl ? "28px" : "84px"};
+      ${opts.isRtl ? "padding-right: 84px;" : ""}
+      background: ${overflowPalette.headerBg};
+      border-bottom: 1.5px solid ${overflowPalette.headerBorder};
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 14px;
+      font-family: system-ui, -apple-system, sans-serif;
+    }
+    .overflow-title {
+      font-size: clamp(15px, 2.1vmin, 22px);
+      font-weight: 700;
+      color: ${opts.paperStyle === "chalkboard" ? "#F8FAFC" : "#0F172A"};
+    }
+    .overflow-badge {
+      font-size: clamp(12px, 1.5vmin, 15px);
+      font-weight: 600;
+      color: ${overflowPalette.sub};
+      white-space: nowrap;
+    }
+    .overflow-lines {
+      position: relative;
+      z-index: 2;
+      flex: 1;
+      padding: 24px 36px 24px ${opts.isRtl ? "36px" : "88px"};
+      ${opts.isRtl ? "padding-right: 88px;" : ""}
+      display: flex;
+      flex-direction: column;
+      gap: clamp(14px, 2.2vh, 24px);
+    }
+    .ov-line {
+      font-family: ${fontFamily};
+      font-size: clamp(22px, 3.2vmin, 34px);
+      font-weight: 600;
+      line-height: 1.28;
+      opacity: 0;
+      will-change: clip-path, opacity;
+      align-self: ${opts.isRtl ? "flex-end" : "flex-start"};
+      max-width: 100%;
+    }
+    .ov-line.has-box {
+      padding: 0.24em 0.6em;
+      border-radius: 0.36em;
+      border: 2.5px solid currentColor;
+      background: ${opts.paperStyle === "chalkboard" ? "rgba(16, 185, 129, 0.16)" : "rgba(236, 253, 245, 0.84)"};
+    }
   </style>
 </head>
 <body>
   <div class="page-pill">
     <span class="dot"></span>
     <span>${escapeHtml(opts.questionNumber)}</span>
-    <span class="sub">Page ${opts.pageNumber}</span>
+    <span class="sub" id="page-pill-sub">Page ${opts.pageNumber}</span>
   </div>
 
   <div id="viewport">
@@ -426,15 +634,25 @@ export function buildDirectPdfPaperHtml(opts: BuildDirectPdfPaperHtmlOptions): s
     </div>
   </div>
 
+  <div id="overflow-stage" aria-hidden="true"></div>
+
   <script>
     (function () {
       const DATA = ${safeJsonForScriptTag(payload)};
-      const TONES = {
-        blue: "#15327A",
-        red: "#C81E1E",
-        green: "#047857",
-        pencil: "#374151",
-      };
+      const TONES =
+        DATA.paperStyle === "chalkboard"
+          ? {
+              blue: "#38BDF8",
+              red: "#F87171",
+              green: "#34D399",
+              pencil: "#E2E8F0",
+            }
+          : {
+              blue: "#15327A",
+              red: "#C81E1E",
+              green: "#047857",
+              pencil: "#374151",
+            };
 
       const viewport = document.getElementById("viewport");
       const cameraStage = document.getElementById("camera-stage");
@@ -444,6 +662,9 @@ export function buildDirectPdfPaperHtml(opts: BuildDirectPdfPaperHtmlOptions): s
       const compassSvg = document.getElementById("compass-svg");
       const hwLayer = document.getElementById("handwriting-layer");
       const penEl = document.getElementById("writing-pen");
+      const overflowStage = document.getElementById("overflow-stage");
+      const pagePillSub = document.getElementById("page-pill-sub");
+      const overflowSheetEls = {};
 
       const SVG_NS = "http://www.w3.org/2000/svg";
       let vbH = 1414;
@@ -577,13 +798,95 @@ export function buildDirectPdfPaperHtml(opts: BuildDirectPdfPaperHtmlOptions): s
         const placedLines = [];
         let cursorMs = 0;
 
+        const ensureOverflowSheet = (sheetIdx) => {
+          if (overflowSheetEls[sheetIdx]) return overflowSheetEls[sheetIdx];
+          const sheetEl = document.createElement("div");
+          sheetEl.className = "overflow-sheet";
+          sheetEl.style.display = "none";
+
+          const header = document.createElement("div");
+          header.className = "overflow-header";
+
+          const titleEl = document.createElement("div");
+          titleEl.className = "overflow-title";
+          titleEl.textContent = DATA.questionNumber + " — " + DATA.questionTitle;
+
+          const badgeEl = document.createElement("div");
+          badgeEl.className = "overflow-badge";
+          badgeEl.textContent =
+            "Continuation Sheet " + sheetIdx + " of " + Math.max(1, DATA.overflowSheetCount);
+
+          header.appendChild(titleEl);
+          header.appendChild(badgeEl);
+
+          const linesEl = document.createElement("div");
+          linesEl.className = "overflow-lines";
+
+          sheetEl.appendChild(header);
+          sheetEl.appendChild(linesEl);
+          overflowStage.appendChild(sheetEl);
+          overflowSheetEls[sheetIdx] = { sheetEl, linesEl };
+          return overflowSheetEls[sheetIdx];
+        };
+
         beatPlans = DATA.beats.map((beat, bIdx) => {
           const durMs = Math.max(1100, Number(rawDurs[bIdx]) || DATA.fallbackDurationsMs[bIdx] || 3500);
           const startMs = cursorMs;
           const endMs = cursorMs + durMs;
           cursorMs = endMs;
+          const sheetIdx = Array.isArray(DATA.beatSheetIndex) ? (DATA.beatSheetIndex[bIdx] || 0) : 0;
 
           const items = [];
+
+          // If this beat overflows onto a Clean Paper continuation sheet, render legible flow lines there
+          if (sheetIdx > 0) {
+            const ov = ensureOverflowSheet(sheetIdx);
+            const zones = Array.isArray(beat.handwriting_zones) && beat.handwriting_zones.length > 0
+              ? beat.handwriting_zones
+              : [{ text: beat.spoken_narration || "", tone: beat.kind === "answer" ? "green" : "blue", box: beat.kind === "answer" }];
+
+            zones.forEach((zone) => {
+              if (!zone || !zone.text) return;
+              const color = TONES[zone.tone || (beat.kind === "answer" ? "green" : "blue")] || TONES.blue;
+              const el = document.createElement("div");
+              el.className = "ov-line" + (zone.box || beat.kind === "answer" ? " has-box" : "");
+              el.style.color = color;
+              const span = document.createElement("span");
+              span.textContent = zone.text;
+              el.appendChild(span);
+              let underlineEl = null;
+              if (zone.underline) {
+                underlineEl = document.createElement("span");
+                underlineEl.className = "hw-underline";
+                el.appendChild(underlineEl);
+              }
+              ov.linesEl.appendChild(el);
+              items.push({
+                kind: "overflow_text",
+                el,
+                underlineEl,
+                weight: Math.max(0.8, Math.min(3.2, (zone.text.length || 12) / 22)),
+              });
+            });
+
+            const totalW = items.reduce((acc, it) => acc + it.weight, 0) || 1;
+            let accW = 0;
+            const scheduled = items.map((it) => {
+              const t0 = (accW / totalW) * 0.88;
+              accW += it.weight;
+              const t1 = (accW / totalW) * 0.88;
+              return { ...it, t0, t1 };
+            });
+
+            return {
+              startMs,
+              endMs,
+              durMs,
+              sheetIdx,
+              focusYPct: DATA.initialFocusPct,
+              items: scheduled,
+            };
+          }
 
           // 1. Calibrated Grid Plot (precision plotting on printed exam grids)
           if (beat.grid_plot && Array.isArray(beat.grid_plot.points) && beat.grid_plot.points.length > 0) {
@@ -880,6 +1183,7 @@ export function buildDirectPdfPaperHtml(opts: BuildDirectPdfPaperHtmlOptions): s
             startMs,
             endMs,
             durMs,
+            sheetIdx: 0,
             focusYPct,
             items: scheduled,
           };
@@ -958,6 +1262,7 @@ export function buildDirectPdfPaperHtml(opts: BuildDirectPdfPaperHtmlOptions): s
         let activePenX = null;
         let activePenY = null;
         let activeFocusY = DATA.initialFocusPct;
+        let activeSheetIdx = 0;
         let compassActive = false;
 
         for (let b = 0; b < beatPlans.length; b++) {
@@ -965,8 +1270,10 @@ export function buildDirectPdfPaperHtml(opts: BuildDirectPdfPaperHtmlOptions): s
           const beatP = t < bp.startMs ? 0 : t >= bp.endMs ? 1 : (t - bp.startMs) / bp.durMs;
           if (t >= bp.startMs && t <= bp.endMs) {
             activeFocusY = bp.focusYPct;
+            activeSheetIdx = bp.sheetIdx || 0;
           } else if (t > bp.endMs && b === beatPlans.length - 1) {
             activeFocusY = bp.focusYPct;
+            activeSheetIdx = bp.sheetIdx || 0;
           }
 
           for (let j = 0; j < bp.items.length; j++) {
@@ -978,7 +1285,24 @@ export function buildDirectPdfPaperHtml(opts: BuildDirectPdfPaperHtmlOptions): s
                   ? 1
                   : (beatP - it.t0) / Math.max(0.001, it.t1 - it.t0);
 
-            if (it.kind === "text") {
+            if (it.kind === "overflow_text") {
+              if (itemP <= 0) {
+                it.el.style.opacity = "0";
+                it.el.style.clipPath = DATA.isRtl ? "inset(0 0 0 100%)" : "inset(0 100% 0 0)";
+                if (it.underlineEl) it.underlineEl.style.transform = "scaleX(0)";
+              } else {
+                const revealP = Math.min(1, itemP / 0.92);
+                const hiddenPct = ((1 - revealP) * 100).toFixed(2) + "%";
+                it.el.style.opacity = "1";
+                it.el.style.clipPath = DATA.isRtl
+                  ? "inset(0 0 0 " + hiddenPct + ")"
+                  : "inset(0 " + hiddenPct + " 0 0)";
+                if (it.underlineEl) {
+                  const uP = itemP > 0.78 ? Math.min(1, (itemP - 0.78) / 0.22) : 0;
+                  it.underlineEl.style.transform = "scaleX(" + uP.toFixed(3) + ")";
+                }
+              }
+            } else if (it.kind === "text") {
               if (itemP <= 0) {
                 it.el.style.opacity = "0";
                 it.el.style.clipPath = DATA.isRtl ? "inset(0 0 0 100%)" : "inset(0 100% 0 0)";
@@ -1037,10 +1361,26 @@ export function buildDirectPdfPaperHtml(opts: BuildDirectPdfPaperHtmlOptions): s
           }
         }
 
+        // Toggle Clean Paper overflow sheet visibility seamlessly
+        if (activeSheetIdx > 0) {
+          overflowStage.classList.add("active");
+          Object.keys(overflowSheetEls).forEach((k) => {
+            overflowSheetEls[k].sheetEl.style.display = Number(k) === activeSheetIdx ? "flex" : "none";
+          });
+          if (pagePillSub) {
+            pagePillSub.textContent = "Sheet " + activeSheetIdx + " (Overflow)";
+          }
+        } else {
+          overflowStage.classList.remove("active");
+          if (pagePillSub) {
+            pagePillSub.textContent = "Page " + DATA.pageNumber;
+          }
+        }
+
         if (!compassActive) hideCompass();
 
         // Position writing pen cleanly anchored at nib (4, 4)
-        if (activePenX !== null && activePenY !== null && t < totalDurationMs - 250) {
+        if (activeSheetIdx === 0 && activePenX !== null && activePenY !== null && t < totalDurationMs - 250) {
           penEl.style.opacity = "1";
           penEl.style.transform =
             "translate3d(" + (activePenX - 4).toFixed(1) + "px, " + (activePenY - 4).toFixed(1) + "px, 0)";

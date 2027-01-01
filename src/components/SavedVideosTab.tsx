@@ -72,7 +72,7 @@ export const SavedVideosTab: React.FC<SavedVideosTabProps> = ({
 }) => {
   const [searchQuery, setSearchQuery] = useState("");
   const [kindFilter, setKindFilter] = useState<"all" | VideoAssetKind>("all");
-  const [aspectFilter, setAspectFilter] = useState<"all" | "16:9" | "9:16" | "1:1">("all");
+  const [aspectFilter, setAspectFilter] = useState<"all" | "16:9" | "9:16" | "1:1" | "4:5">("all");
 
   const [playingId, setPlayingId] = useState<string | null>(null);
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -284,6 +284,7 @@ export const SavedVideosTab: React.FC<SavedVideosTabProps> = ({
           {(
             [
               { id: "all", label: "All Videos" },
+              { id: "template_video", label: "Templates" },
               { id: "full_paper", label: "Full Papers" },
               { id: "question_short", label: "Question Shorts" },
               { id: "lesson", label: "Studio Lessons" },
@@ -318,12 +319,13 @@ export const SavedVideosTab: React.FC<SavedVideosTabProps> = ({
         <div className="flex items-center gap-2">
           <select
             value={aspectFilter}
-            onChange={(e) => setAspectFilter(e.target.value as "all" | "16:9" | "9:16" | "1:1")}
+            onChange={(e) => setAspectFilter(e.target.value as "all" | "16:9" | "9:16" | "1:1" | "4:5")}
             className="rounded-xl border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs text-slate-200 focus:border-indigo-500 focus:outline-none"
           >
             <option value="all">All Formats</option>
             <option value="16:9">16:9 YouTube</option>
             <option value="9:16">9:16 Shorts / Reels</option>
+            <option value="4:5">4:5 Portrait</option>
             <option value="1:1">1:1 Square</option>
           </select>
 

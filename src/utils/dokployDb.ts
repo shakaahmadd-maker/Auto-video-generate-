@@ -2,8 +2,12 @@ import type {
   AspectRatio,
   BrandSettings,
   CampaignRecord,
+  CustomTemplateFieldDef,
+  CustomTemplateRecord,
   RenderQuality,
   SavedVideoItem,
+  TemplateBatchItemPayload,
+  TemplateBatchStatus,
   ThumbnailStyle,
   VideoAssetKind,
   VoiceId,
@@ -41,11 +45,13 @@ function mapRawBrand(raw: Record<string, unknown>): BrandSettings {
 function mapRawVideo(raw: Record<string, unknown>): SavedVideoItem {
   const aspectRaw = raw.aspectRatio;
   const aspectRatio: AspectRatio =
-    aspectRaw === "9:16" || aspectRaw === "1:1" ? aspectRaw : "16:9";
+    aspectRaw === "9:16" || aspectRaw === "1:1" || aspectRaw === "4:5" ? aspectRaw : "16:9";
   const quality: RenderQuality = raw.quality === "m" ? "m" : "l";
   const kindRaw = raw.kind;
   const kind: VideoAssetKind =
-    kindRaw === "full_paper" || kindRaw === "question_short" ? kindRaw : "lesson";
+    kindRaw === "full_paper" || kindRaw === "question_short" || kindRaw === "template_video"
+      ? kindRaw
+      : "lesson";
   const createdMs = Number(raw.createdAt) || Date.now();
   const durationSec = Number(raw.durationSec) || 0;
 
@@ -343,3 +349,195 @@ export async function deleteDokployCampaign(backendUrl: string, campaignId: stri
   });
   if (!res.ok) throw new Error(await parseError(res, "Failed to delete campaign"));
 }
+
+export async function listDokployTemplates(backendUrl: string): Promise<CustomTemplateRecord[]> {
+  const base = cleanBase(backendUrl);
+  if (!base) return [];
+  const res = await fetch(`${base}/db/templates`, { method: "GET" });
+  if (!res.ok) throw new Error(await parseError(res, "Failed to load custom templates from Dokploy VPS"));
+  const data = (await res.json()) as { templates?: CustomTemplateRecord[] };
+  return Array.isArray(data.templates) ? data.templates : [];
+}
+
+export async function saveDokployTemplate(
+  backendUrl: string,
+  payload: {
+    id?: string;
+    name: string;
+    category: string;
+    description: string;
+    htmlCode: string;
+    fields: CustomTemplateFieldDef[];
+    defaults: Record<string, string>;
+    isRtl: boolean;
+  }
+): Promise<CustomTemplateRecord> {
+  const base = cleanBase(backendUrl);
+  const res = await fetch(`${base}/db/templates`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      id: payload.id || undefined,
+      name: payload.name,
+      category: payload.category,
+      description: payload.description,
+      html_code: payload.htmlCode,
+      fields: payload.fields,
+      defaults: payload.defaults,
+      is_rtl: payload.isRtl,
+    }),
+  });
+  if (!res.ok) throw new Error(await parseError(res, "Failed to save custom template to Dokploy VPS"));
+  const data = (await res.json()) as { template: CustomTemplateRecord };
+  return data.template;
+}
+
+export async function deleteDokployTemplate(backendUrl: string, templateId: string): Promise<void> {
+  const base = cleanBase(backendUrl);
+  const res = await fetch(`${base}/db/templates/${encodeURIComponent(templateId)}`, {
+    method: "DELETE",
+  });
+  if (!res.ok) throw new Error(await parseError(res, "Failed to delete custom template"));
+}
+
+export async function startDokployTemplateBatch(
+  backendUrl: string,
+  payload: {
+    batchName: string;
+    items: TemplateBatchItemPayload[];
+  }
+): Promise<{ batch_id: string; status: string; total: number }> {
+  const base = cleanBase(backendUrl);
+  const res = await fetch(`${base}/jobs/template-batch`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      batch_name: payload.batchName,
+      items: payload.items,
+    }),
+  });
+  if (!res.ok) throw new Error(await parseError(res, "Failed to start server-side template render batch"));
+  return (await res.json()) as { batch_id: string; status: string; total: number };
+}
+
+export async function getDokployTemplateBatchStatus(
+  backendUrl: string,
+  batchId: string
+): Promise<TemplateBatchStatus> {
+  const base = cleanBase(backendUrl);
+  const res = await fetch(`${base}/jobs/template-batch/${encodeURIComponent(batchId)}`, {
+    method: "GET",
+  });
+  if (!res.ok) throw new Error(await parseError(res, "Failed to fetch batch job status"));
+  const raw = (await res.json()) as TemplateBatchStatus & {
+    saved_videos?: Array<Record<string, unknown>>;
+  };
+  return {
+    ...raw,
+    saved_videos: Array.isArray(raw.saved_videos) ? raw.saved_videos.map(mapRawVideo) : [],
+  };
+}
+
+export async function cancelDokployTemplateBatch(backendUrl: string, batchId: string): Promise<void> {
+  const base = cleanBase(backendUrl);
+  const res = await fetch(`${base}/jobs/template-batch/${encodeURIComponent(batchId)}/cancel`, {
+    method: "POST",
+  });
+  if (!res.ok) throw new Error(await parseError(res, "Failed to cancel batch job"));
+}
+
+export async function listDokployTemplateBatches(
+  backendUrl: string,
+  limit = 12
+): Promise<TemplateBatchStatus[]> {
+  const base = cleanBase(backendUrl);
+  if (!base) return [];
+  const res = await fetch(`${base}/jobs/template-batches?limit=${encodeURIComponent(String(limit))}`, {
+    method: "GET",
+  });
+  if (!res.ok) throw new Error(await parseError(res, "Failed to load recent template render batches"));
+  const data = (await res.json()) as {
+    batches?: Array<TemplateBatchStatus & { saved_videos?: Array<Record<string, unknown>> }>;
+  };
+  if (!Array.isArray(data.batches)) return [];
+  return data.batches.map((raw) => ({
+    ...raw,
+    saved_videos: Array.isArray(raw.saved_videos) ? raw.saved_videos.map(mapRawVideo) : [],
+  }));
+}
+
+export async function uploadDokployLongPdf(
+  backendUrl: string,
+  payload: { filename: string; title?: string; pdfBase64: string }
+): Promise<{
+  paper_id: string;
+  filename: string;
+  title: string;
+  total_pages: number;
+  has_pymupdf: boolean;
+  created_at: number;
+}> {
+  const base = cleanBase(backendUrl);
+  const res = await fetch(`${base}/db/papers/upload`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      filename: payload.filename,
+      title: payload.title,
+      pdf_base64: payload.pdfBase64,
+    }),
+  });
+  if (!res.ok) throw new Error(await parseError(res, "Failed to upload PDF to Dokploy VPS"));
+  return (await res.json()) as {
+    paper_id: string;
+    filename: string;
+    title: string;
+    total_pages: number;
+    has_pymupdf: boolean;
+    created_at: number;
+  };
+}
+
+export async function getDokployPdfPageImageJson(
+  backendUrl: string,
+  paperId: string,
+  pageNumber: number
+): Promise<{ paper_id: string; page_number: number; data_url: string }> {
+  const base = cleanBase(backendUrl);
+  const res = await fetch(
+    `${base}/db/papers/${encodeURIComponent(paperId)}/page/${encodeURIComponent(String(pageNumber))}?format=json`,
+    { method: "GET" }
+  );
+  if (!res.ok) throw new Error(await parseError(res, `Failed to load PDF page ${pageNumber}`));
+  return (await res.json()) as { paper_id: string; page_number: number; data_url: string };
+}
+
+export async function listDokployPaperJobs(
+  backendUrl: string,
+  limit = 15
+): Promise<import("../types").PaperJobRecord[]> {
+  const base = cleanBase(backendUrl);
+  if (!base) return [];
+  const res = await fetch(`${base}/db/paper-jobs?limit=${encodeURIComponent(String(limit))}`, {
+    method: "GET",
+  });
+  if (!res.ok) throw new Error(await parseError(res, "Failed to load paper jobs from Dokploy SQLite"));
+  const data = (await res.json()) as { jobs?: import("../types").PaperJobRecord[] };
+  return Array.isArray(data.jobs) ? data.jobs : [];
+}
+
+export async function getDokployPaperJob(
+  backendUrl: string,
+  jobId: string
+): Promise<import("../types").PaperJobRecord> {
+  const base = cleanBase(backendUrl);
+  const res = await fetch(`${base}/db/paper-jobs/${encodeURIComponent(jobId)}`, {
+    method: "GET",
+  });
+  if (!res.ok) throw new Error(await parseError(res, "Failed to load paper job details"));
+  const data = (await res.json()) as { job: import("../types").PaperJobRecord };
+  return data.job;
+}
+
+
+

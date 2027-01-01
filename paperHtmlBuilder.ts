@@ -145,7 +145,7 @@ export interface BuildRealPaperHtmlOptions {
   questionText: string;
   paperStyle: "lined_paper" | "whiteboard" | "chalkboard";
   penStyle: "stylus" | "hand_pen" | "none";
-  aspectRatio: "16:9" | "9:16" | "1:1";
+  aspectRatio: "16:9" | "9:16" | "1:1" | "4:5";
   isRtl: boolean;
   figureMode: "cropped_image" | "geometric_construction" | "none";
   croppedImageDataUrl?: string;
@@ -268,7 +268,7 @@ export function buildRealPaperHtml(opts: BuildRealPaperHtmlOptions): string {
   };
 
   const p = palettes[opts.paperStyle] || palettes.lined_paper;
-  const isVertical = opts.aspectRatio === "9:16";
+  const isVertical = opts.aspectRatio === "9:16" || opts.aspectRatio === "4:5";
   const isSquare = opts.aspectRatio === "1:1";
   const marginOffset = isVertical ? 42 : 76;
   const contentPadLeft = opts.isRtl ? (isVertical ? 26 : 56) : marginOffset + (isVertical ? 18 : 28);

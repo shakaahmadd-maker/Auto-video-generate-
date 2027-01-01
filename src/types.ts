@@ -12,7 +12,7 @@ export type VideoLength = "short" | "medium" | "long";
 
 export type RenderQuality = "l" | "m";
 
-export type AspectRatio = "16:9" | "9:16" | "1:1";
+export type AspectRatio = "16:9" | "9:16" | "1:1" | "4:5";
 
 export type SceneType = "2d" | "3d";
 
@@ -216,6 +216,7 @@ export type WorkspaceTab =
   | "editor"
   | "paper"
   | "campaigns"
+  | "templates"
   | "video_editor"
   | "render"
   | "videos"
@@ -736,7 +737,7 @@ export interface RenderResult {
   savedVideoId?: string;
 }
 
-export type VideoAssetKind = "full_paper" | "question_short" | "lesson";
+export type VideoAssetKind = "full_paper" | "question_short" | "lesson" | "template_video";
 
 export interface SavedVideoItem {
   id: string;
@@ -898,5 +899,132 @@ export interface CampaignRunProgress {
   videosSaved: number;
   statusMessage: string;
 }
+
+export interface CustomTemplateFieldDef {
+  key: string;
+  label: string;
+  type: "text" | "textarea" | "image" | "select" | "number";
+  options?: string[];
+  rtl?: boolean;
+}
+
+export interface CustomTemplateRecord {
+  id: string;
+  name: string;
+  category: string;
+  description: string;
+  htmlCode: string;
+  fields: CustomTemplateFieldDef[];
+  defaults: Record<string, string>;
+  isRtl: boolean;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface TemplateBatchItemPayload {
+  title: string;
+  filename?: string;
+  html_code: string;
+  aspect_ratio: AspectRatio;
+  quality: RenderQuality;
+  narration?: string;
+  voice?: string;
+  voice_rate?: string;
+  voice_pitch?: string;
+  audio_base64?: string | null;
+  audio_mime_type?: string | null;
+  silent_duration_sec?: number;
+  subtitles?: boolean;
+  platform?: string;
+  template_name?: string;
+  auto_thumbnail?: boolean;
+  embed_thumbnail?: boolean;
+}
+
+export interface TemplateBatchStatus {
+  batch_id: string;
+  batch_name: string;
+  status: "queued" | "running" | "done" | "error" | "cancelled";
+  cancelled?: boolean;
+  total: number;
+  completed: number;
+  failed: number;
+  current_index: number;
+  current_title: string;
+  saved_videos: SavedVideoItem[];
+  errors: Array<{ index: number; title: string; error: string }>;
+  created_at: number;
+  updated_at: number;
+}
+
+export type PaperPackagingMode = "both" | "clips_only" | "master_only";
+
+export type PaperAiModelTier = "smart_auto" | "economy" | "balanced" | "high_accuracy";
+
+export interface LongPdfUploadInfo {
+  paper_id: string;
+  filename: string;
+  title: string;
+  total_pages: number;
+  has_pymupdf: boolean;
+  created_at: number;
+}
+
+export type PaperJobItemStatus =
+  | "pending"
+  | "solving"
+  | "rendering"
+  | "saved"
+  | "failed";
+
+export interface PaperJobItemRecord {
+  item_id: string;
+  job_id: string;
+  sort_order: number;
+  question_number: string;
+  question_title: string;
+  question_text: string;
+  page_numbers: number[];
+  question_box?: PaperBoundingBox | null;
+  figure_box?: PaperBoundingBox | null;
+  status: PaperJobItemStatus;
+  overflow_sheets_count: number;
+  saved_video_id?: string | null;
+  duration_sec: number;
+  error_message?: string | null;
+  updated_at: number;
+}
+
+export type PaperJobStatus =
+  | "queued"
+  | "running"
+  | "stitching"
+  | "done"
+  | "partial_error"
+  | "cancelled"
+  | "error";
+
+export interface PaperJobRecord {
+  job_id: string;
+  paper_id?: string | null;
+  title: string;
+  status: PaperJobStatus;
+  cancelled: boolean;
+  packaging_mode: PaperPackagingMode;
+  aspect_ratio: AspectRatio;
+  quality: RenderQuality;
+  config?: Record<string, unknown>;
+  master_video_id?: string | null;
+  chapters_text?: string | null;
+  total_items: number;
+  completed_items: number;
+  failed_items: number;
+  current_label: string;
+  created_at: number;
+  updated_at: number;
+  items?: PaperJobItemRecord[];
+}
+
+
 
 
