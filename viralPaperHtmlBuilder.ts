@@ -21,6 +21,12 @@
  *   - window.__PHASE_TIMESTAMPS_MS__ : { understand, plan, solve, takeaway } for interactive phase jump
  *   - window.__SFX_EVENTS_MS__       : [{ t_ms, kind: "whoosh" | "tick" | "chime" }] for FFmpeg audio mix
  */
+import {
+  getInkPaletteConfig,
+  getWritingStyleConfig,
+  type InkPaletteId,
+  type WritingStyleId,
+} from "./src/data/examBoards";
 
 export type ViralPencilTone = "black" | "blue" | "orange" | "purple" | "green";
 
@@ -156,6 +162,10 @@ export interface BuildViralPaperHtmlOptions {
   subject: string;
   aspectRatio: "16:9" | "9:16" | "1:1" | "4:5";
   isRtl: boolean;
+  writingStyle?: WritingStyleId;
+  inkPalette?: InkPaletteId;
+  examBoardBadge?: string;
+  showMarkBadges?: boolean;
   planSteps: string[];
   subjectGraphic?: ViralSubjectGraphic | null;
   beats: ViralPlannerBeat[];
@@ -293,9 +303,15 @@ export function buildViralPaperHtml(opts: BuildViralPaperHtmlOptions): string {
     defaultDurationMs: estimateBeatMs(b),
   }));
 
+  const writingCfg = opts.writingStyle ? getWritingStyleConfig(opts.writingStyle) : null;
+  const inkCfg = opts.inkPalette ? getInkPaletteConfig(opts.inkPalette) : null;
+  const fullHeader = opts.examBoardBadge
+    ? `${opts.questionHeader || opts.paperTitle || "Problem"} · ${opts.examBoardBadge}`
+    : opts.questionHeader || opts.paperTitle || "Problem";
+
   const payload = {
     paperTitle: opts.paperTitle || "Visual Lesson",
-    questionHeader: opts.questionHeader || opts.paperTitle || "Problem",
+    questionHeader: fullHeader,
     questionRaw: opts.questionText || "",
     questionHtml: formatMathHtml(opts.questionText || ""),
     croppedQuestionImg: croppedImg,
@@ -311,7 +327,12 @@ export function buildViralPaperHtml(opts: BuildViralPaperHtmlOptions): string {
 
   const handFont = opts.isRtl
     ? "'Amiri', 'Noto Naskh Arabic', Georgia, serif"
-    : "'Caveat', 'Kalam', 'Segoe Print', 'Bradley Hand', cursive";
+    : writingCfg?.fontFamily || "'Caveat', 'Kalam', 'Segoe Print', 'Bradley Hand', cursive";
+  const extraFontLink = writingCfg?.googleFontsCssUrl
+    ? `<link href="${writingCfg.googleFontsCssUrl}" rel="stylesheet" />`
+    : "";
+  const baseBg = inkCfg?.isDark ? "#0F172A" : inkCfg?.boardBg || "#F6F4EC";
+  const baseInk = inkCfg?.coreInk || "#1E293B";
 
   return `<!DOCTYPE html>
 <html lang="${opts.isRtl ? "ar" : "en"}" dir="${opts.isRtl ? "rtl" : "ltr"}">
@@ -319,6 +340,7 @@ export function buildViralPaperHtml(opts: BuildViralPaperHtmlOptions): string {
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
 <title>${escapeHtml(opts.paperTitle || "Viral Taped-Paper Lesson")}</title>
+${extraFontLink}
 <style>
   @import url('https://fonts.googleapis.com/css2?family=Caveat:wght@500;600;700&family=IBM+Plex+Mono:wght@500;600&family=Source+Serif+4:ital,wght@0,500;0,600;1,500&display=swap');
 
@@ -327,8 +349,8 @@ export function buildViralPaperHtml(opts: BuildViralPaperHtmlOptions): string {
     width: 100%;
     height: 100%;
     overflow: hidden;
-    background: #F6F4EC;
-    color: #1E293B;
+    background: ${baseBg};
+    color: ${baseInk};
     font-family: 'Source Serif 4', Georgia, serif;
     -webkit-font-smoothing: antialiased;
   }

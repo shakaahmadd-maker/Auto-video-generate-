@@ -2,6 +2,8 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { Check, ChevronRight, Clapperboard, FileText, Film, Loader2 } from "lucide-react";
 import type {
   AspectRatio,
+  ExamBoardId,
+  PaperArchetypeId,
   PaperJobRecord,
   SavedVideoItem,
   ScienceSubject,
@@ -9,6 +11,11 @@ import type {
   StudioTheme,
   VoiceId,
 } from "../types";
+import {
+  detectExamBoardFromText,
+  normalizeExamBoardId,
+  normalizePaperArchetypeId,
+} from "../data/examBoards";
 import {
   getDokployPaperJob,
   getDokployPdfPageImageJson,
@@ -123,6 +130,8 @@ export const PdfPaperWorkflowTabs: React.FC<PdfPaperWorkflowTabsProps> = ({
   const [paperTitle, setPaperTitle] = useState<string>("");
   const [detectedSubject, setDetectedSubject] = useState<ScienceSubject>("mathematics");
   const [detectedLanguage, setDetectedLanguage] = useState<string>("English");
+  const [detectedExamBoard, setDetectedExamBoard] = useState<ExamBoardId>("auto");
+  const [detectedArchetype, setDetectedArchetype] = useState<PaperArchetypeId>("auto");
   const [questions, setQuestions] = useState<CuratedPaperQuestion[]>([]);
   const [parseProgress, setParseProgress] = useState<ChunkParseProgress | null>(null);
   const [parseError, setParseError] = useState<string | null>(null);
@@ -150,6 +159,7 @@ export const PdfPaperWorkflowTabs: React.FC<PdfPaperWorkflowTabsProps> = ({
   const [isStartingJob, setIsStartingJob] = useState(false);
   const [jobError, setJobError] = useState<string | null>(null);
   const lastNotifiedJobDoneRef = useRef<string | null>(null);
+  const lastSavedCountRef = useRef<number>(0);
 
   const selectedQuestions = useMemo(
     () => questions.filter((q) => q.selected),
@@ -201,6 +211,12 @@ export const PdfPaperWorkflowTabs: React.FC<PdfPaperWorkflowTabsProps> = ({
         if (cancelled || !data.job) return;
         const job = data.job;
         setLiveJob(job);
+
+        // Refresh Saved Videos immediately as each individual question finishes saving
+        if (job.completed_items > lastSavedCountRef.current) {
+          lastSavedCountRef.current = job.completed_items;
+          void onVideosSaved();
+        }
 
         const isTerminal =
           job.status === "done" ||
@@ -264,6 +280,16 @@ export const PdfPaperWorkflowTabs: React.FC<PdfPaperWorkflowTabsProps> = ({
 
       const cleanBaseTitle = file.name.replace(/\.[^.]+$/, "").replace(/[_-]+/g, " ").trim();
       setPaperTitle(cleanBaseTitle || "Exam Paper Solution");
+
+      // Immediate filename-based Exam Board & Sub-Paper detection (e.g. 9702_s24_qp_11.pdf, 0580_m24_qp_42.pdf)
+      const hint = detectExamBoardFromText(file.name);
+      setDetectedExamBoard(hint.board);
+      setDetectedArchetype(hint.archetype);
+      setSettings((prev) => ({
+        ...prev,
+        examBoard: hint.board !== "auto" ? hint.board : prev.examBoard,
+        paperArchetype: hint.archetype !== "auto" ? hint.archetype : prev.paperArchetype,
+      }));
 
       const mime = (file.type || "").toLowerCase();
       setIsUploadingPdf(true);
@@ -506,6 +532,8 @@ export const PdfPaperWorkflowTabs: React.FC<PdfPaperWorkflowTabsProps> = ({
           paper_title?: string;
           detected_subject?: string;
           detected_language?: string;
+          detected_exam_board?: string;
+          detected_paper_archetype?: string;
           questions?: ParsedChunkApiQuestion[];
         };
 
@@ -519,6 +547,20 @@ export const PdfPaperWorkflowTabs: React.FC<PdfPaperWorkflowTabsProps> = ({
           }
           if (data.detected_language) {
             setDetectedLanguage(data.detected_language);
+          }
+          const boardFromChunk = normalizeExamBoardId(data.detected_exam_board);
+          const archFromChunk = normalizePaperArchetypeId(data.detected_paper_archetype);
+          if (boardFromChunk !== "auto") {
+            setDetectedExamBoard(boardFromChunk);
+            setSettings((prev) =>
+              prev.examBoard === "auto" ? { ...prev, examBoard: boardFromChunk } : prev
+            );
+          }
+          if (archFromChunk !== "auto") {
+            setDetectedArchetype(archFromChunk);
+            setSettings((prev) =>
+              prev.paperArchetype === "auto" ? { ...prev, paperArchetype: archFromChunk } : prev
+            );
           }
         }
 
@@ -613,6 +655,8 @@ export const PdfPaperWorkflowTabs: React.FC<PdfPaperWorkflowTabsProps> = ({
     setEndPage(1);
     setSkipCoverPage(false);
     setPaperTitle("");
+    setDetectedExamBoard("auto");
+    setDetectedArchetype("auto");
     setQuestions([]);
     setParseError(null);
     setParseProgress(null);
@@ -695,6 +739,11 @@ export const PdfPaperWorkflowTabs: React.FC<PdfPaperWorkflowTabsProps> = ({
           camera_mode: settings.cameraMode,
           explain_question_first: settings.explainQuestionFirst,
           debug_boxes: settings.debugBoxes,
+          exam_board: settings.examBoard,
+          paper_archetype: settings.paperArchetype,
+          writing_style: settings.writingStyle,
+          ink_palette: settings.inkPalette,
+          show_mark_badges: settings.showMarkBadges,
           voice: settings.voice,
           speaker_persona: settings.speakerPersona,
           custom_speaker_persona: settings.customSpeakerPersona,
@@ -710,6 +759,7 @@ export const PdfPaperWorkflowTabs: React.FC<PdfPaperWorkflowTabsProps> = ({
 
       const data = (await res.json()) as { job: PaperJobRecord };
       lastNotifiedJobDoneRef.current = null;
+      lastSavedCountRef.current = 0;
       setLiveJob(data.job);
       setActiveJobId(data.job.job_id);
       try {
@@ -942,6 +992,8 @@ export const PdfPaperWorkflowTabs: React.FC<PdfPaperWorkflowTabsProps> = ({
           paperTitle={paperTitle}
           detectedSubject={detectedSubject}
           detectedLanguage={detectedLanguage}
+          detectedExamBoard={detectedExamBoard}
+          detectedArchetype={detectedArchetype}
           questions={questions}
           parseProgress={parseProgress}
           parseError={parseError}

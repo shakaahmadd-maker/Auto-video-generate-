@@ -1,8 +1,11 @@
 import type {
   AspectRatio,
   DirectPdfCameraMode,
+  ExamBoardId,
   ExtractedPaperQuestion,
+  InkPaletteId,
   PaperAiModelTier,
+  PaperArchetypeId,
   PaperBoundingBox,
   PaperPackagingMode,
   PaperSolverEngine,
@@ -12,6 +15,7 @@ import type {
   ScienceSubject,
   SpeakerPersonaId,
   VoiceId,
+  WritingStyleId,
 } from "../../types";
 
 export type PaperWorkflowStep = "plan" | "render" | "output";
@@ -23,6 +27,11 @@ export interface CuratedPaperQuestion extends ExtractedPaperQuestion {
 
 export interface PaperPlanSettings {
   solverEngine: PaperSolverEngine;
+  examBoard: ExamBoardId;
+  paperArchetype: PaperArchetypeId;
+  writingStyle: WritingStyleId;
+  inkPalette: InkPaletteId;
+  showMarkBadges: boolean;
   paperStyle: PaperStyle;
   penStyle: PenStyle;
   cameraMode: DirectPdfCameraMode;
@@ -213,6 +222,11 @@ export function createDefaultPaperPlanSettings(overrides?: {
 }): PaperPlanSettings {
   return {
     solverEngine: "direct_pdf",
+    examBoard: "auto",
+    paperArchetype: "auto",
+    writingStyle: "goodnotes_hand",
+    inkPalette: "et_physics",
+    showMarkBadges: true,
     paperStyle: "lined_paper",
     penStyle: "stylus",
     cameraMode: "zoomed_question",

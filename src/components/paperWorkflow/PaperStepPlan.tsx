@@ -27,12 +27,25 @@ import {
   VOICE_OPTIONS,
   type AspectRatio,
   type DirectPdfCameraMode,
+  type ExamBoardId,
+  type InkPaletteId,
   type PaperAiModelTier,
+  type PaperArchetypeId,
   type PaperPackagingMode,
   type PaperSolverEngine,
   type ScienceSubject,
   type StudioTheme,
+  type WritingStyleId,
 } from "../../types";
+import {
+  EXAM_BOARDS,
+  INK_PALETTES,
+  PAPER_ARCHETYPES,
+  WRITING_STYLES,
+  getExamBoardConfig,
+  getPaperArchetypeConfig,
+  getWritingStyleConfig,
+} from "../../data/examBoards";
 import {
   estimatePaperApiCostUsd,
   formatPageSpan,
@@ -56,6 +69,8 @@ interface PaperStepPlanProps {
   paperTitle: string;
   detectedSubject: ScienceSubject;
   detectedLanguage: string;
+  detectedExamBoard?: ExamBoardId;
+  detectedArchetype?: PaperArchetypeId;
   questions: CuratedPaperQuestion[];
   parseProgress: ChunkParseProgress | null;
   parseError: string | null;
@@ -93,8 +108,8 @@ const ENGINE_CARDS: Array<{
   },
   {
     id: "direct_pdf",
-    title: "Direct-on-PDF + Clean Paper Overflow",
-    meta: "Writes on PDF page, auto-continues on Clean Paper",
+    title: "Split-Screen Exam Paper + Whiteboard",
+    meta: "Top 45% Question Crop · Bottom 55% Mark-Scheme & Ink Whiteboard",
   },
   {
     id: "paper_html",
@@ -178,6 +193,8 @@ export const PaperStepPlan: React.FC<PaperStepPlanProps> = ({
   paperTitle,
   detectedSubject,
   detectedLanguage,
+  detectedExamBoard = "auto",
+  detectedArchetype = "auto",
   questions,
   parseProgress,
   parseError,
@@ -887,6 +904,170 @@ export const PaperStepPlan: React.FC<PaperStepPlanProps> = ({
                   })}
                 </div>
               </div>
+
+              {/* Exam Board & Sub-Paper Format */}
+              <div className={`space-y-2.5 pt-3 border-t ${borderCls}`}>
+                <div className="flex items-center justify-between gap-2">
+                  <label className={`block text-[11px] font-medium ${mutedCls}`}>
+                    Exam Board & Sub-Paper Format
+                  </label>
+                  {detectedExamBoard !== "auto" && (
+                    <span className="text-[10px] font-semibold text-emerald-500 truncate max-w-[170px]">
+                      Detected: {getExamBoardConfig(detectedExamBoard).shortBadge}
+                      {detectedArchetype !== "auto"
+                        ? ` · ${getPaperArchetypeConfig(detectedArchetype).shortLabel}`
+                        : ""}
+                    </span>
+                  )}
+                </div>
+
+                <div className="grid grid-cols-2 gap-2">
+                  <div>
+                    <label className={`block text-[10px] font-medium mb-1 ${mutedCls}`}>
+                      Exam Board
+                    </label>
+                    <select
+                      value={settings.examBoard}
+                      onChange={(e) =>
+                        onUpdateSettings((prev) => ({
+                          ...prev,
+                          examBoard: e.target.value as ExamBoardId,
+                        }))
+                      }
+                      className={`w-full rounded-lg border px-2 py-1.5 text-xs outline-none ${inputCls}`}
+                    >
+                      {EXAM_BOARDS.map((board) => (
+                        <option key={board.id} value={board.id}>
+                          {board.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className={`block text-[10px] font-medium mb-1 ${mutedCls}`}>
+                      Paper Format
+                    </label>
+                    <select
+                      value={settings.paperArchetype}
+                      onChange={(e) =>
+                        onUpdateSettings((prev) => ({
+                          ...prev,
+                          paperArchetype: e.target.value as PaperArchetypeId,
+                        }))
+                      }
+                      className={`w-full rounded-lg border px-2 py-1.5 text-xs outline-none ${inputCls}`}
+                    >
+                      {PAPER_ARCHETYPES.map((arch) => (
+                        <option key={arch.id} value={arch.id}>
+                          {arch.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+
+                <label
+                  className={`flex items-center gap-2 text-[11px] cursor-pointer select-none ${mutedCls}`}
+                >
+                  <input
+                    type="checkbox"
+                    checked={settings.showMarkBadges}
+                    onChange={(e) =>
+                      onUpdateSettings((prev) => ({
+                        ...prev,
+                        showMarkBadges: e.target.checked,
+                      }))
+                    }
+                    className="rounded accent-[#FF6B00]"
+                  />
+                  <span>
+                    Show Mark-Scheme Badges (
+                    {getExamBoardConfig(settings.examBoard).markTags.slice(0, 3).join("/")}) &
+                    Examiner Traps
+                  </span>
+                </label>
+              </div>
+
+              {/* Writing Style & Semantic Ink Studio */}
+              {settings.solverEngine !== "manim" && (
+                <div className={`space-y-2.5 pt-3 border-t ${borderCls}`}>
+                  <div className="flex items-center justify-between gap-2">
+                    <label className={`block text-[11px] font-medium ${mutedCls}`}>
+                      Writing Style & Semantic Ink
+                    </label>
+                    <span className={`text-[10px] ${mutedCls} truncate max-w-[165px]`}>
+                      {getWritingStyleConfig(settings.writingStyle).shortLabel}
+                    </span>
+                  </div>
+
+                  <div>
+                    <label className={`block text-[10px] font-medium mb-1 ${mutedCls}`}>
+                      Handwriting / Script Style
+                    </label>
+                    <select
+                      value={settings.writingStyle}
+                      onChange={(e) =>
+                        onUpdateSettings((prev) => ({
+                          ...prev,
+                          writingStyle: e.target.value as WritingStyleId,
+                        }))
+                      }
+                      className={`w-full rounded-lg border px-2.5 py-1.5 text-xs outline-none ${inputCls}`}
+                    >
+                      {WRITING_STYLES.map((style) => (
+                        <option key={style.id} value={style.id}>
+                          {style.label}
+                        </option>
+                      ))}
+                    </select>
+                    <p className={`text-[10px] mt-1 ${mutedCls}`}>
+                      {getWritingStyleConfig(settings.writingStyle).description}
+                    </p>
+                  </div>
+
+                  <div>
+                    <label className={`block text-[10px] font-medium mb-1.5 ${mutedCls}`}>
+                      Semantic Ink Palette (Formula · Steps · Traps · Answer)
+                    </label>
+                    <div className="grid grid-cols-5 gap-1.5">
+                      {INK_PALETTES.map((pal) => {
+                        const active = settings.inkPalette === pal.id;
+                        return (
+                          <button
+                            key={pal.id}
+                            type="button"
+                            title={`${pal.label} — ${pal.description}`}
+                            onClick={() =>
+                              onUpdateSettings((prev) => ({ ...prev, inkPalette: pal.id }))
+                            }
+                            className={`px-1.5 py-1.5 rounded-lg border text-center transition-colors ${
+                              active
+                                ? isLight
+                                  ? "border-[#FF6B00] bg-orange-50/80 text-slate-900"
+                                  : "border-[#FF6B00] bg-[#FF6B00]/12 text-white"
+                                : subtleCls
+                            }`}
+                          >
+                            <span className="flex items-center justify-center gap-0.5 mb-1">
+                              {pal.swatches.map((hex, i) => (
+                                <span
+                                  key={`${pal.id}-sw-${i}`}
+                                  className="w-2.5 h-2.5 rounded-full border border-slate-500/35"
+                                  style={{ backgroundColor: hex }}
+                                />
+                              ))}
+                            </span>
+                            <span className="block text-[10px] font-medium truncate">
+                              {pal.shortLabel}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                </div>
+              )}
 
               {/* Clean Paper / Overflow Sheet Style + Pen + Camera */}
               {settings.solverEngine !== "manim" && settings.solverEngine !== "viral_paper" && (

@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertCircle,
   Check,
@@ -7,6 +7,7 @@ import {
   Download,
   Edit3,
   Film,
+  HardDrive,
   Image as ImageIcon,
   Layers,
   Loader2,
@@ -23,6 +24,7 @@ import {
   getDokployVideoStreamUrl,
   getDokployVideoThumbnailUrl,
 } from "../utils/dokployDb";
+import { getSavedVideoBlob } from "../utils/videoLibrary";
 
 interface SavedVideosTabProps {
   backendUrl: string;
@@ -75,12 +77,53 @@ export const SavedVideosTab: React.FC<SavedVideosTabProps> = ({
   const [aspectFilter, setAspectFilter] = useState<"all" | "16:9" | "9:16" | "1:1" | "4:5">("all");
 
   const [playingId, setPlayingId] = useState<string | null>(null);
+  const [localBlobUrls, setLocalBlobUrls] = useState<Record<string, string>>({});
+  const localBlobUrlsRef = useRef<Record<string, string>>({});
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editingTitle, setEditingTitle] = useState("");
   const [confirmClearAll, setConfirmClearAll] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [copiedChaptersId, setCopiedChaptersId] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
+
+  useEffect(() => {
+    localBlobUrlsRef.current = localBlobUrls;
+  }, [localBlobUrls]);
+
+  useEffect(() => {
+    return () => {
+      Object.values(localBlobUrlsRef.current).forEach((u) => URL.revokeObjectURL(u));
+    };
+  }, []);
+
+  const isLocalItem = (item: SavedVideoItem) =>
+    item.id.startsWith("local_") || item.storageBackend === "local_indexeddb";
+
+  const ensureLocalBlobUrl = async (id: string): Promise<string> => {
+    if (localBlobUrlsRef.current[id]) return localBlobUrlsRef.current[id];
+    const blob = await getSavedVideoBlob(id);
+    if (!blob) throw new Error("Local saved video file was not found in browser storage.");
+    const url = URL.createObjectURL(blob);
+    setLocalBlobUrls((prev) => ({ ...prev, [id]: url }));
+    return url;
+  };
+
+  const handleStartPlay = async (item: SavedVideoItem) => {
+    setActionError(null);
+    if (isLocalItem(item)) {
+      setBusyId(item.id);
+      try {
+        await ensureLocalBlobUrl(item.id);
+        setPlayingId(item.id);
+      } catch (err) {
+        setActionError(err instanceof Error ? err.message : "Could not load local video.");
+      } finally {
+        setBusyId(null);
+      }
+      return;
+    }
+    setPlayingId(item.id);
+  };
 
   const totalBytes = useMemo(
     () => videos.reduce((acc, v) => acc + (v.fileSizeBytes || 0), 0),
@@ -104,15 +147,32 @@ export const SavedVideosTab: React.FC<SavedVideosTabProps> = ({
     });
   }, [videos, searchQuery, kindFilter, aspectFilter, activeCampaignFilterId]);
 
-  const handleDownloadMp4 = (item: SavedVideoItem) => {
-    const url = getDokployVideoStreamUrl(backendUrl, item.id);
-    if (!url) return;
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = item.filename || `${item.title.replace(/[^a-z0-9-_]+/gi, "-")}.mp4`;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
+  const handleDownloadMp4 = async (item: SavedVideoItem) => {
+    setActionError(null);
+    try {
+      let url = "";
+      let shouldRevoke = false;
+      if (isLocalItem(item)) {
+        const blob = await getSavedVideoBlob(item.id);
+        if (!blob) throw new Error("Local saved video file was not found.");
+        url = URL.createObjectURL(blob);
+        shouldRevoke = true;
+      } else {
+        url = getDokployVideoStreamUrl(backendUrl, item.id);
+      }
+      if (!url) return;
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = item.filename || `${item.title.replace(/[^a-z0-9-_]+/gi, "-")}.mp4`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      if (shouldRevoke) {
+        window.setTimeout(() => URL.revokeObjectURL(url), 4000);
+      }
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : "Failed to download MP4.");
+    }
   };
 
   const handleDownloadThumbnail = (item: SavedVideoItem) => {
@@ -142,10 +202,16 @@ export const SavedVideosTab: React.FC<SavedVideosTabProps> = ({
     setBusyId(item.id);
     setActionError(null);
     try {
-      const url = getDokployVideoStreamUrl(backendUrl, item.id);
-      const res = await fetch(url);
-      if (!res.ok) throw new Error(`Failed to fetch video from Dokploy DB (HTTP ${res.status})`);
-      const blob = await res.blob();
+      let blob: Blob | null = null;
+      if (isLocalItem(item)) {
+        blob = await getSavedVideoBlob(item.id);
+        if (!blob) throw new Error("Local saved video file was not found.");
+      } else {
+        const url = getDokployVideoStreamUrl(backendUrl, item.id);
+        const res = await fetch(url);
+        if (!res.ok) throw new Error(`Failed to fetch video from Dokploy DB (HTTP ${res.status})`);
+        blob = await res.blob();
+      }
       onOpenInVideoEditor(item, blob);
     } catch (err) {
       setActionError(err instanceof Error ? err.message : "Failed to load video into editor.");
@@ -190,32 +256,32 @@ export const SavedVideosTab: React.FC<SavedVideosTabProps> = ({
           <div className="flex items-center gap-2.5 flex-wrap">
             <h2 className="text-lg font-bold text-white flex items-center gap-2">
               <Database className="w-5 h-5 text-emerald-400" />
-              Dokploy Database Video Library
+              Saved Video Library
             </h2>
             <span className="rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-300">
-              {videos.length} Saved • {formatBytes(totalBytes)} on Server
+              {videos.length} Saved • {formatBytes(totalBytes)}
             </span>
           </div>
           <p className="text-xs text-slate-400">
-            All rendered full papers, per-question shorts, and thumbnails are stored permanently in your Dokploy SQLite database & volume until you delete them (never saved in browser storage).
+            Rendered full papers, per-question clips, and studio lessons auto-save to your Dokploy SQLite database (with automatic local backup if offline).
           </p>
         </div>
 
         <div className="flex items-center gap-2 flex-wrap">
           <button
             type="button"
-            disabled={!backendConnected || loading}
+            disabled={loading}
             onClick={onRefresh}
             className="inline-flex items-center gap-1.5 rounded-xl border border-slate-700 bg-slate-800/80 hover:bg-slate-800 disabled:opacity-40 px-3 py-2 text-xs font-semibold text-slate-200"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${loading ? "animate-spin" : ""}`} />
-            Refresh DB
+            Refresh
           </button>
 
-          {videos.length > 0 && backendConnected && (
+          {videos.length > 0 && (
             confirmClearAll ? (
               <div className="inline-flex items-center gap-1.5 rounded-xl border border-rose-500/40 bg-rose-500/15 px-3 py-1.5 text-xs">
-                <span className="text-rose-200 font-medium">Delete all from Dokploy DB?</span>
+                <span className="text-rose-200 font-medium">Delete all saved videos?</span>
                 <button
                   type="button"
                   onClick={async () => {
@@ -255,9 +321,9 @@ export const SavedVideosTab: React.FC<SavedVideosTabProps> = ({
           <div className="flex items-start gap-2.5 text-xs text-amber-200">
             <AlertCircle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
             <div>
-              <p className="font-semibold">Connect Dokploy Database Backend</p>
+              <p className="font-semibold">Dokploy Backend Disconnected — Showing Local Saved Videos</p>
               <p className="text-amber-200/80 mt-0.5">
-                Videos are stored exclusively in your Dokploy SQLite database (zero browser storage). Connect your Dokploy renderer URL to view, stream, and manage your saved videos.
+                Connect your Dokploy renderer URL to sync and stream server-stored videos alongside local backups.
               </p>
             </div>
           </div>
@@ -359,10 +425,14 @@ export const SavedVideosTab: React.FC<SavedVideosTabProps> = ({
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-5">
           {filteredVideos.map((item) => {
-            const streamUrl = getDokployVideoStreamUrl(backendUrl, item.id);
-            const thumbUrl = item.hasThumbnail
-              ? getDokployVideoThumbnailUrl(backendUrl, item.id)
-              : "";
+            const localSaved = isLocalItem(item);
+            const streamUrl = localSaved
+              ? localBlobUrls[item.id] || ""
+              : getDokployVideoStreamUrl(backendUrl, item.id);
+            const thumbUrl =
+              !localSaved && item.hasThumbnail
+                ? getDokployVideoThumbnailUrl(backendUrl, item.id)
+                : "";
             const isPlaying = playingId === item.id;
             const isBusy = busyId === item.id;
             const kindLabel =
@@ -381,7 +451,7 @@ export const SavedVideosTab: React.FC<SavedVideosTabProps> = ({
               >
                 {/* Thumbnail or Video Player */}
                 <div className="relative aspect-video bg-slate-950 flex items-center justify-center overflow-hidden">
-                  {isPlaying ? (
+                  {isPlaying && streamUrl ? (
                     <video
                       src={streamUrl}
                       poster={thumbUrl || undefined}
@@ -406,16 +476,20 @@ export const SavedVideosTab: React.FC<SavedVideosTabProps> = ({
                       )}
                       <button
                         type="button"
-                        onClick={() => setPlayingId(item.id)}
+                        onClick={() => void handleStartPlay(item)}
                         className="absolute inset-0 bg-slate-950/35 hover:bg-slate-950/20 flex items-center justify-center transition group"
                       >
                         <span className="w-12 h-12 rounded-full bg-indigo-600/95 group-hover:scale-105 text-white flex items-center justify-center shadow-xl transition">
-                          <Play className="w-5 h-5 ml-0.5" />
+                          {isBusy ? (
+                            <Loader2 className="w-5 h-5 animate-spin" />
+                          ) : (
+                            <Play className="w-5 h-5 ml-0.5" />
+                          )}
                         </span>
                       </button>
 
                       {/* Overlay badges */}
-                      <div className="absolute top-2.5 left-2.5 flex items-center gap-1.5">
+                      <div className="absolute top-2.5 left-2.5 flex items-center gap-1.5 flex-wrap">
                         <span
                           className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[10px] font-bold uppercase ${
                             item.kind === "question_short"
@@ -435,6 +509,12 @@ export const SavedVideosTab: React.FC<SavedVideosTabProps> = ({
                         <span className="rounded-md bg-slate-950/85 border border-white/15 px-1.5 py-0.5 text-[10px] font-bold text-white">
                           {item.aspectRatio}
                         </span>
+                        {localSaved && (
+                          <span className="inline-flex items-center gap-1 rounded-md bg-amber-500/90 px-1.5 py-0.5 text-[10px] font-bold text-slate-950">
+                            <HardDrive className="w-2.5 h-2.5" />
+                            Local
+                          </span>
+                        )}
                       </div>
 
                       <span className="absolute bottom-2 right-2 rounded-md bg-slate-950/90 px-2 py-0.5 text-[11px] font-bold text-white">
@@ -513,14 +593,14 @@ export const SavedVideosTab: React.FC<SavedVideosTabProps> = ({
                   <div className="flex items-center gap-1.5 flex-wrap pt-2 border-t border-slate-800/80">
                     <button
                       type="button"
-                      onClick={() => handleDownloadMp4(item)}
+                      onClick={() => void handleDownloadMp4(item)}
                       className="flex-1 inline-flex items-center justify-center gap-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 px-2.5 py-1.5 text-[11px] font-semibold text-white transition"
                     >
                       <Download className="w-3.5 h-3.5" />
                       Download MP4
                     </button>
 
-                    {item.hasThumbnail && (
+                    {!localSaved && item.hasThumbnail && (
                       <button
                         type="button"
                         onClick={() => handleDownloadThumbnail(item)}

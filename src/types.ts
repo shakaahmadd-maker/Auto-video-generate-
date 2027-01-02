@@ -258,6 +258,13 @@ export type PaperSolverEngine = "viral_paper" | "direct_pdf" | "paper_html" | "m
 
 export type DirectPdfCameraMode = "zoomed_question" | "full_page";
 
+export type {
+  ExamBoardId,
+  InkPaletteId,
+  PaperArchetypeId,
+  WritingStyleId,
+} from "./data/examBoards";
+
 /** Normalized [ymin, xmin, ymax, xmax] bounding box in 0..1000 page coordinates */
 export type PaperBoundingBox = [number, number, number, number];
 
@@ -775,7 +782,7 @@ export interface SavedVideoItem {
   questionNumber?: string | null;
   chaptersText?: string | null;
   hasThumbnail?: boolean;
-  storageBackend?: "dokploy_db";
+  storageBackend?: "dokploy_db" | "local_indexeddb";
   savedAt: string;
 }
 

@@ -30,6 +30,13 @@ import {
   upsertDokployCampaign,
 } from "./utils/dokployDb";
 import {
+  clearSavedVideos as clearLocalSavedVideos,
+  deleteSavedVideo as deleteLocalSavedVideo,
+  listSavedVideos as listLocalSavedVideos,
+  renameSavedVideo as renameLocalSavedVideo,
+  saveVideoToLibrary as saveLocalVideoToLibrary,
+} from "./utils/videoLibrary";
+import {
   cropRegionFromPageImage,
   isValidBoundingBox,
   renderPaperFileToPageImages,
@@ -552,15 +559,118 @@ export default function App() {
   const latestRenderBlobRef = useRef<Blob | null>(null);
   const audioPreviewRef = useRef<HTMLAudioElement | null>(null);
 
-  // Sync videos, channel logo branding, custom templates, and campaign history exclusively from Dokploy SQLite DB
+  const mergeSavedVideoLists = (
+    serverList: SavedVideoItem[],
+    localList: SavedVideoItem[]
+  ): SavedVideoItem[] => {
+    const byId = new Map<string, SavedVideoItem>();
+    for (const item of serverList) {
+      byId.set(item.id, { ...item, storageBackend: item.storageBackend || "dokploy_db" });
+    }
+    for (const item of localList) {
+      if (!byId.has(item.id)) {
+        byId.set(item.id, { ...item, storageBackend: "local_indexeddb" });
+      }
+    }
+    return Array.from(byId.values()).sort(
+      (a, b) => new Date(b.savedAt).getTime() - new Date(a.savedAt).getTime()
+    );
+  };
+
+  const persistRenderedVideoToLibrary = async (opts: {
+    base: string;
+    blob: Blob;
+    clipId?: string;
+    title: string;
+    filename: string;
+    topic?: string;
+    subject?: ScienceSubject;
+    aspectRatio: AspectRatio;
+    voice: VoiceId;
+    quality: RenderQuality;
+    sceneCount: number;
+    kind?: "full_paper" | "question_short" | "lesson" | "template_video";
+    renderDurationMs?: number;
+    durationSec?: number;
+  }): Promise<SavedVideoItem> => {
+    const cleanBase = normalizeUrl(opts.base);
+    if (cleanBase) {
+      // 1) Prefer server-side clip move (instant, zero large base64 upload) when a clipId exists
+      if (opts.clipId) {
+        try {
+          const saved = await saveClipToDokployDb(cleanBase, {
+            clipId: opts.clipId,
+            title: opts.title,
+            filename: opts.filename,
+            aspectRatio: opts.aspectRatio,
+            voice: opts.voice,
+            quality: opts.quality,
+            sceneCount: opts.sceneCount,
+            kind: opts.kind || "lesson",
+            autoThumbnail: campaignAutoThumbnail,
+            embedThumbnail: campaignAutoThumbnail,
+          });
+          setSavedVideos((prev) => [saved, ...prev.filter((v) => v.id !== saved.id)]);
+          return saved;
+        } catch {
+          // Fall through to direct blob upload
+        }
+      }
+      // 2) Try direct upload to Dokploy SQLite DB
+      try {
+        const saved = await uploadBlobToDokployDb(cleanBase, opts.blob, {
+          title: opts.title,
+          filename: opts.filename,
+          aspectRatio: opts.aspectRatio,
+          voice: opts.voice,
+          quality: opts.quality,
+          sceneCount: opts.sceneCount,
+          kind: opts.kind || "lesson",
+          autoThumbnail: campaignAutoThumbnail,
+          embedThumbnail: campaignAutoThumbnail,
+        });
+        setSavedVideos((prev) => [saved, ...prev.filter((v) => v.id !== saved.id)]);
+        return saved;
+      } catch {
+        // Fall through to local IndexedDB backup so created videos are NEVER lost
+      }
+    }
+
+    // 3) Guaranteed fallback: persist MP4 blob in browser IndexedDB library
+    const localItem: SavedVideoItem = {
+      id: `local_${createId("vid")}`,
+      title: opts.title,
+      topic: opts.topic || opts.title,
+      filename: opts.filename,
+      subject: opts.subject || subject,
+      voice: opts.voice,
+      quality: opts.quality,
+      aspectRatio: opts.aspectRatio,
+      sceneCount: opts.sceneCount,
+      fileSizeBytes: opts.blob.size,
+      renderDurationMs: opts.renderDurationMs || 0,
+      durationSec: opts.durationSec,
+      kind: opts.kind || "lesson",
+      hasThumbnail: false,
+      storageBackend: "local_indexeddb",
+      savedAt: new Date().toISOString(),
+    };
+    const savedLocal = await saveLocalVideoToLibrary(localItem, opts.blob);
+    setSavedVideos((prev) => [savedLocal, ...prev.filter((v) => v.id !== savedLocal.id)]);
+    return savedLocal;
+  };
+
+  // Sync videos from BOTH Dokploy SQLite DB and local IndexedDB backup, plus branding/campaigns/templates
   const refreshDokployLibrary = async (targetUrl?: string) => {
     const base = normalizeUrl(targetUrl ?? backendUrl);
+    setIsLoadingSavedVideos(true);
+    setDokployDbError(null);
+    const localList = await listLocalSavedVideos().catch(() => [] as SavedVideoItem[]);
     if (!base) {
+      setSavedVideos(mergeSavedVideoLists([], localList));
       setIsLoadingSavedVideos(false);
       return;
     }
-    setIsLoadingSavedVideos(true);
-    setDokployDbError(null);
     try {
       const [videosList, brand, campaignsList, templatesList] = await Promise.all([
         listDokployVideos(base),
@@ -568,15 +678,16 @@ export default function App() {
         listDokployCampaigns(base).catch(() => [] as CampaignRecord[]),
         listDokployTemplates(base).catch(() => [] as CustomTemplateRecord[]),
       ]);
-      setSavedVideos(videosList);
+      setSavedVideos(mergeSavedVideoLists(videosList, localList));
       if (brand) setBrandSettings(brand);
       setCampaignHistory(campaignsList);
       setCustomTemplates(templatesList);
     } catch (err) {
+      setSavedVideos(mergeSavedVideoLists([], localList));
       setDokployDbError(
         err instanceof Error
           ? err.message
-          : "Could not load videos from Dokploy SQLite database. Ensure renderer v5.1.0 is deployed."
+          : "Could not load videos from Dokploy SQLite database. Local saved videos remain accessible."
       );
     } finally {
       setIsLoadingSavedVideos(false);
@@ -587,7 +698,10 @@ export default function App() {
     if (connectionStatus.state === "connected") {
       void refreshDokployLibrary(backendUrl);
     } else {
-      setIsLoadingSavedVideos(false);
+      void listLocalSavedVideos()
+        .then((localList) => setSavedVideos((prev) => mergeSavedVideoLists(prev.filter((v) => !v.id.startsWith("local_")), localList)))
+        .catch(() => {})
+        .finally(() => setIsLoadingSavedVideos(false));
     }
   }, [connectionStatus.state, backendUrl]);
 
@@ -1362,14 +1476,13 @@ export default function App() {
   const handleSaveEditedVideoToLibrary = async (
     title: string,
     blob: Blob,
-    _durationSec: number
+    durationSec: number
   ) => {
     const base = normalizeUrl(backendUrl);
-    if (!base) {
-      throw new Error("Connect your Dokploy backend first to save videos to the database.");
-    }
     const cleanTitle = title.trim() || "Edited Video";
-    const saved = await uploadBlobToDokployDb(base, blob, {
+    await persistRenderedVideoToLibrary({
+      base,
+      blob,
       title: cleanTitle,
       filename: `${cleanTitle.replace(/[^a-z0-9-_]+/gi, "-").toLowerCase()}.mp4`,
       aspectRatio,
@@ -1377,10 +1490,8 @@ export default function App() {
       quality,
       sceneCount: 1,
       kind: "lesson",
-      autoThumbnail: campaignAutoThumbnail,
-      embedThumbnail: campaignAutoThumbnail,
+      durationSec,
     });
-    setSavedVideos((prev) => [saved, ...prev.filter((v) => v.id !== saved.id)]);
   };
 
   const requestCodeFix = async (
@@ -1933,6 +2044,7 @@ export default function App() {
       });
 
       let blob: Blob;
+      let renderedClipId: string | undefined;
 
       if (jobResp.ok) {
         const jobData = await jobResp.json().catch(() => ({}));
@@ -1945,6 +2057,7 @@ export default function App() {
           setRenderError(polled.error);
           return;
         }
+        renderedClipId = polled.clipId;
         const clipResp = await fetch(`${base}/clips/${encodeURIComponent(polled.clipId)}`, {
           method: "GET",
           signal: controller.signal,
@@ -1995,7 +2108,10 @@ export default function App() {
           sceneIdxForError !== null && scenes[sceneIdxForError]
             ? `${lessonTitle || topic || "Lesson"} — ${scenes[sceneIdxForError].title}`
             : lessonTitle || topic || "Rendered Explainer Video";
-        const saved = await uploadBlobToDokployDb(base, blob, {
+        const saved = await persistRenderedVideoToLibrary({
+          base,
+          blob,
+          clipId: renderedClipId,
           title: videoTitle,
           filename: `${videoTitle.replace(/[^a-z0-9-_]+/gi, "-").toLowerCase().slice(0, 80)}.mp4`,
           aspectRatio,
@@ -2003,13 +2119,13 @@ export default function App() {
           quality,
           sceneCount: 1,
           kind: "lesson",
-          autoThumbnail: campaignAutoThumbnail,
-          embedThumbnail: campaignAutoThumbnail,
+          renderDurationMs: durationMs,
         });
         savedVideoId = saved.id;
-        setSavedVideos((prev) => [saved, ...prev.filter((v) => v.id !== saved.id)]);
-      } catch {
-        // Non-fatal: video is still playable immediately even if renderer is < v5.0
+      } catch (saveErr) {
+        setDokployDbError(
+          saveErr instanceof Error ? saveErr.message : "Could not auto-save rendered video."
+        );
       }
 
       replaceBlobUrl({
@@ -2234,7 +2350,10 @@ export default function App() {
       let savedVideoId: string | undefined;
       try {
         const videoTitle = lessonTitle || topic || "Rendered Lesson Video";
-        const saved = await uploadBlobToDokployDb(base, blob, {
+        const saved = await persistRenderedVideoToLibrary({
+          base,
+          blob,
+          clipId: clipIds.length === 1 ? clipIds[0] : undefined,
           title: videoTitle,
           filename: `${videoTitle.replace(/[^a-z0-9-_]+/gi, "-").toLowerCase().slice(0, 80)}.mp4`,
           aspectRatio,
@@ -2242,13 +2361,13 @@ export default function App() {
           quality,
           sceneCount: clipIds.length,
           kind: "lesson",
-          autoThumbnail: campaignAutoThumbnail,
-          embedThumbnail: campaignAutoThumbnail,
+          renderDurationMs: durationMs,
         });
         savedVideoId = saved.id;
-        setSavedVideos((prev) => [saved, ...prev.filter((v) => v.id !== saved.id)]);
-      } catch {
-        // Non-fatal: video is still playable immediately even if renderer is < v5.0
+      } catch (saveErr) {
+        setDokployDbError(
+          saveErr instanceof Error ? saveErr.message : "Could not auto-save rendered lesson."
+        );
       }
 
       replaceBlobUrl({
@@ -2653,23 +2772,27 @@ export default function App() {
           setHistory((prev) => [histItem, ...prev].slice(0, 50));
         }
 
-        // Auto-save completed sequential queue video permanently into Dokploy SQLite database
+        // Auto-save completed sequential queue video into Dokploy SQLite DB (or local IndexedDB fallback)
         try {
           const videoTitle = lessonTitleStr || proj.topic || "Queued Lesson Video";
-          const saved = await uploadBlobToDokployDb(base, blob, {
+          await persistRenderedVideoToLibrary({
+            base,
+            blob,
+            clipId: clipIds.length === 1 ? clipIds[0] : undefined,
             title: videoTitle,
             filename: `${videoTitle.replace(/[^a-z0-9-_]+/gi, "-").toLowerCase().slice(0, 80)}.mp4`,
+            topic: proj.topic,
+            subject: itemSubject,
             aspectRatio: itemAspect,
             voice: itemVoice,
             quality: itemQuality,
             sceneCount: clipIds.length,
             kind: "lesson",
-            autoThumbnail: campaignAutoThumbnail,
-            embedThumbnail: campaignAutoThumbnail,
           });
-          setSavedVideos((prev) => [saved, ...prev.filter((v) => v.id !== saved.id)]);
-        } catch {
-          // Non-fatal if renderer is < v5.0
+        } catch (saveErr) {
+          setDokployDbError(
+            saveErr instanceof Error ? saveErr.message : "Could not auto-save queued video."
+          );
         }
 
         setBatchItems((prev) =>
@@ -3095,14 +3218,13 @@ export default function App() {
   const handleSaveCurrentRender = async () => {
     if (!renderResult || !latestRenderBlobRef.current || isSavingVideo) return;
     const base = normalizeUrl(backendUrl);
-    if (!base) {
-      setDokployDbError("Connect your Dokploy backend first to save videos to the database.");
-      return;
-    }
     setIsSavingVideo(true);
+    setDokployDbError(null);
     try {
       const videoTitle = lessonTitle || topic || "Rendered Explainer Video";
-      const saved = await uploadBlobToDokployDb(base, latestRenderBlobRef.current, {
+      const saved = await persistRenderedVideoToLibrary({
+        base,
+        blob: latestRenderBlobRef.current,
         title: videoTitle,
         filename: `${videoTitle.replace(/[^a-z0-9-_]+/gi, "-").toLowerCase().slice(0, 80)}.mp4`,
         aspectRatio: renderResult.aspectRatio,
@@ -3110,25 +3232,36 @@ export default function App() {
         quality: renderResult.quality,
         sceneCount: renderResult.sceneCount,
         kind: "lesson",
-        autoThumbnail: campaignAutoThumbnail,
-        embedThumbnail: campaignAutoThumbnail,
+        renderDurationMs: renderResult.durationMs,
       });
-      setSavedVideos((prev) => [saved, ...prev.filter((v) => v.id !== saved.id)]);
       setRenderResult((prev) => (prev ? { ...prev, savedVideoId: saved.id } : prev));
+    } catch (err) {
+      setDokployDbError(err instanceof Error ? err.message : "Could not save video to library.");
     } finally {
       setIsSavingVideo(false);
     }
   };
 
   const handleRenameSavedVideo = async (id: string, nextTitle: string) => {
+    if (id.startsWith("local_")) {
+      await renameLocalSavedVideo(id, nextTitle);
+      setSavedVideos((prev) =>
+        prev.map((v) => (v.id === id ? { ...v, title: nextTitle.trim() || v.title } : v))
+      );
+      return;
+    }
     const base = normalizeUrl(backendUrl);
     const updated = await renameDokployVideo(base, id, nextTitle);
     setSavedVideos((prev) => prev.map((v) => (v.id === id ? updated : v)));
   };
 
   const handleDeleteSavedVideo = async (id: string) => {
-    const base = normalizeUrl(backendUrl);
-    await deleteDokployVideo(base, id);
+    if (id.startsWith("local_")) {
+      await deleteLocalSavedVideo(id);
+    } else {
+      const base = normalizeUrl(backendUrl);
+      await deleteDokployVideo(base, id);
+    }
     setSavedVideos((prev) => prev.filter((v) => v.id !== id));
     setRenderResult((prev) =>
       prev && prev.savedVideoId === id ? { ...prev, savedVideoId: undefined } : prev
@@ -3137,7 +3270,10 @@ export default function App() {
 
   const handleClearSavedVideos = async () => {
     const base = normalizeUrl(backendUrl);
-    await clearAllDokployVideos(base);
+    await Promise.allSettled([
+      clearLocalSavedVideos(),
+      base ? clearAllDokployVideos(base) : Promise.resolve(),
+    ]);
     setSavedVideos([]);
     setRenderResult((prev) => (prev ? { ...prev, savedVideoId: undefined } : prev));
   };

@@ -18,8 +18,22 @@ import {
   computeDirectPdfOverflowPlan,
   normalizeHighlightBox,
   type DirectPdfBeat,
+  type DirectPdfMcqElimination,
   type DirectPdfNormalizedHighlight,
+  type DirectPdfStepMeta,
 } from "./directPdfHtmlBuilder.ts";
+import {
+  buildExamBoardPromptGuidance,
+  detectExamBoardFromText,
+  normalizeExamBoardId,
+  normalizeInkPaletteId,
+  normalizePaperArchetypeId,
+  normalizeWritingStyleId,
+  type ExamBoardId,
+  type InkPaletteId,
+  type PaperArchetypeId,
+  type WritingStyleId,
+} from "./src/data/examBoards.ts";
 import {
   buildViralPaperHtml,
   type ViralBeatPhase,
@@ -590,6 +604,11 @@ async function generateViralPlannerScene(
     croppedImageBase64?: string;
     pageImageMime?: string;
     pageImageBase64?: string;
+    examBoardGuidance?: string;
+    examBoardBadge?: string;
+    writingStyle?: WritingStyleId;
+    inkPalette?: InkPaletteId;
+    showMarkBadges?: boolean;
   }
 ) {
   const inputBlocks: Array<
@@ -622,6 +641,7 @@ async function generateViralPlannerScene(
     `Aspect Ratio: ${opts.aspectRatio} (graph paper canvas adapts automatically)`,
     `Narration Language: ${opts.narrationLanguage} (write ALL spoken_narration naturally in ${opts.narrationLanguage})`,
     opts.personaGuidance,
+    opts.examBoardGuidance || "",
     `Target Pacing: ${opts.targetBeatsHint || "6 to 9 crisp beats covering understand -> plan -> solve (with live graphic drawing + plan tick-offs) -> takeaway."}`,
     `Remember: ALWAYS include a meaningful, visually accurate subject_graphic suited to "${opts.subject}" and check off every plan step during the solve phase!`,
   ]
@@ -687,6 +707,10 @@ async function generateViralPlannerScene(
     subject: opts.subject,
     aspectRatio: opts.aspectRatio,
     isRtl: opts.isRtl,
+    writingStyle: opts.writingStyle,
+    inkPalette: opts.inkPalette,
+    examBoardBadge: opts.examBoardBadge,
+    showMarkBadges: opts.showMarkBadges,
     planSteps: safePlanSteps,
     subjectGraphic,
     beats: cleanBeats,
@@ -3369,6 +3393,17 @@ async function createServer() {
           ? req.body.narration_language.trim().slice(0, 60)
           : "English";
       const explainQuestionFirst = req.body?.explain_question_first !== false;
+      const examBoard = normalizeExamBoardId(req.body?.exam_board);
+      const paperArchetype = normalizePaperArchetypeId(req.body?.paper_archetype);
+      const writingStyle = normalizeWritingStyleId(req.body?.writing_style);
+      const inkPalette = normalizeInkPaletteId(req.body?.ink_palette);
+      const showMarkBadges = req.body?.show_mark_badges !== false;
+      const examProfile = buildExamBoardPromptGuidance({
+        examBoard,
+        paperArchetype,
+        showMarkBadges,
+        questionText: `${paperTitle}\n${questionTitle}\n${questionText}`,
+      });
       const speakerPersona = normalizeSpeakerPersona(req.body?.speaker_persona);
       const customSpeakerPersona =
         typeof req.body?.custom_speaker_persona === "string"
@@ -3468,6 +3503,11 @@ async function createServer() {
           croppedImageBase64: croppedImageBase64 || undefined,
           pageImageMime: pageImageMime || undefined,
           pageImageBase64: pageImageBase64 || undefined,
+          examBoardGuidance: examProfile.guidanceBlock,
+          examBoardBadge: examProfile.badgeLabel,
+          writingStyle,
+          inkPalette,
+          showMarkBadges,
         });
         res.json(solvedViral);
         return;
@@ -3683,7 +3723,11 @@ async function createServer() {
           verification_scratchpad?: unknown;
           question_number?: unknown;
           question_summary?: unknown;
+          strategy_plan?: unknown[];
           steps?: unknown[];
+          step_meta?: unknown[];
+          examiner_trap?: unknown;
+          mcq_elimination?: unknown;
           final_answer?: unknown;
           highlights?: unknown[];
           beats?: unknown[];
@@ -3703,6 +3747,7 @@ async function createServer() {
             diagramDescription ? `Diagram / Figure Note: ${diagramDescription}` : "",
             `Narration Language: ${narrationLanguage}`,
             personaGuidance,
+            examProfile.guidanceBlock,
             `RTL Mode: ${isRtlScript ? "true" : "false"}`,
             explainQuestionFirst
               ? `EXPLAIN & HIGHLIGHT FIRST (MANDATORY BEAT 1): Beat 1 (kind: "intro") MUST explain what the cropped question asks in ${narrationLanguage}, reference 1 to 3 normalized highlight indices (0.0..1.0 top-left origin relative to the cropped image), leave step_indices EMPTY on Beat 1, and transition warmly into solving.`
@@ -3711,7 +3756,7 @@ async function createServer() {
               ? `\nCORRECTION REQUIRED — PREVIOUS ATTEMPT WAS REJECTED: ${retryReason}\nSTOP AND RE-READ THE CROPPED IMAGE CAREFULLY! Your question_summary, steps, and final_answer MUST solve the exact problem shown in the attached cropped image for ${questionNumber}.`
               : "",
             ``,
-            `Return strictly valid JSON with exact fields: "question_number", "question_summary", "steps", "final_answer", "highlights", "beats".`,
+            `Return strictly valid JSON with exact fields: "question_number", "question_summary", "strategy_plan", "steps", "step_meta", "examiner_trap", "mcq_elimination" (if MCQ), "final_answer", "highlights", "beats".`,
           ]
             .filter(Boolean)
             .join("\n");
@@ -3751,11 +3796,57 @@ async function createServer() {
                     description:
                       "1 exact sentence restating what the attached cropped image actually asks.",
                   },
+                  strategy_plan: {
+                    type: "array",
+                    description:
+                      "2 to 4 crisp strategy checklist phrases (4-8 words each) showing HOW to solve this question.",
+                    items: { type: "string" },
+                  },
                   steps: {
                     type: "array",
                     description:
                       "Sequential, legible step-by-step working lines rendered inside a vertical flex stack (no hardcoded coordinates).",
                     items: { type: "string" },
+                  },
+                  step_meta: {
+                    type: "array",
+                    description:
+                      "Optional parallel array matching steps[] length with mark_tag (e.g. '[M1]', '[A1]', '[B1]', '[1 pt]', '[L3]', '[AG]') and semantic ink tone.",
+                    items: {
+                      type: "object",
+                      properties: {
+                        mark_tag: { type: "string" },
+                        tone: {
+                          type: "string",
+                          enum: ["core", "formula", "trap", "answer"],
+                        },
+                      },
+                    },
+                  },
+                  examiner_trap: {
+                    type: "string",
+                    description:
+                      "Optional 1-sentence 'Watch Out' warning naming the #1 mistake students lose marks on (or empty string).",
+                  },
+                  mcq_elimination: {
+                    type: "object",
+                    description:
+                      "Populate ONLY for Multiple-Choice (A/B/C/D) questions to drive live distractor cross-out and winning circle.",
+                    properties: {
+                      correct_option: { type: "string" },
+                      options: {
+                        type: "array",
+                        items: {
+                          type: "object",
+                          properties: {
+                            letter: { type: "string" },
+                            status: { type: "string", enum: ["correct", "eliminated"] },
+                            reason: { type: "string" },
+                          },
+                          required: ["letter", "status"],
+                        },
+                      },
+                    },
                   },
                   final_answer: {
                     type: "string",
@@ -3972,6 +4063,52 @@ async function createServer() {
           cleanBeats[0].highlights = normalizedHighlights.slice(0, 3);
         }
 
+        const cleanStrategyPlan = Array.isArray(parsed.strategy_plan)
+          ? parsed.strategy_plan.map((s) => String(s || "").trim().slice(0, 90)).filter(Boolean).slice(0, 4)
+          : [];
+        const cleanStepMeta: DirectPdfStepMeta[] = Array.isArray(parsed.step_meta)
+          ? parsed.step_meta.slice(0, 14).map((m) => {
+              const obj = m && typeof m === "object" ? (m as Record<string, unknown>) : {};
+              const rawTone = String(obj.tone || "");
+              const tone: DirectPdfStepMeta["tone"] =
+                rawTone === "formula" || rawTone === "trap" || rawTone === "answer" || rawTone === "core"
+                  ? rawTone
+                  : "core";
+              return {
+                mark_tag: typeof obj.mark_tag === "string" ? obj.mark_tag.trim().slice(0, 14) : "",
+                tone,
+              };
+            })
+          : [];
+        const cleanExaminerTrap =
+          typeof parsed.examiner_trap === "string" ? parsed.examiner_trap.trim().slice(0, 180) : "";
+        let cleanMcqElim: DirectPdfMcqElimination | null = null;
+        if (parsed.mcq_elimination && typeof parsed.mcq_elimination === "object") {
+          const rawMcq = parsed.mcq_elimination as Record<string, unknown>;
+          const rawOpts = Array.isArray(rawMcq.options) ? rawMcq.options : [];
+          const optsList = rawOpts
+            .map((o) => {
+              const item = o && typeof o === "object" ? (o as Record<string, unknown>) : {};
+              return {
+                letter: String(item.letter || "").trim().toUpperCase().slice(0, 2),
+                status: (item.status === "correct" ? "correct" : "eliminated") as
+                  | "correct"
+                  | "eliminated",
+                reason: typeof item.reason === "string" ? item.reason.trim().slice(0, 72) : "",
+              };
+            })
+            .filter((o) => /^[A-E]$/.test(o.letter));
+          if (optsList.length >= 2) {
+            cleanMcqElim = {
+              correct_option:
+                typeof rawMcq.correct_option === "string"
+                  ? rawMcq.correct_option.trim().toUpperCase().slice(0, 2)
+                  : undefined,
+              options: optsList,
+            };
+          }
+        }
+
         const overflowPlan = computeDirectPdfOverflowPlan(cleanBeats, clampedCropBox);
         const compiledHtml = buildDirectPdfPaperHtml({
           paperTitle,
@@ -3982,7 +4119,17 @@ async function createServer() {
           croppedQuestionImageDataUrl: activeCropDataUrl || undefined,
           questionSummary: strictQuestionSummary,
           steps: strictSteps,
+          stepMeta: cleanStepMeta,
+          strategyPlan: cleanStrategyPlan,
+          examinerTrap: cleanExaminerTrap || undefined,
+          mcqElimination: cleanMcqElim,
           finalAnswer: strictFinalAnswer,
+          examBoard: examProfile.boardConfig.id,
+          examBoardBadge: examProfile.badgeLabel,
+          paperArchetype: examProfile.archetypeConfig.id,
+          writingStyle,
+          inkPalette,
+          showMarkBadges,
           questionBox: clampedCropBox,
           penStyle,
           paperStyle: rawPaperStyle,
@@ -5087,6 +5234,25 @@ async function createServer() {
           planData.debug_boxes === true ||
           String(process.env.DEBUG_BOXES || "").toLowerCase() === "true";
 
+        const rebuildExamBoard = normalizeExamBoardId(
+          String(body.exam_board ?? planData.exam_board ?? "auto")
+        );
+        const rebuildPaperArchetype = normalizePaperArchetypeId(
+          String(body.paper_archetype ?? planData.paper_archetype ?? "auto")
+        );
+        const rebuildWritingStyle = normalizeWritingStyleId(
+          String(body.writing_style ?? planData.writing_style ?? "goodnotes_hand")
+        );
+        const rebuildInkPalette = normalizeInkPaletteId(
+          String(body.ink_palette ?? planData.ink_palette ?? "et_physics")
+        );
+        const rebuildShowMarkBadges =
+          body.show_mark_badges !== undefined
+            ? Boolean(body.show_mark_badges)
+            : planData.show_mark_badges !== undefined
+              ? Boolean(planData.show_mark_badges)
+              : true;
+
         const html = buildDirectPdfPaperHtml({
           paperTitle,
           questionNumber,
@@ -5104,6 +5270,23 @@ async function createServer() {
           aspectRatio,
           isRtl,
           debugBoxes: rebuildDebugBoxes,
+          examBoard: rebuildExamBoard,
+          paperArchetype: rebuildPaperArchetype,
+          writingStyle: rebuildWritingStyle,
+          inkPalette: rebuildInkPalette,
+          showMarkBadges: rebuildShowMarkBadges,
+          strategyPlan: Array.isArray(planData.strategy_plan)
+            ? planData.strategy_plan.map((s) => String(s || "").trim()).filter(Boolean)
+            : undefined,
+          stepMeta: Array.isArray(planData.step_meta)
+            ? (planData.step_meta as DirectPdfStepMeta[])
+            : undefined,
+          examinerTrap:
+            typeof planData.examiner_trap === "string" ? planData.examiner_trap : undefined,
+          mcqElimination:
+            planData.mcq_elimination && typeof planData.mcq_elimination === "object"
+              ? (planData.mcq_elimination as DirectPdfMcqElimination)
+              : undefined,
           beats,
         });
         res.json({ html, aspect_ratio: aspectRatio });
@@ -5250,6 +5433,30 @@ Return strictly valid JSON.`,
                   ],
                 },
                 detected_language: { type: "string" },
+                detected_exam_board: {
+                  type: "string",
+                  enum: [
+                    "auto",
+                    "cambridge_alevel",
+                    "cambridge_igcse",
+                    "cambridge_olevel",
+                    "ap_collegeboard",
+                    "aqa_uk",
+                    "ib_diploma",
+                  ],
+                },
+                detected_paper_archetype: {
+                  type: "string",
+                  enum: [
+                    "auto",
+                    "mcq_elimination",
+                    "structured_multipart",
+                    "practical_atp",
+                    "extended_frq_6mark",
+                    "show_that_proof",
+                    "diagram_graph_heavy",
+                  ],
+                },
                 summary: { type: "string" },
                 questions: {
                   type: "array",
@@ -5293,6 +5500,8 @@ Return strictly valid JSON.`,
         paper_title?: string;
         detected_subject?: string;
         detected_language?: string;
+        detected_exam_board?: string;
+        detected_paper_archetype?: string;
         summary?: string;
         questions?: Array<Record<string, unknown>>;
       }>(interaction.output_text);
@@ -5338,6 +5547,12 @@ Return strictly valid JSON.`,
         })
         .filter((q) => q.question_text.length > 0 || q.title.length > 0);
 
+      const deterministicHint = detectExamBoardFromText(
+        `${fileName} ${parsed.paper_title || ""} ${cleanQuestions[0]?.question_text || ""}`
+      );
+      const aiBoard = normalizeExamBoardId(parsed.detected_exam_board);
+      const aiArchetype = normalizePaperArchetypeId(parsed.detected_paper_archetype);
+
       res.json({
         paper_title:
           typeof parsed.paper_title === "string" && parsed.paper_title.trim()
@@ -5347,6 +5562,8 @@ Return strictly valid JSON.`,
           typeof parsed.detected_subject === "string" ? parsed.detected_subject : "auto",
         detected_language:
           typeof parsed.detected_language === "string" ? parsed.detected_language : "English",
+        detected_exam_board: aiBoard !== "auto" ? aiBoard : deterministicHint.board,
+        detected_paper_archetype: aiArchetype !== "auto" ? aiArchetype : deterministicHint.archetype,
         summary: typeof parsed.summary === "string" ? parsed.summary.trim().slice(0, 400) : "",
         model_used: modelUsed,
         questions: cleanQuestions,
@@ -5399,6 +5616,11 @@ Return strictly valid JSON.`,
     auto_thumbnail: boolean;
     enable_audio_polish: boolean;
     solver_engine: "viral_paper" | "direct_pdf" | "paper_html" | "manim";
+    exam_board: ExamBoardId;
+    paper_archetype: PaperArchetypeId;
+    writing_style: WritingStyleId;
+    ink_palette: InkPaletteId;
+    show_mark_badges: boolean;
     paper_style: "lined_paper" | "whiteboard" | "chalkboard";
     pen_style: "stylus" | "hand_pen" | "none";
     camera_mode: "zoomed_question" | "full_page";
@@ -5627,6 +5849,11 @@ Return strictly valid JSON.`,
                 ? "paper_html"
                 : job.solver_engine,
             paper_style: job.paper_style,
+            exam_board: job.exam_board,
+            paper_archetype: job.paper_archetype,
+            writing_style: job.writing_style,
+            ink_palette: job.ink_palette,
+            show_mark_badges: job.show_mark_badges,
             pen_style: job.pen_style,
             camera_mode: job.camera_mode,
             page_number: primaryPage,
@@ -5955,6 +6182,11 @@ Return strictly valid JSON.`,
               : req.body?.solver_engine === "paper_html"
                 ? "paper_html"
                 : "direct_pdf",
+        exam_board: normalizeExamBoardId(req.body?.exam_board),
+        paper_archetype: normalizePaperArchetypeId(req.body?.paper_archetype),
+        writing_style: normalizeWritingStyleId(req.body?.writing_style),
+        ink_palette: normalizeInkPaletteId(req.body?.ink_palette),
+        show_mark_badges: req.body?.show_mark_badges !== false,
         paper_style:
           req.body?.paper_style === "whiteboard" || req.body?.paper_style === "chalkboard"
             ? req.body.paper_style

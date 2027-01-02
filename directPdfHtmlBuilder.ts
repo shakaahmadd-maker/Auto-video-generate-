@@ -15,6 +15,16 @@
  *
  * Locked 1:1 to spoken audio via window.__BEAT_DURATIONS_MS__ and window.__seekToMs(ms).
  */
+import {
+  getExamBoardConfig,
+  getInkPaletteConfig,
+  getPaperArchetypeConfig,
+  getWritingStyleConfig,
+  type ExamBoardId,
+  type InkPaletteId,
+  type PaperArchetypeId,
+  type WritingStyleId,
+} from "./src/data/examBoards";
 
 export interface DirectPdfNormalizedHighlight {
   /** Normalized left edge (0.0 to 1.0) relative to the cropped question image (top-left origin) */
@@ -154,6 +164,22 @@ export interface DirectPdfBeat {
   grid_plot?: DirectPdfGridPlot;
 }
 
+export interface DirectPdfStepMeta {
+  mark_tag?: string;
+  tone?: "core" | "formula" | "trap" | "answer";
+}
+
+export interface DirectPdfMcqOption {
+  letter: string;
+  status: "correct" | "eliminated";
+  reason?: string;
+}
+
+export interface DirectPdfMcqElimination {
+  options: DirectPdfMcqOption[];
+  correct_option?: string;
+}
+
 export interface BuildDirectPdfPaperHtmlOptions {
   paperTitle: string;
   questionNumber: string;
@@ -167,8 +193,23 @@ export interface BuildDirectPdfPaperHtmlOptions {
   questionSummary?: string;
   /** Ordered step-by-step math working lines (rendered via vertical flex flow) */
   steps?: string[];
+  /** Optional per-step mark-scheme tag ([M1], [A1], [1 pt], [L3]) & semantic ink tone */
+  stepMeta?: DirectPdfStepMeta[];
+  /** Optional 2-4 step strategy plan ticked off live during solving */
+  strategyPlan?: string[];
+  /** Optional 1-sentence examiner watch-out trap (ET Physics style) */
+  examinerTrap?: string;
+  /** Optional MCQ A/B/C/D distractor elimination panel */
+  mcqElimination?: DirectPdfMcqElimination | null;
   /** Verified final answer highlighted at the end of the solution whiteboard */
   finalAnswer?: string;
+  /** Exam board & sub-paper archetype metadata */
+  examBoard?: ExamBoardId;
+  examBoardBadge?: string;
+  paperArchetype?: PaperArchetypeId;
+  writingStyle?: WritingStyleId;
+  inkPalette?: InkPaletteId;
+  showMarkBadges?: boolean;
   /** Top-left origin [ymin, xmin, ymax, xmax] in 0..1000 relative to full page */
   questionBox?: [number, number, number, number];
   penStyle: "stylus" | "hand_pen" | "none";
@@ -420,7 +461,8 @@ export function buildDirectPdfPaperHtml(opts: BuildDirectPdfPaperHtmlOptions): s
   // Compile sequential vertical-flow steps from structured opts.steps OR beat step_lines / handwriting_zones
   const compiledSteps: Array<{
     text: string;
-    tone: "blue" | "red" | "green" | "pencil";
+    tone: "core" | "formula" | "trap" | "answer";
+    markTag: string;
     isAnswer: boolean;
     beatIndex: number;
   }> = [];
@@ -428,6 +470,21 @@ export function buildDirectPdfPaperHtml(opts: BuildDirectPdfPaperHtmlOptions): s
   const globalSteps = Array.isArray(opts.steps)
     ? opts.steps.map((s) => String(s || "").trim()).filter(Boolean)
     : [];
+  const globalStepMeta = Array.isArray(opts.stepMeta) ? opts.stepMeta : [];
+  const showMarkBadges = opts.showMarkBadges !== false;
+
+  const pickMeta = (sIdx: number, fallbackIsAnswer: boolean) => {
+    const m = globalStepMeta[sIdx];
+    const tone: "core" | "formula" | "trap" | "answer" =
+      m?.tone === "formula" || m?.tone === "trap" || m?.tone === "answer" || m?.tone === "core"
+        ? m.tone
+        : fallbackIsAnswer
+          ? "answer"
+          : "core";
+    const markTag =
+      showMarkBadges && typeof m?.mark_tag === "string" ? m.mark_tag.trim().slice(0, 14) : "";
+    return { tone, markTag };
+  };
 
   const usedStepIndices = new Set<number>();
 
@@ -440,10 +497,12 @@ export function buildDirectPdfPaperHtml(opts: BuildDirectPdfPaperHtmlOptions): s
         if (Number.isInteger(sIdx) && sIdx >= 0 && sIdx < globalSteps.length && !usedStepIndices.has(sIdx)) {
           usedStepIndices.add(sIdx);
           const id = compiledSteps.length;
+          const meta = pickMeta(sIdx, beat.kind === "answer");
           compiledSteps.push({
             text: globalSteps[sIdx],
-            tone: beat.kind === "answer" ? "green" : "blue",
-            isAnswer: beat.kind === "answer",
+            tone: meta.tone,
+            markTag: meta.markTag,
+            isAnswer: beat.kind === "answer" || meta.tone === "answer",
             beatIndex: bIdx,
           });
           beatStepIds.push(id);
@@ -456,7 +515,8 @@ export function buildDirectPdfPaperHtml(opts: BuildDirectPdfPaperHtmlOptions): s
         const id = compiledSteps.length;
         compiledSteps.push({
           text: clean,
-          tone: beat.kind === "answer" ? "green" : "blue",
+          tone: beat.kind === "answer" ? "answer" : "core",
+          markTag: "",
           isAnswer: beat.kind === "answer",
           beatIndex: bIdx,
         });
@@ -469,7 +529,8 @@ export function buildDirectPdfPaperHtml(opts: BuildDirectPdfPaperHtmlOptions): s
         const id = compiledSteps.length;
         compiledSteps.push({
           text: clean,
-          tone: z.tone || (beat.kind === "answer" ? "green" : "blue"),
+          tone: z.tone === "red" ? "trap" : z.tone === "green" || beat.kind === "answer" ? "answer" : "core",
+          markTag: "",
           isAnswer: Boolean(z.box) || beat.kind === "answer",
           beatIndex: bIdx,
         });
@@ -499,9 +560,11 @@ export function buildDirectPdfPaperHtml(opts: BuildDirectPdfPaperHtmlOptions): s
     remaining.forEach((item, rIdx) => {
       const target = targetBeats[Math.min(targetBeats.length - 1, Math.floor((rIdx / Math.max(1, remaining.length)) * targetBeats.length))];
       const id = compiledSteps.length;
+      const meta = pickMeta(item.idx, target.b.kind === "answer");
       compiledSteps.push({
         text: item.text,
-        tone: target.b.kind === "answer" ? "green" : "blue",
+        tone: meta.tone,
+        markTag: meta.markTag,
         isAnswer: false,
         beatIndex: target.idx,
       });
@@ -520,7 +583,8 @@ export function buildDirectPdfPaperHtml(opts: BuildDirectPdfPaperHtmlOptions): s
       const id = compiledSteps.length;
       compiledSteps.push({
         text: cleanFinalAnswer,
-        tone: "green",
+        tone: "answer",
+        markTag: showMarkBadges ? "[A1]" : "",
         isAnswer: true,
         beatIndex: lastIdx,
       });
@@ -528,76 +592,74 @@ export function buildDirectPdfPaperHtml(opts: BuildDirectPdfPaperHtmlOptions): s
     }
   }
 
+  // Clean optional Strategy Plan, Examiner Trap, and MCQ A/B/C/D Elimination data
+  const cleanStrategyPlan = Array.isArray(opts.strategyPlan)
+    ? opts.strategyPlan.map((s) => String(s || "").trim()).filter(Boolean).slice(0, 4)
+    : [];
+  const cleanExaminerTrap = (opts.examinerTrap || "").trim().slice(0, 180);
+  const cleanMcqOptions: DirectPdfMcqOption[] =
+    opts.mcqElimination && Array.isArray(opts.mcqElimination.options)
+      ? opts.mcqElimination.options
+          .map((o) => ({
+            letter: String(o?.letter || "").trim().toUpperCase().slice(0, 2),
+            status: (o?.status === "correct" ? "correct" : "eliminated") as "correct" | "eliminated",
+            reason: String(o?.reason || "").trim().slice(0, 72),
+          }))
+          .filter((o) => /^[A-E]$/.test(o.letter))
+          .slice(0, 5)
+      : [];
+
+  // Resolve Writing Style, Semantic Ink Palette, and Exam Board Header Badge
+  const writingCfg = getWritingStyleConfig(opts.writingStyle);
+  const fallbackPaletteId: InkPaletteId =
+    opts.paperStyle === "chalkboard"
+      ? "dark_chalkboard"
+      : opts.paperStyle === "lined_paper"
+        ? "classic_exam"
+        : "et_physics";
+  const inkCfg = getInkPaletteConfig(opts.inkPalette || fallbackPaletteId);
+  const boardCfg = getExamBoardConfig(opts.examBoard);
+  const archetypeCfg = getPaperArchetypeConfig(opts.paperArchetype);
+  const examBadgeText =
+    (opts.examBoardBadge || "").trim() ||
+    [
+      boardCfg.id !== "auto" ? boardCfg.shortBadge : "",
+      archetypeCfg.id !== "auto" ? archetypeCfg.shortLabel : "",
+    ]
+      .filter(Boolean)
+      .join(" · ");
+
   const fallbackDurationsMs = opts.beats.map(estimateBeatDurationMs);
   const dirAttr = opts.isRtl ? "rtl" : "ltr";
-  const fontFamily = opts.isRtl
-    ? "'Amiri', 'Noto Naskh Arabic', system-ui, sans-serif"
+  const uiFontFamily = opts.isRtl
+    ? "'Noto Naskh Arabic', 'Amiri', system-ui, sans-serif"
     : "'Inter', 'Segoe UI', system-ui, -apple-system, sans-serif";
-  const mathFontFamily = opts.isRtl
-    ? "'Amiri', 'Noto Naskh Arabic', Georgia, serif"
-    : "'Inter', 'Segoe UI', system-ui, -apple-system, sans-serif";
+  const handFontFamily = opts.isRtl
+    ? "'Noto Naskh Arabic', 'Amiri', Georgia, serif"
+    : writingCfg.fontFamily;
+  const googleFontsLink = writingCfg.googleFontsCssUrl
+    ? `<link rel="preconnect" href="https://fonts.googleapis.com" /><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin /><link href="${writingCfg.googleFontsCssUrl}" rel="stylesheet" />`
+    : "";
 
-  const isChalk = opts.paperStyle === "chalkboard";
-  const isLined = opts.paperStyle === "lined_paper";
-
-  const palette = isChalk
-    ? {
-        frameBg: "#0B1120",
-        topCardBg: "#FFFFFF",
-        topCardBorder: "#334155",
-        boardBg: "#111827",
-        boardBorder: "#334155",
-        headerBg: "#1E293B",
-        headerText: "#F8FAFC",
-        mutedText: "#94A3B8",
-        inkBlue: "#E2E8F0",
-        inkRed: "#FCA5A5",
-        inkGreen: "#34D399",
-        inkPencil: "#CBD5E1",
-        stepBg: "rgba(30, 41, 59, 0.72)",
-        stepBorder: "rgba(148, 163, 184, 0.22)",
-        stepNumBg: "#2563EB",
-        stepNumText: "#FFFFFF",
-        answerBg: "rgba(16, 185, 129, 0.16)",
-        answerBorder: "#10B981",
-        answerText: "#6EE7B7",
-      }
-    : {
-        frameBg: "#E9EEF5",
-        topCardBg: "#FFFFFF",
-        topCardBorder: "#CBD5E1",
-        boardBg: isLined ? "#FCFBF7" : "#FFFFFF",
-        boardBorder: "#CBD5E1",
-        headerBg: isLined ? "#F5F2E8" : "#F8FAFC",
-        headerText: "#0F172A",
-        mutedText: "#475569",
-        inkBlue: "#0F172A",
-        inkRed: "#B91C1C",
-        inkGreen: "#15803D",
-        inkPencil: "#334155",
-        stepBg: isLined ? "rgba(255, 255, 255, 0.88)" : "#F8FAFC",
-        stepBorder: "#E2E8F0",
-        stepNumBg: "#1D4ED8",
-        stepNumText: "#FFFFFF",
-        answerBg: "#F0FDF4",
-        answerBorder: "#16A34A",
-        answerText: "#166534",
-      };
-
+  const penPrimaryColor = inkCfg.stepAccentCycle[0] || "#2563EB";
   const penSvg =
     opts.penStyle === "none"
       ? ""
       : `<svg width="68" height="68" viewBox="0 0 96 96" fill="none" xmlns="http://www.w3.org/2000/svg" style="overflow:visible;filter:drop-shadow(2px 4px 4px rgba(15,23,42,0.28));">
           <path d="M4 4 L15 8 L8 15 Z" fill="#0F172A"/>
-          <circle cx="4" cy="4" r="1.8" fill="#1D4ED8"/>
+          <circle cx="4" cy="4" r="1.9" fill="${penPrimaryColor}"/>
           <path d="M10 10 L70 70 L79 61 L19 1 Z" fill="#F8FAFC" stroke="#334155" stroke-width="1.6" stroke-linejoin="round"/>
-          <path d="M19 19 L27 11 L32 16 L24 24 Z" fill="#2563EB"/>
+          <path d="M19 19 L27 11 L32 16 L24 24 Z" fill="${penPrimaryColor}"/>
           <path d="M62 62 L70 70 L79 61 L71 53 Z" fill="#FF6B00"/>
         </svg>`;
 
   const payload = {
     beats: normalizedBeats,
     steps: compiledSteps,
+    strategyPlan: cleanStrategyPlan,
+    examinerTrap: cleanExaminerTrap,
+    mcqOptions: cleanMcqOptions,
+    stepAccentCycle: inkCfg.stepAccentCycle,
     fallbackDurationsMs,
     isRtl: opts.isRtl,
     hasPreCropped,
@@ -612,7 +674,9 @@ export function buildDirectPdfPaperHtml(opts: BuildDirectPdfPaperHtmlOptions): s
   };
 
   const isPortrait = opts.aspectRatio === "9:16" || opts.aspectRatio === "4:5";
-  const topPanelFlexBasis = isPortrait ? "44%" : "46%";
+  const topPanelFlexBasis = isPortrait ? "42%" : "45%";
+  const stepSurfaceBg = inkCfg.isDark ? "rgba(30, 41, 59, 0.72)" : "rgba(255, 255, 255, 0.92)";
+  const stepSurfaceBorder = inkCfg.isDark ? "rgba(148, 163, 184, 0.22)" : "#E2E8F0";
 
   return `<!DOCTYPE html>
 <html lang="${opts.isRtl ? "ar" : "en"}" dir="${dirAttr}">
@@ -620,39 +684,40 @@ export function buildDirectPdfPaperHtml(opts: BuildDirectPdfPaperHtmlOptions): s
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>${escapeHtml(opts.questionNumber)} — ${escapeHtml(opts.paperTitle)}</title>
+  ${googleFontsLink}
   <style>
     * { box-sizing: border-box; margin: 0; padding: 0; }
     html, body {
       width: 100vw;
       height: 100vh;
       overflow: hidden;
-      background: ${palette.frameBg};
-      font-family: ${fontFamily};
+      background: ${inkCfg.frameBg};
+      font-family: ${uiFontFamily};
       -webkit-font-smoothing: antialiased;
       user-select: none;
     }
 
-    /* SPLIT-SCREEN FRAME: Top 45-48% = Cropped Question | Bottom 52-55% = Clean Solution Whiteboard */
+    /* SPLIT-SCREEN FRAME: Top 42-46% = Cropped Question | Bottom 54-58% = Dedicated Solution Whiteboard */
     #split-viewport {
       width: 100vw;
       height: 100vh;
-      padding: ${isPortrait ? "16px 14px" : "16px 24px"};
+      padding: ${isPortrait ? "14px 14px" : "14px 22px"};
       display: flex;
       flex-direction: column;
-      gap: 12px;
+      gap: 11px;
       overflow: hidden;
     }
 
     /* TOP PANEL: Cropped Active Question Region ONLY */
     #question-panel {
       flex: 0 0 ${topPanelFlexBasis};
-      min-height: 44%;
-      max-height: 48%;
-      background: ${palette.topCardBg};
-      border: 1.5px solid ${palette.topCardBorder};
+      min-height: 41%;
+      max-height: 47%;
+      background: ${inkCfg.cropCardBg};
+      border: 1.5px solid ${inkCfg.cropCardBorder};
       border-radius: 14px;
       box-shadow: 0 6px 20px rgba(15, 23, 42, 0.08);
-      padding: 10px 18px 12px 18px;
+      padding: 9px 16px 11px 16px;
       display: flex;
       flex-direction: column;
       gap: 6px;
@@ -671,6 +736,13 @@ export function buildDirectPdfPaperHtml(opts: BuildDirectPdfPaperHtmlOptions): s
       color: #0F172A;
     }
 
+    .q-left-group {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      min-width: 0;
+    }
+
     .q-badge {
       display: inline-flex;
       align-items: center;
@@ -682,12 +754,29 @@ export function buildDirectPdfPaperHtml(opts: BuildDirectPdfPaperHtmlOptions): s
       font-size: 12.5px;
       font-weight: 700;
       letter-spacing: 0.02em;
+      flex-shrink: 0;
     }
     .q-badge .dot {
       width: 7px;
       height: 7px;
       border-radius: 50%;
       background: #FF6B00;
+    }
+
+    .board-pill {
+      display: inline-flex;
+      align-items: center;
+      padding: 3px 9px;
+      border-radius: 6px;
+      background: ${inkCfg.badgeBg};
+      border: 1px solid ${inkCfg.badgeBorder};
+      color: ${inkCfg.badgeText};
+      font-size: 11px;
+      font-weight: 800;
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+      white-space: nowrap;
+      flex-shrink: 0;
     }
 
     .q-meta {
@@ -708,7 +797,7 @@ export function buildDirectPdfPaperHtml(opts: BuildDirectPdfPaperHtmlOptions): s
       justify-content: center;
       position: relative;
       overflow: hidden;
-      padding: 4px;
+      padding: 3px;
     }
 
     /* Wraps the cropped image tightly so highlight coordinates map 1:1 to rendered pixels */
@@ -802,12 +891,14 @@ export function buildDirectPdfPaperHtml(opts: BuildDirectPdfPaperHtmlOptions): s
       display: block;
     }
 
-    /* BOTTOM PANEL: Dedicated Solid-Background Solution Whiteboard (52-55% of frame) */
+    /* BOTTOM PANEL: Dedicated Solid-Background Solution Whiteboard (53-58% of frame) */
     #solution-panel {
       flex: 1 1 0;
-      min-height: 50%;
-      background: ${palette.boardBg};
-      border: 1.5px solid ${palette.boardBorder};
+      min-height: 51%;
+      background-color: ${inkCfg.boardBg};
+      background-image: ${inkCfg.boardPatternCss};
+      background-size: ${inkCfg.id === "classic_exam" ? "100% 36px" : "22px 22px"};
+      border: 1.5px solid ${inkCfg.boardBorder};
       border-radius: 14px;
       box-shadow: 0 6px 20px rgba(15, 23, 42, 0.08);
       display: flex;
@@ -818,9 +909,9 @@ export function buildDirectPdfPaperHtml(opts: BuildDirectPdfPaperHtmlOptions): s
 
     .solution-header {
       flex: 0 0 auto;
-      background: ${palette.headerBg};
-      border-bottom: 1px solid ${palette.boardBorder};
-      padding: 10px 22px;
+      background: ${inkCfg.headerBg};
+      border-bottom: 1px solid ${inkCfg.headerBorder};
+      padding: 9px 20px;
       display: flex;
       align-items: center;
       justify-content: space-between;
@@ -828,9 +919,10 @@ export function buildDirectPdfPaperHtml(opts: BuildDirectPdfPaperHtmlOptions): s
     }
 
     .solution-title {
-      font-size: 14px;
+      font-family: ${writingCfg.headingFontFamily};
+      font-size: 14.5px;
       font-weight: 800;
-      color: ${palette.headerText};
+      color: ${inkCfg.headerTitle};
       letter-spacing: 0.01em;
       white-space: nowrap;
     }
@@ -838,10 +930,69 @@ export function buildDirectPdfPaperHtml(opts: BuildDirectPdfPaperHtmlOptions): s
     .solution-summary {
       font-size: 12.5px;
       font-weight: 500;
-      color: ${palette.mutedText};
+      color: ${inkCfg.mutedInk};
       white-space: nowrap;
       overflow: hidden;
       text-overflow: ellipsis;
+    }
+
+    /* Pinned Live-Ticked Strategy Plan Strip */
+    #strategy-plan-bar {
+      flex: 0 0 auto;
+      display: none;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 7px;
+      padding: 7px 20px;
+      background: ${inkCfg.planBg};
+      border-bottom: 1px solid ${inkCfg.planBorder};
+    }
+    #strategy-plan-bar.has-plan {
+      display: flex;
+    }
+    .plan-label {
+      font-size: 10.5px;
+      font-weight: 800;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: ${inkCfg.mutedInk};
+      margin-right: 4px;
+    }
+    .plan-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 3px 9px;
+      border-radius: 6px;
+      border: 1px solid ${inkCfg.planBorder};
+      background: ${stepSurfaceBg};
+      color: ${inkCfg.coreInk};
+      font-family: ${handFontFamily};
+      font-size: 12.5px;
+      font-weight: 600;
+      transition: background 180ms ease, color 180ms ease, border-color 180ms ease;
+    }
+    .plan-chip .chk {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 15px;
+      height: 15px;
+      border-radius: 4px;
+      border: 1.5px solid ${inkCfg.mutedInk};
+      font-size: 10px;
+      font-weight: 800;
+      line-height: 1;
+    }
+    .plan-chip.is-done {
+      background: ${inkCfg.planDoneBg};
+      border-color: ${inkCfg.answerBorder};
+      color: ${inkCfg.planDoneText};
+    }
+    .plan-chip.is-done .chk {
+      background: ${inkCfg.answerBorder};
+      border-color: ${inkCfg.answerBorder};
+      color: #FFFFFF;
     }
 
     #steps-scroll-box {
@@ -849,39 +1000,125 @@ export function buildDirectPdfPaperHtml(opts: BuildDirectPdfPaperHtmlOptions): s
       min-height: 0;
       position: relative;
       overflow: hidden;
-      padding: ${isPortrait ? "14px 16px" : "16px 24px"};
+      padding: ${isPortrait ? "12px 14px" : "14px 22px"};
     }
 
     /* STRICT VERTICAL FLEX FLOW — ZERO HARDCODED (x, y) COORDINATES */
     #steps-stack {
       display: flex;
       flex-direction: column;
-      gap: 12px;
+      gap: 11px;
       align-items: ${opts.isRtl ? "flex-end" : "flex-start"};
       width: 100%;
       will-change: transform;
       transform: translate3d(0, 0, 0);
     }
 
+    /* MCQ A / B / C / D Live Elimination Strip */
+    #mcq-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(${isPortrait ? "140px" : "200px"}, 1fr));
+      gap: 8px;
+      width: 100%;
+      margin-bottom: 2px;
+    }
+    .mcq-card {
+      position: relative;
+      display: flex;
+      align-items: center;
+      gap: 9px;
+      padding: 8px 11px;
+      border-radius: 10px;
+      background: ${stepSurfaceBg};
+      border: 1.5px solid ${stepSurfaceBorder};
+      transition: border-color 180ms ease, background 180ms ease, opacity 180ms ease;
+      overflow: hidden;
+    }
+    .mcq-letter {
+      flex: 0 0 auto;
+      width: 28px;
+      height: 28px;
+      border-radius: 50%;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 14px;
+      font-weight: 800;
+      background: ${inkCfg.badgeBg};
+      color: ${inkCfg.badgeText};
+      border: 1.5px solid ${inkCfg.badgeBorder};
+    }
+    .mcq-reason {
+      flex: 1 1 auto;
+      font-family: ${handFontFamily};
+      font-size: 13.5px;
+      font-weight: 600;
+      color: ${inkCfg.mutedInk};
+      line-height: 1.25;
+      opacity: 0;
+    }
+    .mcq-card.is-eliminated {
+      opacity: 0.58;
+      border-color: ${inkCfg.trapBorder};
+      background: ${inkCfg.trapBg};
+    }
+    .mcq-card.is-eliminated .mcq-letter {
+      background: #DC2626;
+      border-color: #DC2626;
+      color: #FFFFFF;
+      text-decoration: line-through;
+    }
+    .mcq-card.is-eliminated .mcq-reason {
+      opacity: 1;
+      color: ${inkCfg.trapInk};
+      text-decoration: line-through;
+    }
+    .mcq-card.is-correct {
+      opacity: 1;
+      border: 2px solid ${inkCfg.answerBorder};
+      background: ${inkCfg.answerBg};
+      box-shadow: 0 0 0 2px rgba(16, 185, 129, 0.16);
+    }
+    .mcq-card.is-correct .mcq-letter {
+      background: #059669;
+      border-color: #059669;
+      color: #FFFFFF;
+    }
+    .mcq-card.is-correct .mcq-reason {
+      opacity: 1;
+      color: ${inkCfg.answerInk};
+      font-weight: 700;
+    }
+
     .step-row {
       display: flex;
       flex-direction: ${opts.isRtl ? "row-reverse" : "row"};
       align-items: flex-start;
-      gap: 12px;
+      gap: 11px;
       width: 100%;
-      padding: 10px 14px;
+      padding: 9px 14px;
       border-radius: 10px;
-      background: ${palette.stepBg};
-      border: 1px solid ${palette.stepBorder};
+      background: ${stepSurfaceBg};
+      border: 1px solid ${stepSurfaceBorder};
       opacity: 0;
       transform: translateY(8px);
       will-change: opacity, transform;
     }
 
+    .step-row.tone-formula {
+      background: ${inkCfg.formulaBg};
+      border-color: ${inkCfg.badgeBorder};
+    }
+
+    .step-row.tone-trap {
+      background: ${inkCfg.trapBg};
+      border-color: ${inkCfg.trapBorder};
+    }
+
     .step-row.is-answer {
-      background: ${palette.answerBg};
-      border: 2px solid ${palette.answerBorder};
-      padding: 12px 16px;
+      background: ${inkCfg.answerBg};
+      border: 2px solid ${inkCfg.answerBorder};
+      padding: 11px 16px;
     }
 
     .step-badge {
@@ -890,8 +1127,8 @@ export function buildDirectPdfPaperHtml(opts: BuildDirectPdfPaperHtmlOptions): s
       height: 28px;
       padding: 0 8px;
       border-radius: 7px;
-      background: ${palette.stepNumBg};
-      color: ${palette.stepNumText};
+      background: ${inkCfg.stepAccentCycle[0]};
+      color: #FFFFFF;
       font-size: 13px;
       font-weight: 800;
       display: inline-flex;
@@ -901,26 +1138,85 @@ export function buildDirectPdfPaperHtml(opts: BuildDirectPdfPaperHtmlOptions): s
     }
 
     .step-row.is-answer .step-badge {
-      background: #16A34A;
+      background: ${inkCfg.answerBorder};
       color: #FFFFFF;
     }
 
     .step-text {
       flex: 1 1 auto;
-      font-family: ${mathFontFamily};
-      font-size: ${isPortrait ? "clamp(17px, 3.2vw, 24px)" : "clamp(18px, 1.95vw, 25px)"};
-      font-weight: 600;
-      line-height: 1.38;
-      color: ${palette.inkBlue};
+      font-family: ${handFontFamily};
+      font-size: ${isPortrait ? `clamp(17px, 3.2vw, ${Math.round(24 * writingCfg.mathScale)}px)` : `clamp(18px, 1.95vw, ${Math.round(25 * writingCfg.mathScale)}px)`};
+      font-weight: ${writingCfg.fontWeight};
+      letter-spacing: ${writingCfg.letterSpacing};
+      line-height: ${writingCfg.lineHeight};
+      color: ${inkCfg.coreInk};
       text-align: ${opts.isRtl ? "right" : "left"};
       white-space: pre-wrap;
       word-break: break-word;
       clip-path: inset(0 100% 0 0);
     }
 
+    .step-row.tone-formula .step-text {
+      color: ${inkCfg.formulaInk};
+      font-weight: 700;
+    }
+
+    .step-row.tone-trap .step-text {
+      color: ${inkCfg.trapInk};
+      ${writingCfg.italicTrap ? "font-style: italic;" : ""}
+    }
+
     .step-row.is-answer .step-text {
       font-weight: 800;
-      color: ${palette.answerText};
+      color: ${inkCfg.answerInk};
+    }
+
+    .mark-tag {
+      flex: 0 0 auto;
+      align-self: center;
+      padding: 2px 7px;
+      border-radius: 6px;
+      background: ${inkCfg.markTagBg};
+      border: 1px solid ${inkCfg.markTagBorder};
+      color: ${inkCfg.markTagText};
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 11.5px;
+      font-weight: 800;
+      letter-spacing: 0.02em;
+      white-space: nowrap;
+    }
+
+    /* Examiner Watch-Out Trap Callout */
+    #examiner-trap-card {
+      width: 100%;
+      display: flex;
+      flex-direction: ${opts.isRtl ? "row-reverse" : "row"};
+      align-items: center;
+      gap: 10px;
+      padding: 9px 14px;
+      border-radius: 10px;
+      background: ${inkCfg.trapBg};
+      border: 1.5px dashed ${inkCfg.trapBorder};
+      color: ${inkCfg.trapInk};
+      opacity: 0;
+      transform: translateY(8px);
+    }
+    .trap-pill {
+      flex: 0 0 auto;
+      padding: 2px 8px;
+      border-radius: 5px;
+      background: #DC2626;
+      color: #FFFFFF;
+      font-size: 10.5px;
+      font-weight: 800;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+    }
+    .trap-text {
+      font-family: ${handFontFamily};
+      font-size: ${isPortrait ? "15px" : "16.5px"};
+      font-weight: 600;
+      line-height: 1.3;
     }
 
     #writing-pen {
@@ -939,13 +1235,16 @@ export function buildDirectPdfPaperHtml(opts: BuildDirectPdfPaperHtmlOptions): s
 </head>
 <body>
   <div id="split-viewport">
-    <!-- TOP 46%: Cropped Active Question Region ONLY -->
+    <!-- TOP 45%: Cropped Active Question Region ONLY -->
     <section id="question-panel">
       <div class="question-bar">
-        <span class="q-badge">
-          <span class="dot"></span>
-          <span>${escapeHtml(opts.questionNumber)}</span>
-        </span>
+        <div class="q-left-group">
+          <span class="q-badge">
+            <span class="dot"></span>
+            <span>${escapeHtml(opts.questionNumber)}</span>
+          </span>
+          ${examBadgeText ? `<span class="board-pill">${escapeHtml(examBadgeText)}</span>` : ""}
+        </div>
         <span class="q-meta">${escapeHtml(opts.questionTitle)} · Page ${opts.pageNumber}</span>
       </div>
       <div id="crop-container">
@@ -957,12 +1256,13 @@ export function buildDirectPdfPaperHtml(opts: BuildDirectPdfPaperHtmlOptions): s
       </div>
     </section>
 
-    <!-- BOTTOM 54%: Clean Solid-Background Solution Whiteboard with Vertical Flex Flow -->
+    <!-- BOTTOM 55%: Clean Solid-Background Solution Whiteboard with Vertical Flex Flow -->
     <section id="solution-panel">
       <div class="solution-header">
         <span class="solution-title">Step-by-Step Solution</span>
         <span class="solution-summary">${escapeHtml(opts.questionSummary || opts.questionTitle)}</span>
       </div>
+      <div id="strategy-plan-bar"></div>
       <div id="steps-scroll-box">
         <div id="steps-stack"></div>
         <div id="writing-pen">${penSvg}</div>
@@ -998,11 +1298,15 @@ export function buildDirectPdfPaperHtml(opts: BuildDirectPdfPaperHtmlOptions): s
       const cropImg = document.getElementById("question-crop-img");
       const cropStage = document.getElementById("crop-stage");
       const hlLayer = document.getElementById("highlight-layer");
+      const planBar = document.getElementById("strategy-plan-bar");
       const stepsScrollBox = document.getElementById("steps-scroll-box");
       const stepsStack = document.getElementById("steps-stack");
       const penEl = document.getElementById("writing-pen");
 
       const stepRowEls = [];
+      const planChipEls = [];
+      const mcqCardEls = [];
+      let trapCardEl = null;
       const hlEntries = [];
       let beatPlans = [];
       let totalDurationMs = 1500;
@@ -1156,11 +1460,64 @@ export function buildDirectPdfPaperHtml(opts: BuildDirectPdfPaperHtmlOptions): s
             ? window.__BEAT_DURATIONS_MS__
             : DATA.fallbackDurationsMs;
 
+        // 0a. Build Strategy Plan live-ticked checklist strip if present
+        if (planBar && Array.isArray(DATA.strategyPlan) && DATA.strategyPlan.length > 0) {
+          planBar.classList.add("has-plan");
+          const lbl = document.createElement("span");
+          lbl.className = "plan-label";
+          lbl.textContent = "Plan:";
+          planBar.appendChild(lbl);
+          DATA.strategyPlan.forEach((pText, idx) => {
+            const chip = document.createElement("span");
+            chip.className = "plan-chip";
+            const chk = document.createElement("span");
+            chk.className = "chk";
+            chk.textContent = String(idx + 1);
+            const sp = document.createElement("span");
+            sp.textContent = pText;
+            chip.appendChild(chk);
+            chip.appendChild(sp);
+            planBar.appendChild(chip);
+            planChipEls.push({ chip, chk, index: idx });
+          });
+        }
+
+        // 0b. Build MCQ A/B/C/D Elimination grid at top of #steps-stack if present
+        if (Array.isArray(DATA.mcqOptions) && DATA.mcqOptions.length >= 2) {
+          const grid = document.createElement("div");
+          grid.id = "mcq-grid";
+          DATA.mcqOptions.forEach((opt) => {
+            const card = document.createElement("div");
+            card.className = "mcq-card";
+            const letterEl = document.createElement("span");
+            letterEl.className = "mcq-letter";
+            letterEl.textContent = opt.letter;
+            const reasonEl = document.createElement("span");
+            reasonEl.className = "mcq-reason";
+            reasonEl.textContent = opt.reason || (opt.status === "correct" ? "Correct choice" : "Eliminated");
+            card.appendChild(letterEl);
+            card.appendChild(reasonEl);
+            grid.appendChild(card);
+            mcqCardEls.push({ card, opt });
+          });
+          stepsStack.appendChild(grid);
+        }
+
         // 1. Build all step rows inside #steps-stack (vertical flex flow, zero hardcoded coordinates)
         let workingCounter = 0;
+        const accentCycle = Array.isArray(DATA.stepAccentCycle) && DATA.stepAccentCycle.length > 0
+          ? DATA.stepAccentCycle
+          : ["#1E3A8A"];
+
         DATA.steps.forEach((step, idx) => {
           const row = document.createElement("div");
-          row.className = "step-row" + (step.isAnswer ? " is-answer" : "");
+          const toneCls =
+            step.tone === "formula"
+              ? " tone-formula"
+              : step.tone === "trap"
+                ? " tone-trap"
+                : "";
+          row.className = "step-row" + toneCls + (step.isAnswer ? " is-answer" : "");
 
           const badge = document.createElement("span");
           badge.className = "step-badge";
@@ -1169,6 +1526,7 @@ export function buildDirectPdfPaperHtml(opts: BuildDirectPdfPaperHtmlOptions): s
           } else {
             workingCounter += 1;
             badge.textContent = String(workingCounter);
+            badge.style.background = accentCycle[(workingCounter - 1) % accentCycle.length];
           }
 
           const txt = document.createElement("div");
@@ -1177,9 +1535,33 @@ export function buildDirectPdfPaperHtml(opts: BuildDirectPdfPaperHtmlOptions): s
 
           row.appendChild(badge);
           row.appendChild(txt);
+
+          if (step.markTag) {
+            const mt = document.createElement("span");
+            mt.className = "mark-tag";
+            mt.textContent = step.markTag;
+            row.appendChild(mt);
+          }
+
           stepsStack.appendChild(row);
           stepRowEls[idx] = { row, txt };
         });
+
+        // 1b. Build Examiner Watch-Out Trap strip at bottom of #steps-stack if present
+        if (DATA.examinerTrap) {
+          const trap = document.createElement("div");
+          trap.id = "examiner-trap-card";
+          const pill = document.createElement("span");
+          pill.className = "trap-pill";
+          pill.textContent = "Watch Out";
+          const txt = document.createElement("span");
+          txt.className = "trap-text";
+          txt.textContent = DATA.examinerTrap;
+          trap.appendChild(pill);
+          trap.appendChild(txt);
+          stepsStack.appendChild(trap);
+          trapCardEl = trap;
+        }
 
         // 2. Build normalized highlight boxes + beat schedules
         let cursorMs = 0;
@@ -1266,8 +1648,36 @@ export function buildDirectPdfPaperHtml(opts: BuildDirectPdfPaperHtmlOptions): s
         syncHighlightPositions();
 
         const t = Math.max(0, Math.min(totalDurationMs, Number(ms) || 0));
+        const globalProgress = totalDurationMs > 0 ? t / totalDurationMs : 0;
         let activePen = null;
         let lastRevealedRow = null;
+
+        // Tick off Strategy Plan chips smoothly as the solution progresses
+        if (planChipEls.length > 0) {
+          planChipEls.forEach((p, idx) => {
+            const threshold = 0.2 + ((idx + 1) / (planChipEls.length + 0.5)) * 0.72;
+            const done = globalProgress >= threshold;
+            p.chip.classList.toggle("is-done", done);
+            p.chk.textContent = done ? "✓" : String(idx + 1);
+          });
+        }
+
+        // Progressively cross out eliminated MCQ options, then circle winning option near finale
+        if (mcqCardEls.length > 0) {
+          const eliminatedList = mcqCardEls.filter((m) => m.opt.status !== "correct");
+          mcqCardEls.forEach((m) => {
+            if (m.opt.status === "correct") {
+              const showWin = globalProgress >= 0.78;
+              m.card.classList.toggle("is-correct", showWin);
+              m.card.classList.remove("is-eliminated");
+            } else {
+              const elimIdx = eliminatedList.indexOf(m);
+              const threshold = 0.26 + (elimIdx / Math.max(1, eliminatedList.length)) * 0.44;
+              m.card.classList.toggle("is-eliminated", globalProgress >= threshold);
+              m.card.classList.remove("is-correct");
+            }
+          });
+        }
 
         for (let b = 0; b < beatPlans.length; b++) {
           const plan = beatPlans[b];
@@ -1315,6 +1725,16 @@ export function buildDirectPdfPaperHtml(opts: BuildDirectPdfPaperHtmlOptions): s
                 }
               }
             }
+          }
+        }
+
+        // Reveal Examiner Watch-Out Trap near the end of the solution
+        if (trapCardEl) {
+          const trapP = Math.max(0, Math.min(1, (globalProgress - 0.80) / 0.12));
+          trapCardEl.style.opacity = trapP.toFixed(3);
+          trapCardEl.style.transform = "translateY(" + ((1 - trapP) * 8).toFixed(1) + "px)";
+          if (trapP > 0.2) {
+            lastRevealedRow = trapCardEl;
           }
         }
 

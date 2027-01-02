@@ -22,6 +22,12 @@ import type {
   StudioTheme,
 } from "../../types";
 import {
+  getExamBoardConfig,
+  getInkPaletteConfig,
+  getPaperArchetypeConfig,
+  getWritingStyleConfig,
+} from "../../data/examBoards";
+import {
   formatPageSpan,
   formatSecShort,
   getAiTierShortLabel,
@@ -205,19 +211,21 @@ export const PaperStepRender: React.FC<PaperStepRenderProps> = ({
             </h2>
             <p className={`text-[11px] tabular-nums mt-0.5 ${mutedCls}`}>
               {selectedQuestions.length} question{selectedQuestions.length === 1 ? "" : "s"} staged ·{" "}
+              {getExamBoardConfig(settings.examBoard).shortBadge}
+              {settings.paperArchetype !== "auto"
+                ? ` (${getPaperArchetypeConfig(settings.paperArchetype).shortLabel})`
+                : ""}{" "}
+              ·{" "}
               {settings.solverEngine === "viral_paper"
                 ? "Viral Taped-Paper + Planner"
                 : settings.solverEngine === "direct_pdf"
-                  ? "Direct-on-PDF + Auto Clean Paper Overflow"
+                  ? "Split-Screen Exam + Whiteboard"
                   : settings.solverEngine === "paper_html"
                     ? "Clean Paper Notebook"
                     : "Manim 2D/3D"}{" "}
-              ·{" "}
-              {settings.packagingMode === "both"
-                ? "Both Clips + Stitched Full Paper"
-                : settings.packagingMode === "clips_only"
-                  ? "Individual Clips Only"
-                  : "Stitched Master Only"}{" "}
+              {settings.solverEngine !== "manim"
+                ? `· ${getWritingStyleConfig(settings.writingStyle).shortLabel} · ${getInkPaletteConfig(settings.inkPalette).shortLabel} `
+                : ""}
               · {getAiTierShortLabel(settings.aiModelTier)} · {settings.aspectRatio}
               {settings.enableAudioPolish ? " · BGM & SFX" : ""}
             </p>
