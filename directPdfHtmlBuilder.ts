@@ -1776,8 +1776,14 @@ export function buildDirectPdfPaperHtml(opts: BuildDirectPdfPaperHtmlOptions): s
       });
 
       // Deterministic boot sequence for Playwright record_video_dir + live browser preview
-      loadCroppedQuestionImage(function () {
-        buildScene();
+      buildScene();
+      renderAtMs(0);
+
+      let startedLoop = false;
+      function startPlayback() {
+        if (startedLoop) return;
+        startedLoop = true;
+        syncHighlightPositions();
         renderAtMs(0);
         window.__READY__ = true;
 
@@ -1801,7 +1807,11 @@ export function buildDirectPdfPaperHtml(opts: BuildDirectPdfPaperHtmlOptions): s
           }
         }
         requestAnimationFrame(tick);
-      });
+      }
+
+      loadCroppedQuestionImage(startPlayback);
+      // Safety fallback in case a data URL image event is delayed in headless Chromium
+      setTimeout(startPlayback, 600);
     })();
   </script>
 </body>

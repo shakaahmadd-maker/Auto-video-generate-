@@ -1008,12 +1008,10 @@ async def _render_motion_html_with_playwright(
             detail="Playwright finished without producing a recorded Motion HTML video clip.",
         )
     if page_errors:
-        # Surface uncaught JS errors only if video is corrupt/tiny (<5KB)
-        if recorded_files[0].stat().st_size < 5000:
-            raise HTTPException(
-                status_code=500,
-                detail=f"Motion HTML script error prevented rendering:\n{'; '.join(page_errors[:5])}",
-            )
+        raise HTTPException(
+            status_code=500,
+            detail=f"Motion HTML script error prevented rendering:\n{'; '.join(page_errors[:5])}",
+        )
 
     return recorded_files[0], sfx_events
 

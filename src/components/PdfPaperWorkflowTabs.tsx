@@ -51,6 +51,7 @@ interface PdfPaperWorkflowTabsProps {
   defaultVoice: VoiceId;
   defaultSpeakerPersona: SpeakerPersonaId;
   defaultCustomSpeakerPersona: string;
+  defaultSubtitles?: boolean;
   savedVideos: SavedVideoItem[];
   loadingVideos: boolean;
   videosError: string | null;
@@ -94,6 +95,7 @@ export const PdfPaperWorkflowTabs: React.FC<PdfPaperWorkflowTabsProps> = ({
   defaultVoice,
   defaultSpeakerPersona,
   defaultCustomSpeakerPersona,
+  defaultSubtitles = true,
   savedVideos,
   loadingVideos,
   videosError,
@@ -143,6 +145,7 @@ export const PdfPaperWorkflowTabs: React.FC<PdfPaperWorkflowTabsProps> = ({
       voice: defaultVoice,
       speakerPersona: defaultSpeakerPersona,
       customSpeakerPersona: defaultCustomSpeakerPersona,
+      subtitles: defaultSubtitles,
     })
   );
 
@@ -731,6 +734,7 @@ export const PdfPaperWorkflowTabs: React.FC<PdfPaperWorkflowTabsProps> = ({
           ai_model_tier: settings.aiModelTier,
           aspect_ratio: settings.aspectRatio,
           quality: settings.quality,
+          subtitles: settings.subtitles,
           auto_thumbnail: settings.autoThumbnail,
           enable_audio_polish: settings.enableAudioPolish,
           solver_engine: settings.solverEngine,
@@ -1060,6 +1064,7 @@ export const PdfPaperWorkflowTabs: React.FC<PdfPaperWorkflowTabsProps> = ({
           liveJob={liveJob}
           recentJobs={recentJobs}
           onQualityChange={(q) => setSettings((prev) => ({ ...prev, quality: q }))}
+          onSubtitlesChange={(v) => setSettings((prev) => ({ ...prev, subtitles: v }))}
           onAutoThumbnailChange={(v) => setSettings((prev) => ({ ...prev, autoThumbnail: v }))}
           onDebugBoxesChange={(v) => setSettings((prev) => ({ ...prev, debugBoxes: v }))}
           onStartBackgroundJob={() => void handleStartBackgroundJob()}

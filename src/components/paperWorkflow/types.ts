@@ -43,6 +43,7 @@ export interface PaperPlanSettings {
   packagingMode: PaperPackagingMode;
   aiModelTier: PaperAiModelTier;
   quality: RenderQuality;
+  subtitles: boolean;
   autoThumbnail: boolean;
   enableAudioPolish: boolean;
   debugBoxes: boolean;
@@ -219,6 +220,7 @@ export function createDefaultPaperPlanSettings(overrides?: {
   voice?: VoiceId;
   speakerPersona?: SpeakerPersonaId;
   customSpeakerPersona?: string;
+  subtitles?: boolean;
 }): PaperPlanSettings {
   return {
     solverEngine: "direct_pdf",
@@ -238,6 +240,7 @@ export function createDefaultPaperPlanSettings(overrides?: {
     packagingMode: "both",
     aiModelTier: "smart_auto",
     quality: "m",
+    subtitles: overrides?.subtitles !== undefined ? overrides.subtitles : true,
     autoThumbnail: true,
     enableAudioPolish: true,
     debugBoxes: false,

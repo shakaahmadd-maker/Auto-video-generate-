@@ -3457,9 +3457,9 @@ async function createServer() {
         return;
       }
 
-      // Gracefully fall back from direct_pdf to paper_html when solving raw pasted text without a PDF page image
+      // Gracefully fall back from direct_pdf to paper_html ONLY when neither cropped nor full page image exists
       const solverEngine: "viral_paper" | "direct_pdf" | "paper_html" | "manim" =
-        requestedSolverEngine === "direct_pdf" && !pageImageDataUrl
+        requestedSolverEngine === "direct_pdf" && !pageImageDataUrl && !croppedImageDataUrl
           ? "paper_html"
           : requestedSolverEngine;
 
@@ -5613,6 +5613,7 @@ Return strictly valid JSON.`,
     ai_model_tier: PaperAiModelTier;
     aspect_ratio: "16:9" | "9:16" | "1:1" | "4:5";
     quality: "l" | "m";
+    subtitles: boolean;
     auto_thumbnail: boolean;
     enable_audio_polish: boolean;
     solver_engine: "viral_paper" | "direct_pdf" | "paper_html" | "manim";
@@ -5913,7 +5914,7 @@ Return strictly valid JSON.`,
           voice_pitch: "+0Hz",
           quality: job.quality,
           aspect_ratio: job.aspect_ratio,
-          subtitles: true,
+          subtitles: job.subtitles,
           enable_audio_polish: job.enable_audio_polish,
         };
         if (renderEngine === "motion_html") {
@@ -6172,6 +6173,7 @@ Return strictly valid JSON.`,
         ai_model_tier: normalizePaperModelTier(req.body?.ai_model_tier),
         aspect_ratio: aspectRatio,
         quality,
+        subtitles: req.body?.subtitles !== false,
         auto_thumbnail: req.body?.auto_thumbnail !== false,
         enable_audio_polish: req.body?.enable_audio_polish !== false,
         solver_engine:

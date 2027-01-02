@@ -1364,7 +1364,7 @@ export function buildRealPaperHtml(opts: BuildRealPaperHtmlOptions): string {
 
       // Safely render handwritten text with neat stacked vertical numeric fractions (e.g. 7/13, 15 / 100, -1/3)
       // Preserves units like km/h, m/s, L/100 km as normal inline text.
-      const FRAC_RE = /(?<![A-Za-z0-9.])(-?\d{1,4})\s*\/\s*(\d{1,4})(?![A-Za-z0-9./])/g;
+      const FRAC_RE = /(?<![A-Za-z0-9.])(-?\\d{1,4})\\s*\\/\\s*(\\d{1,4})(?![A-Za-z0-9./])/g;
       function setHandwrittenContent(span, text) {
         while (span.firstChild) span.removeChild(span.firstChild);
         if (!text) return;

@@ -4962,6 +4962,7 @@ export default function App() {
                 defaultVoice={voice}
                 defaultSpeakerPersona={speakerPersona}
                 defaultCustomSpeakerPersona={customSpeakerPersona}
+                defaultSubtitles={subtitles}
                 savedVideos={savedVideos}
                 loadingVideos={isLoadingSavedVideos}
                 videosError={dokployDbError}

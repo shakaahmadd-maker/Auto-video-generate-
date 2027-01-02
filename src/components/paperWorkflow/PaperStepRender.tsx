@@ -46,6 +46,7 @@ interface PaperStepRenderProps {
   liveJob: PaperJobRecord | null;
   recentJobs: PaperJobRecord[];
   onQualityChange: (q: RenderQuality) => void;
+  onSubtitlesChange: (val: boolean) => void;
   onAutoThumbnailChange: (val: boolean) => void;
   onDebugBoxesChange: (val: boolean) => void;
   onStartBackgroundJob: () => void;
@@ -69,6 +70,7 @@ export const PaperStepRender: React.FC<PaperStepRenderProps> = ({
   liveJob,
   recentJobs,
   onQualityChange,
+  onSubtitlesChange,
   onAutoThumbnailChange,
   onDebugBoxesChange,
   onStartBackgroundJob,
@@ -226,7 +228,8 @@ export const PaperStepRender: React.FC<PaperStepRenderProps> = ({
               {settings.solverEngine !== "manim"
                 ? `· ${getWritingStyleConfig(settings.writingStyle).shortLabel} · ${getInkPaletteConfig(settings.inkPalette).shortLabel} `
                 : ""}
-              · {getAiTierShortLabel(settings.aiModelTier)} · {settings.aspectRatio}
+              · {getAiTierShortLabel(settings.aiModelTier)} · {settings.aspectRatio} ·{" "}
+              {settings.subtitles ? "Subtitles ON" : "Subtitles OFF"}
               {settings.enableAudioPolish ? " · BGM & SFX" : ""}
             </p>
           </div>
@@ -274,6 +277,41 @@ export const PaperStepRender: React.FC<PaperStepRenderProps> = ({
                   }`}
                 >
                   Fast Draft 15fps
+                </button>
+              </div>
+            </div>
+
+            {/* Subtitles ON/OFF Toggle */}
+            <div className="flex items-center gap-1.5">
+              <span className={`text-[11px] font-medium ${mutedCls}`}>Subtitles:</span>
+              <div className="inline-flex rounded-lg border overflow-hidden border-slate-700/60">
+                <button
+                  type="button"
+                  disabled={isRunning}
+                  onClick={() => onSubtitlesChange(true)}
+                  className={`px-2.5 py-1 text-[11px] font-semibold transition-colors ${
+                    settings.subtitles
+                      ? "bg-[#FF6B00] text-white"
+                      : isLight
+                        ? "bg-slate-50 text-slate-600"
+                        : "bg-[#171C28] text-slate-300"
+                  }`}
+                >
+                  ON
+                </button>
+                <button
+                  type="button"
+                  disabled={isRunning}
+                  onClick={() => onSubtitlesChange(false)}
+                  className={`px-2.5 py-1 text-[11px] font-semibold transition-colors ${
+                    !settings.subtitles
+                      ? "bg-[#FF6B00] text-white"
+                      : isLight
+                        ? "bg-slate-50 text-slate-600"
+                        : "bg-[#171C28] text-slate-300"
+                  }`}
+                >
+                  OFF
                 </button>
               </div>
             </div>

@@ -1323,6 +1323,41 @@ export const PaperStepPlan: React.FC<PaperStepPlanProps> = ({
                   />
                 )}
 
+                <div>
+                  <div className="flex items-center justify-between mb-1">
+                    <label className={`block text-[11px] font-medium ${mutedCls}`}>
+                      Video Subtitles (Captions)
+                    </label>
+                    <span className={`text-[10px] ${mutedCls}`}>
+                      {settings.subtitles ? "Burned into MP4" : "Clean video (no text overlay)"}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => onUpdateSettings((prev) => ({ ...prev, subtitles: true }))}
+                      className={`py-1.5 rounded-lg border text-xs font-semibold transition-colors ${
+                        settings.subtitles
+                          ? "border-[#FF6B00] bg-[#FF6B00] text-white"
+                          : subtleCls
+                      }`}
+                    >
+                      Subtitles ON
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onUpdateSettings((prev) => ({ ...prev, subtitles: false }))}
+                      className={`py-1.5 rounded-lg border text-xs font-semibold transition-colors ${
+                        !settings.subtitles
+                          ? "border-[#FF6B00] bg-[#FF6B00] text-white"
+                          : subtleCls
+                      }`}
+                    >
+                      Subtitles OFF
+                    </button>
+                  </div>
+                </div>
+
                 <label className="flex items-center gap-2 text-xs cursor-pointer select-none pt-1">
                   <input
                     type="checkbox"
