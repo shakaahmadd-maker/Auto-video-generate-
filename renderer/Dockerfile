@@ -36,6 +36,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && (curl -fsSL -o /usr/local/share/fonts/custom/Caveat-SemiBold.ttf "https://github.com/google/fonts/raw/main/ofl/caveat/static/Caveat-SemiBold.ttf" || true) \
     && (curl -fsSL -o /usr/local/share/fonts/custom/Caveat-Bold.ttf "https://github.com/google/fonts/raw/main/ofl/caveat/static/Caveat-Bold.ttf" || true) \
     && (curl -fsSL -o /usr/local/share/fonts/custom/PatrickHand-Regular.ttf "https://github.com/google/fonts/raw/main/ofl/patrickhand/PatrickHand-Regular.ttf" || true) \
+    && (curl -fsSL -o /usr/local/share/fonts/custom/Kalam-Regular.ttf "https://github.com/google/fonts/raw/main/ofl/kalam/Kalam-Regular.ttf" || true) \
+    && (curl -fsSL -o /usr/local/share/fonts/custom/Kalam-Bold.ttf "https://github.com/google/fonts/raw/main/ofl/kalam/Kalam-Bold.ttf" || true) \
+    && (curl -fsSL -o /usr/local/share/fonts/custom/Fredoka-SemiBold.ttf "https://github.com/google/fonts/raw/main/ofl/fredoka/static/Fredoka-SemiBold.ttf" || true) \
     && fc-cache -f -v \
     && rm -rf /var/lib/apt/lists/*
 

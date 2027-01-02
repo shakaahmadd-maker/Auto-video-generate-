@@ -17,6 +17,7 @@ import {
   normalizePaperArchetypeId,
 } from "../data/examBoards";
 import {
+  analyzeDokployPdfLayout,
   getDokployPaperJob,
   getDokployPdfPageImageJson,
   listDokployPaperJobs,
@@ -28,6 +29,7 @@ import {
   isValidBoundingBox,
   renderPdfPageRangeToImages,
 } from "../utils/pdfPageRenderer";
+import { HandwritingPadModal } from "./paperWorkflow/HandwritingPadModal";
 import { PaperStepOutput } from "./paperWorkflow/PaperStepOutput";
 import { PaperStepPlan } from "./paperWorkflow/PaperStepPlan";
 import { PaperStepRender } from "./paperWorkflow/PaperStepRender";
@@ -133,10 +135,14 @@ export const PdfPaperWorkflowTabs: React.FC<PdfPaperWorkflowTabsProps> = ({
   const [detectedSubject, setDetectedSubject] = useState<ScienceSubject>("mathematics");
   const [detectedLanguage, setDetectedLanguage] = useState<string>("English");
   const [detectedExamBoard, setDetectedExamBoard] = useState<ExamBoardId>("auto");
+  const [extractionMethod, setExtractionMethod] = useState<"none" | "pymupdf" | "vision">("none");
   const [detectedArchetype, setDetectedArchetype] = useState<PaperArchetypeId>("auto");
   const [questions, setQuestions] = useState<CuratedPaperQuestion[]>([]);
   const [parseProgress, setParseProgress] = useState<ChunkParseProgress | null>(null);
   const [parseError, setParseError] = useState<string | null>(null);
+  const [handwritingPadQId, setHandwritingPadQId] = useState<string | null>(null);
+  const [handwritingPadPageImg, setHandwritingPadPageImg] = useState<string | null>(null);
+  const [loadingHandwritingPage, setLoadingHandwritingPage] = useState(false);
 
   // Hoisted solving + packaging settings (defaults: Direct-on-PDF + Overflow, Both Clips + Master)
   const [settings, setSettings] = useState<PaperPlanSettings>(() =>
@@ -275,6 +281,7 @@ export const PdfPaperWorkflowTabs: React.FC<PdfPaperWorkflowTabsProps> = ({
       setParseError(null);
       setParseProgress(null);
       setQuestions([]);
+      setExtractionMethod("none");
       cachedPagesRef.current.clear();
       uploadedFileRef.current = file;
       setFileName(file.name);
@@ -427,8 +434,8 @@ export const PdfPaperWorkflowTabs: React.FC<PdfPaperWorkflowTabsProps> = ({
     }
   }, [settings.aiModelTier]);
 
-  // Step 1: Run 5-page overlapping sliding-window extraction over [startPage..endPage]
-  const handleRunChunkExtraction = useCallback(async () => {
+  // Step 1: Hybrid PyMuPDF instant layout extraction (digital PDFs, $0 AI) with automatic Gemini Vision fallback (scanned PDFs / images)
+  const handleRunChunkExtraction = useCallback(async (forceVision = false) => {
     if (totalPages <= 0) return;
     parseAbortRef.current?.abort();
     const ctrl = new AbortController();
@@ -439,6 +446,7 @@ export const PdfPaperWorkflowTabs: React.FC<PdfPaperWorkflowTabsProps> = ({
     const totalInRange = rEnd - rStart + 1;
 
     setParseError(null);
+    setExtractionMethod("none");
     let accumulated: CuratedPaperQuestion[] = [];
     setQuestions([]);
 
@@ -448,6 +456,87 @@ export const PdfPaperWorkflowTabs: React.FC<PdfPaperWorkflowTabsProps> = ({
     let firstMetaApplied = false;
 
     try {
+      // Fast Path: Native PyMuPDF layout & exact bounding-box extraction (<1s, $0 AI)
+      if (!forceVision && ingestionMode === "dokploy_pymupdf" && dokployPaperId && backendUrl) {
+        setParseProgress({
+          active: true,
+          currentChunkStart: rStart,
+          currentChunkEnd: rEnd,
+          rangeStart: rStart,
+          rangeEnd: rEnd,
+          scannedPages: 0,
+          totalInRange,
+          foundCount: 0,
+          statusText: `Analyzing PDF structure natively with PyMuPDF (${totalInRange} ${totalInRange === 1 ? "page" : "pages"})...`,
+        });
+        try {
+          const layout = await analyzeDokployPdfLayout(
+            backendUrl,
+            dokployPaperId,
+            {
+              startPage: rStart,
+              endPage: rEnd,
+              skipCoverPage,
+            },
+            ctrl.signal
+          );
+          if (ctrl.signal.aborted) return;
+
+          if (!layout.fallback_to_vision && Array.isArray(layout.questions) && layout.questions.length > 0) {
+            if (layout.paper_title && layout.paper_title !== fileName) {
+              setPaperTitle(layout.paper_title);
+            }
+            if (layout.detected_subject && layout.detected_subject !== "auto") {
+              setDetectedSubject(normalizeDetectedSubject(layout.detected_subject));
+            }
+            if (layout.detected_language) {
+              setDetectedLanguage(layout.detected_language);
+            }
+            const boardFromLayout = normalizeExamBoardId(layout.detected_exam_board);
+            const archFromLayout = normalizePaperArchetypeId(layout.detected_paper_archetype);
+            if (boardFromLayout !== "auto") {
+              setDetectedExamBoard(boardFromLayout);
+              setSettings((prev) =>
+                prev.examBoard === "auto" ? { ...prev, examBoard: boardFromLayout } : prev
+              );
+            }
+            if (archFromLayout !== "auto") {
+              setDetectedArchetype(archFromLayout);
+              setSettings((prev) =>
+                prev.paperArchetype === "auto" ? { ...prev, paperArchetype: archFromLayout } : prev
+              );
+            }
+
+            const normalizedLayoutQuestions: ParsedChunkApiQuestion[] = layout.questions.map(
+              (q, idx) => ({
+                number: q.number || `Q${idx + 1}`,
+                title: q.title || `Question ${idx + 1}`,
+                question_text: q.question_text || "",
+                difficulty: q.difficulty || "medium",
+                has_diagram: Boolean(q.has_diagram),
+                diagram_description: q.diagram_description || "",
+                page_number: q.page_number || rStart,
+                page_numbers:
+                  Array.isArray(q.page_numbers) && q.page_numbers.length > 0
+                    ? q.page_numbers
+                    : [q.page_number || rStart],
+                continues_from_previous: Boolean(q.continues_from_previous),
+                question_box: q.question_box || undefined,
+                figure_box: q.figure_box || undefined,
+              })
+            );
+            const mapped = mergeParsedChunkQuestions([], normalizedLayoutQuestions);
+            setQuestions(mapped);
+            setExtractionMethod("pymupdf");
+            return;
+          }
+        } catch (pyErr) {
+          if ((pyErr as Error)?.name === "AbortError") return;
+          // Scanned PDF or older Dokploy container (< v5.5.0): seamlessly fall through to Gemini Vision chunk scanner
+        }
+      }
+
+      setExtractionMethod("vision");
       for (let winStart = rStart; winStart <= rEnd; winStart += STEP) {
         if (ctrl.signal.aborted) break;
         const winEnd = Math.min(rEnd, winStart + WINDOW_SIZE - 1);
@@ -604,7 +693,7 @@ export const PdfPaperWorkflowTabs: React.FC<PdfPaperWorkflowTabsProps> = ({
     } finally {
       setParseProgress(null);
     }
-  }, [backendUrl, dokployPaperId, endPage, fileName, ingestionMode, settings.aiModelTier, startPage, totalPages]);
+  }, [backendUrl, dokployPaperId, endPage, fileName, ingestionMode, settings.aiModelTier, skipCoverPage, startPage, totalPages]);
 
   const handleStopChunkExtraction = useCallback(() => {
     parseAbortRef.current?.abort();
@@ -663,7 +752,49 @@ export const PdfPaperWorkflowTabs: React.FC<PdfPaperWorkflowTabsProps> = ({
     setQuestions([]);
     setParseError(null);
     setParseProgress(null);
+    setHandwritingPadQId(null);
+    setHandwritingPadPageImg(null);
   }, []);
+
+  const handleOpenHandwritingPad = useCallback(
+    async (question: CuratedPaperQuestion) => {
+      const targetPage = question.pageNumbers[0] || question.pageNumber || 1;
+      setHandwritingPadQId(question.id);
+      const cached = cachedPagesRef.current.get(targetPage);
+      if (cached) {
+        setHandwritingPadPageImg(cached);
+        setLoadingHandwritingPage(false);
+        return;
+      }
+
+      setHandwritingPadPageImg(null);
+      setLoadingHandwritingPage(true);
+      try {
+        if (ingestionMode === "dokploy_pymupdf" && dokployPaperId && backendUrl) {
+          const pageJson = await getDokployPdfPageImageJson(backendUrl, dokployPaperId, targetPage);
+          if (pageJson.data_url) {
+            cachedPagesRef.current.set(targetPage, pageJson.data_url);
+            setHandwritingPadPageImg(pageJson.data_url);
+          }
+        } else if (uploadedFileRef.current && ingestionMode === "client_chunk") {
+          const rendered = await renderPdfPageRangeToImages(
+            uploadedFileRef.current,
+            targetPage,
+            targetPage
+          );
+          if (rendered[0]?.dataUrl) {
+            cachedPagesRef.current.set(targetPage, rendered[0].dataUrl);
+            setHandwritingPadPageImg(rendered[0].dataUrl);
+          }
+        }
+      } catch {
+        setHandwritingPadPageImg(null);
+      } finally {
+        setLoadingHandwritingPage(false);
+      }
+    },
+    [backendUrl, dokployPaperId, ingestionMode]
+  );
 
   // Step 2: Launch Server-Side Background Solve, Render & Stitch Job
   const handleStartBackgroundJob = useCallback(async () => {
@@ -717,6 +848,7 @@ export const PdfPaperWorkflowTabs: React.FC<PdfPaperWorkflowTabsProps> = ({
             questionBox: q.questionBox,
             figureBox: q.figureBox,
             croppedImageDataUrl: croppedUrl,
+            customStrokes: q.customStrokes && q.customStrokes.length > 0 ? q.customStrokes : undefined,
           };
         })
       );
@@ -741,6 +873,7 @@ export const PdfPaperWorkflowTabs: React.FC<PdfPaperWorkflowTabsProps> = ({
           paper_style: settings.paperStyle,
           pen_style: settings.penStyle,
           camera_mode: settings.cameraMode,
+          pdf_layout_mode: settings.pdfLayoutMode,
           explain_question_first: settings.explainQuestionFirst,
           debug_boxes: settings.debugBoxes,
           exam_board: settings.examBoard,
@@ -998,6 +1131,7 @@ export const PdfPaperWorkflowTabs: React.FC<PdfPaperWorkflowTabsProps> = ({
           detectedLanguage={detectedLanguage}
           detectedExamBoard={detectedExamBoard}
           detectedArchetype={detectedArchetype}
+          extractionMethod={extractionMethod}
           questions={questions}
           parseProgress={parseProgress}
           parseError={parseError}
@@ -1007,7 +1141,8 @@ export const PdfPaperWorkflowTabs: React.FC<PdfPaperWorkflowTabsProps> = ({
           onStartPageChange={setStartPage}
           onEndPageChange={setEndPage}
           onToggleSkipCover={handleToggleSkipCover}
-          onRunChunkExtraction={() => void handleRunChunkExtraction()}
+          onRunChunkExtraction={() => void handleRunChunkExtraction(false)}
+          onForceVisionScan={() => void handleRunChunkExtraction(true)}
           onStopChunkExtraction={handleStopChunkExtraction}
           onClearDocument={handleClearDocument}
           onPaperTitleChange={setPaperTitle}
@@ -1047,10 +1182,36 @@ export const PdfPaperWorkflowTabs: React.FC<PdfPaperWorkflowTabsProps> = ({
               },
             ])
           }
+          onOpenHandwritingPad={(q) => void handleOpenHandwritingPad(q)}
           onUpdateSettings={setSettings}
           onContinueToRender={() => setActiveStep("render")}
         />
       )}
+
+      {handwritingPadQId && (() => {
+        const activePadQ = questions.find((q) => q.id === handwritingPadQId);
+        if (!activePadQ) return null;
+        return (
+          <HandwritingPadModal
+            theme={theme}
+            questionNumber={activePadQ.number}
+            questionTitle={activePadQ.title}
+            pageNumber={activePadQ.pageNumbers[0] || activePadQ.pageNumber || 1}
+            pageImageDataUrl={handwritingPadPageImg}
+            loadingPageImage={loadingHandwritingPage}
+            questionBox={activePadQ.questionBox}
+            initialStrokes={activePadQ.customStrokes || []}
+            onSaveStrokes={(strokes) => {
+              setQuestions((prev) =>
+                prev.map((q) =>
+                  q.id === activePadQ.id ? { ...q, customStrokes: strokes } : q
+                )
+              );
+            }}
+            onClose={() => setHandwritingPadQId(null)}
+          />
+        );
+      })()}
 
       {activeStep === "render" && (
         <PaperStepRender

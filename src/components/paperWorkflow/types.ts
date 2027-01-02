@@ -20,9 +20,19 @@ import type {
 
 export type PaperWorkflowStep = "plan" | "render" | "output";
 
+export interface CustomHandwritingStroke {
+  id: string;
+  tool: "pen" | "highlighter" | "arrow" | "circle";
+  color: string;
+  size: number;
+  points: Array<[number, number]>;
+}
+
 export interface CuratedPaperQuestion extends ExtractedPaperQuestion {
   /** All PDF page numbers spanned by this question (supports merged cross-page questions) */
   pageNumbers: number[];
+  /** Optional user-drawn pen/highlighter/arrow/circle strokes recorded directly on the PDF page */
+  customStrokes?: CustomHandwritingStroke[];
 }
 
 export interface PaperPlanSettings {
@@ -35,6 +45,7 @@ export interface PaperPlanSettings {
   paperStyle: PaperStyle;
   penStyle: PenStyle;
   cameraMode: DirectPdfCameraMode;
+  pdfLayoutMode: "on_paper" | "split_whiteboard";
   explainQuestionFirst: boolean;
   aspectRatio: AspectRatio;
   voice: VoiceId;
@@ -232,6 +243,7 @@ export function createDefaultPaperPlanSettings(overrides?: {
     paperStyle: "lined_paper",
     penStyle: "stylus",
     cameraMode: "zoomed_question",
+    pdfLayoutMode: "on_paper",
     explainQuestionFirst: true,
     aspectRatio: overrides?.aspectRatio || "16:9",
     voice: overrides?.voice || "en-US-AndrewMultilingualNeural",

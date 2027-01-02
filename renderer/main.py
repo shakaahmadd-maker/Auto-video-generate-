@@ -971,8 +971,22 @@ async def _render_motion_html_with_playwright(
         await page.route("**/*", _block_external)
         page.on("pageerror", lambda err: page_errors.append(str(err)))
 
+        # Inject bundled local handwriting @font-face rules so offline=True Chromium NEVER falls back to plain sans-serif
+        font_css = _get_offline_handwriting_font_css()
+        html_with_fonts = safe_html
+        if font_css and "</head>" in html_with_fonts:
+            html_with_fonts = html_with_fonts.replace(
+                "</head>", f"<style id='bundled-handwriting-fonts'>{font_css}</style></head>", 1
+            )
+
         try:
-            await page.set_content(safe_html, wait_until="load", timeout=15_000)
+            await page.set_content(html_with_fonts, wait_until="load", timeout=15_000)
+            try:
+                await page.evaluate(
+                    "() => document.fonts ? document.fonts.ready.then(() => true) : true"
+                )
+            except Exception:
+                pass
             try:
                 raw_sfx = await page.evaluate(
                     "() => Array.isArray(window.__SFX_EVENTS_MS__) ? window.__SFX_EVENTS_MS__ : []"
@@ -1378,7 +1392,7 @@ def root():
 def health():
     return {
         "status": "ok",
-        "version": "5.4.1",
+        "version": "5.6.0",
         "capabilities": [
             "single_scene",
             "multi_scene",
@@ -1409,6 +1423,12 @@ def health():
             "paper_job_persistence",
             "master_video_stitch",
             "procedural_audio_polish",
+            "pymupdf_layout_engine",
+            "pymupdf_exact_highlights",
+            "pymupdf_solved_pdf_writer",
+            "pymupdf_writable_zones",
+            "offline_handwriting_fonts",
+            "direct_on_pdf_handwriting",
         ],
         "tools": {
             "manim": shutil.which("manim") is not None,
@@ -3421,6 +3441,1207 @@ def crop_inline_image_util(req: CropImageUtilRequest):
             )
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"Failed to crop inline image: {exc}")
+
+
+# ==============================================================================
+# HYBRID PYMUPDF EXAM PAPER READING / HIGHLIGHT LOCATOR / SOLVED PDF WRITER
+# ==============================================================================
+
+
+_OFFLINE_FONT_CSS_CACHE: Optional[str] = None
+
+
+def _get_offline_handwriting_font_css() -> str:
+    """Loads installed local handwriting TTF/OTF files as base64 @font-face rules for offline Chromium."""
+    global _OFFLINE_FONT_CSS_CACHE
+    if _OFFLINE_FONT_CSS_CACHE is not None:
+        return _OFFLINE_FONT_CSS_CACHE
+
+    candidates = [
+        ("Patrick Hand", "400", ["/usr/local/share/fonts/custom/PatrickHand-Regular.ttf"]),
+        ("Patrick Hand", "600", ["/usr/local/share/fonts/custom/PatrickHand-Regular.ttf"]),
+        (
+            "Kalam",
+            "400",
+            [
+                "/usr/local/share/fonts/custom/Kalam-Regular.ttf",
+                "/usr/share/fonts/truetype/kalam/Kalam-Regular.ttf",
+                "/usr/share/fonts/truetype/google-fonts/Kalam-Regular.ttf",
+            ],
+        ),
+        (
+            "Kalam",
+            "700",
+            [
+                "/usr/local/share/fonts/custom/Kalam-Bold.ttf",
+                "/usr/share/fonts/truetype/kalam/Kalam-Bold.ttf",
+                "/usr/share/fonts/truetype/google-fonts/Kalam-Bold.ttf",
+            ],
+        ),
+        ("Caveat", "600", ["/usr/local/share/fonts/custom/Caveat-SemiBold.ttf"]),
+        ("Caveat", "700", ["/usr/local/share/fonts/custom/Caveat-Bold.ttf"]),
+        ("Fredoka", "600", ["/usr/local/share/fonts/custom/Fredoka-SemiBold.ttf"]),
+    ]
+
+    rules: List[str] = []
+    encoded_cache: dict[str, str] = {}
+    for family, weight, paths in candidates:
+        found_path = next((p for p in paths if Path(p).is_file()), None)
+        if not found_path:
+            continue
+        try:
+            if found_path not in encoded_cache:
+                raw = Path(found_path).read_bytes()
+                if len(raw) > 2_000_000:
+                    continue
+                encoded_cache[found_path] = base64.b64encode(raw).decode("ascii")
+            b64 = encoded_cache[found_path]
+            rules.append(
+                f"@font-face{{font-family:'{family}';font-style:normal;font-weight:{weight};"
+                f"font-display:block;src:url('data:font/ttf;base64,{b64}') format('truetype');}}"
+            )
+        except Exception:
+            continue
+
+    _OFFLINE_FONT_CSS_CACHE = "\n".join(rules)
+    return _OFFLINE_FONT_CSS_CACHE
+
+
+class AnalyzePdfLayoutRequest(BaseModel):
+    start_page: int = Field(default=1, ge=1, le=1000)
+    end_page: Optional[int] = Field(default=None, ge=1, le=1000)
+    skip_cover_page: bool = False
+
+
+class LocateHighlightsRequest(BaseModel):
+    phrases: List[str] = Field(default_factory=list)
+    crop_box_norm: Optional[List[float]] = None
+
+
+class WritableZonesRequest(BaseModel):
+    question_box: Optional[List[float]] = None
+
+
+class SolvedPdfStepMeta(BaseModel):
+    mark_tag: str = ""
+    tone: str = "core"
+
+
+class SolvedPdfQuestionItem(BaseModel):
+    question_number: str = "Q1"
+    question_title: str = "Question"
+    page_number: int = 1
+    question_box: Optional[List[float]] = None
+    steps: List[str] = Field(default_factory=list)
+    step_meta: List[SolvedPdfStepMeta] = Field(default_factory=list)
+    final_answer: str = ""
+    examiner_trap: str = ""
+
+
+class ExportSolvedPdfRequest(BaseModel):
+    title: str = "Solved Exam Paper"
+    board_badge: str = "WORKED MARK SCHEME"
+    items: List[SolvedPdfQuestionItem] = Field(default_factory=list)
+
+
+_FOOTER_NOISE_RE = re.compile(
+    r"(?:©\s*ucles|\[?\s*turn\s+over\s*\]?|blank\s+page|additional\s+page|"
+    r"do\s+not\s+write\s+in\s+this\s+margin|permission\s+to\s+reproduce|"
+    r"cambridge\s+assessment|cambridge\s+international|for\s+examiner'?s\s+use|"
+    r"total\s+for\s+question|^\s*\d{4}/\d{2}/[a-z]/[a-z]/\d{2}\s*$)",
+    re.IGNORECASE,
+)
+_COVER_PAGE_MARKERS_RE = re.compile(
+    r"(?:read\s+these\s+instructions\s+first|instructions\s+to\s+candidates|"
+    r"do\s+not\s+open\s+this\s+question\s+paper|this\s+document\s+has\s+\d+\s+pages|"
+    r"you\s+must\s+answer\s+on\s+the\s+question\s+paper|candidate\s+number|centre\s+number)",
+    re.IGNORECASE,
+)
+_DOTTED_LINE_RE = re.compile(r"^[\.\s_…\-–—\[\]\(\)0-9a-zA-Z]{0,6}\.{4,}[\.\s_…\-–—a-zA-Z0-9\[\]\(\)/°%]*$")
+_MARKS_RE = re.compile(r"\[(\d{1,2})\]|\((\d{1,2})\s*marks?\)", re.IGNORECASE)
+_TOP_Q_START_RE = re.compile(r"^(?:Q(?:uestion)?\s*)?(\d{1,2})(?:\s*[.)]|\s+|$)")
+
+
+def _detect_exam_metadata_from_text(text: str, filename: str = "") -> dict:
+    sample = f"{filename}\n{text[:3500]}"
+    low = sample.lower()
+
+    # Exam Board detection
+    board = "auto"
+    archetype = "auto"
+    if any(k in low for k in ["ucles", "cambridge", "0580", "4024", "0625", "5054", "0620", "5070", "0610", "5090", "9702", "9709", "9701", "9700"]):
+        if any(k in low for k in ["9702", "9709", "9701", "9700", "as & a level", "a level", "as level"]):
+            board = "cambridge_alevel"
+        elif any(k in low for k in ["igcse", "0580", "0625", "0620", "0610", "0606"]):
+            board = "cambridge_igcse"
+        else:
+            board = "cambridge_olevel"
+    elif any(k in low for k in ["college board", "ap calculus", "ap physics", "ap chemistry", "ap biology", "ap statistics", "advanced placement"]):
+        board = "ap_collegeboard"
+    elif any(k in low for k in ["aqa", "assessment and qualifications alliance", "gcse", "8300/", "8463/", "7408/", "7357/"]):
+        board = "aqa_uk"
+    elif any(k in low for k in ["international baccalaureate", "ib diploma", "ib/m/", "ib/n/", "hl paper", "sl paper"]):
+        board = "ib_diploma"
+
+    # Paper archetype detection
+    if any(k in low for k in ["multiple choice", "paper 1 ", "qp_11", "qp_12", "qp_13", "shade one lozenge"]):
+        archetype = "mcq_paper1"
+    elif any(k in low for k in ["alternative to practical", "paper 6", "qp_61", "qp_62", "practical", "experiment", "apparatus"]):
+        archetype = "practical_lab"
+    elif any(k in low for k in ["free-response", "free response", "frq", "section ii"]):
+        archetype = "frq_ap"
+    elif any(k in low for k in ["essay", "extended response", "data-based", "evaluate"]):
+        archetype = "extended_response"
+    elif any(k in low for k in ["structured", "paper 2", "paper 4", "qp_21", "qp_22", "qp_41", "qp_42"]):
+        archetype = "structured_short"
+
+    # Subject detection
+    subject = "auto"
+    if any(k in low for k in ["physics", "9702", "5054", "0625", "force", "velocity", "circuit", "wavelength", "magnetic"]):
+        subject = "physics"
+    elif any(k in low for k in ["chemistry", "9701", "5070", "0620", "molar", "titration", "alkane", "enthalpy", "periodic table"]):
+        subject = "chemistry"
+    elif any(k in low for k in ["biology", "9700", "5090", "0610", "mitosis", "enzyme", "photosynthesis", "osmosis", "cell membrane"]):
+        subject = "biology"
+    elif any(k in low for k in ["mathematics", "math", "4024", "0580", "9709", "calculus", "algebra", "equation", "triangle", "probability"]):
+        subject = "math"
+
+    return {
+        "detected_exam_board": board,
+        "detected_paper_archetype": archetype,
+        "detected_subject": subject,
+    }
+
+
+def _clean_short_title(text: str, q_num: str) -> str:
+    cleaned = re.sub(r"^(?:Q(?:uestion)?\s*)?\d{1,2}\s*[.)]?\s*", "", text.strip())
+    cleaned = re.sub(r"\s+", " ", cleaned).strip()
+    if not cleaned:
+        return f"Question {q_num}"
+    # Take first sentence or clause up to 68 chars
+    first = re.split(r"(?<=[.?!])\s+|\n", cleaned, maxsplit=1)[0].strip()
+    if len(first) > 68:
+        first = first[:65].rsplit(" ", 1)[0].strip() + "..."
+    return first or f"Question {q_num}"
+
+
+def _extract_page_figure_rects(page, page_w: float, page_h: float) -> List[tuple]:
+    """Find embedded raster images AND clustered vector figures (diagrams/graphs) in top-left PDF pts."""
+    rects: List[tuple] = []
+    header_y = page_h * 0.055
+    footer_y = page_h * 0.905
+
+    # 1. Embedded raster images
+    try:
+        for img_info in page.get_images(full=True):
+            xref = img_info[0]
+            for r in page.get_image_rects(xref):
+                if r.width >= 35 and r.height >= 28 and r.y0 >= header_y and r.y1 <= footer_y:
+                    # Skip full-page scanned background images (>82% of page)
+                    if r.width > page_w * 0.85 and r.height > page_h * 0.82:
+                        continue
+                    rects.append((float(r.x0), float(r.y0), float(r.x1), float(r.y1)))
+    except Exception:
+        pass
+
+    # 2. Vector drawing clusters (ignore thin answer rules & page border boxes)
+    try:
+        drawings = page.get_drawings()
+        vec_boxes: List[tuple] = []
+        for d in drawings:
+            r = d.get("rect")
+            if not r:
+                continue
+            w = float(r.width)
+            h = float(r.height)
+            if r.y0 < header_y or r.y1 > footer_y:
+                continue
+            if w > page_w * 0.90 and h > page_h * 0.85:
+                continue
+            # Skip tiny dots or pure single horizontal answer lines
+            if w < 4 and h < 4:
+                continue
+            if h < 2.2 and w > 30:
+                continue
+            vec_boxes.append((float(r.x0), float(r.y0), float(r.x1), float(r.y1)))
+
+        # Cluster nearby vector primitives (within 18pt)
+        clusters: List[list] = []
+        for bx in vec_boxes:
+            merged = False
+            for cl in clusters:
+                if (
+                    bx[0] <= cl[2] + 18
+                    and bx[2] >= cl[0] - 18
+                    and bx[1] <= cl[3] + 18
+                    and bx[3] >= cl[1] - 18
+                ):
+                    cl[0] = min(cl[0], bx[0])
+                    cl[1] = min(cl[1], bx[1])
+                    cl[2] = max(cl[2], bx[2])
+                    cl[3] = max(cl[3], bx[3])
+                    cl[4] += 1
+                    merged = True
+                    break
+            if not merged:
+                clusters.append([bx[0], bx[1], bx[2], bx[3], 1])
+
+        for cl in clusters:
+            cw = cl[2] - cl[0]
+            ch = cl[3] - cl[1]
+            count = cl[4]
+            if cw >= 45 and ch >= 35 and count >= 3:
+                rects.append((cl[0], cl[1], cl[2], cl[3]))
+    except Exception:
+        pass
+
+    return rects
+
+
+@app.post("/db/papers/{paper_id}/analyze-layout")
+def analyze_pdf_layout_pymupdf(paper_id: str, req: AnalyzePdfLayoutRequest):
+    """
+    Fast (<1s, $0 AI) native PyMuPDF exam paper layout & question extractor.
+    Returns exact top-left normalized [ymin, xmin, ymax, xmax] (0..1000) boxes,
+    exact extracted question text, diagram bounds, and multi-page continuations.
+    Signals fallback_to_vision=True automatically for scanned/image-only PDFs.
+    """
+    pid = _safe_id(paper_id)
+    paper_dir = PAPERS_DIR / pid
+    pdf_path = paper_dir / "source.pdf"
+    if not pdf_path.exists():
+        raise HTTPException(status_code=404, detail="Uploaded PDF paper not found on server.")
+
+    try:
+        import fitz  # type: ignore
+    except ImportError:
+        raise HTTPException(
+            status_code=501,
+            detail="PyMuPDF (pymupdf) is not installed in this renderer container.",
+        )
+
+    filename = "paper.pdf"
+    stored_title = "Exam Paper"
+    try:
+        with _db_connect() as conn:
+            row = conn.execute(
+                "SELECT filename, title FROM papers WHERE paper_id = ?", (pid,)
+            ).fetchone()
+            if row:
+                filename = str(row["filename"] or filename)
+                stored_title = str(row["title"] or stored_title)
+    except Exception:
+        pass
+
+    try:
+        with fitz.open(str(pdf_path)) as doc:
+            total_pages = max(1, len(doc))
+            r_start = max(1, min(total_pages, int(req.start_page or 1)))
+            r_end = max(r_start, min(total_pages, int(req.end_page or total_pages)))
+
+            # Gather first-page text for board/subject metadata even if start_page > 1
+            meta_sample_parts: List[str] = []
+            for mp in range(1, min(3, total_pages) + 1):
+                try:
+                    meta_sample_parts.append(doc.load_page(mp - 1).get_text("text") or "")
+                except Exception:
+                    pass
+            meta_sample = "\n".join(meta_sample_parts)
+            exam_meta = _detect_exam_metadata_from_text(meta_sample, filename)
+
+            # Derive crisp paper title from page 1 top lines if better than filename
+            paper_title = stored_title
+            if meta_sample_parts and meta_sample_parts[0].strip():
+                first_lines = [
+                    ln.strip()
+                    for ln in meta_sample_parts[0].splitlines()
+                    if ln.strip() and not _FOOTER_NOISE_RE.search(ln)
+                ]
+                meaningful = [ln for ln in first_lines[:8] if 6 <= len(ln) <= 90]
+                if meaningful:
+                    candidate_title = " · ".join(meaningful[:2])[:120]
+                    if len(candidate_title) >= 8:
+                        paper_title = candidate_title
+
+            # Collect digital lines across requested pages
+            total_chars = 0
+            non_blank_pages = 0
+            questions_out: List[dict] = []
+            last_q_int = 0
+
+            for page_num in range(r_start, r_end + 1):
+                if req.skip_cover_page and page_num == 1 and total_pages > 1:
+                    continue
+
+                page = doc.load_page(page_num - 1)
+                page_w = float(page.rect.width or 595.0)
+                page_h = float(page.rect.height or 842.0)
+                raw_text = (page.get_text("text") or "").strip()
+
+                # Skip explicit blank / additional pages
+                if not raw_text:
+                    continue
+                if re.search(r"\b(?:BLANK\s+PAGE|ADDITIONAL\s+PAGE)\b", raw_text, re.IGNORECASE) and len(raw_text) < 420:
+                    continue
+
+                non_blank_pages += 1
+                total_chars += len(raw_text)
+
+                # Extract structured text lines with bold flags & exact top-left bbox
+                tdict = page.get_text("dict")
+                lines: List[dict] = []
+                for blk in tdict.get("blocks", []):
+                    if blk.get("type") != 0:
+                        continue
+                    for ln in blk.get("lines", []):
+                        spans = ln.get("spans", [])
+                        if not spans:
+                            continue
+                        txt = "".join(str(sp.get("text") or "") for sp in spans).strip()
+                        if not txt:
+                            continue
+                        bbox = ln.get("bbox")
+                        if not bbox or len(bbox) != 4:
+                            continue
+                        x0, y0, x1, y1 = float(bbox[0]), float(bbox[1]), float(bbox[2]), float(bbox[3])
+
+                        # Strip top header / bottom footer zones & copyright lines
+                        if y0 >= page_h * 0.905 or y1 <= page_h * 0.052:
+                            continue
+                        if _FOOTER_NOISE_RE.search(txt):
+                            continue
+                        # Standalone page number centered at top/bottom
+                        if re.fullmatch(r"\d{1,3}", txt) and (y0 < page_h * 0.10 or y1 > page_h * 0.87) and x0 > page_w * 0.35:
+                            continue
+
+                        first_sp = spans[0]
+                        first_flags = int(first_sp.get("flags", 0))
+                        first_font = str(first_sp.get("font", "")).lower()
+                        is_bold = bool(first_flags & 16) or ("bold" in first_font) or ("bd" in first_font)
+                        font_size = float(first_sp.get("size", 11.0))
+
+                        lines.append(
+                            {
+                                "x0": x0,
+                                "y0": y0,
+                                "x1": x1,
+                                "y1": y1,
+                                "text": txt,
+                                "is_bold": is_bold,
+                                "font_size": font_size,
+                            }
+                        )
+
+                if not lines:
+                    continue
+
+                lines.sort(key=lambda it: (round(it["y0"], 1), round(it["x0"], 1)))
+
+                # Merge same-row fragments (e.g. bold "11" in left margin + question body on same y-baseline)
+                merged_rows: List[dict] = []
+                for ln in lines:
+                    if merged_rows and abs(ln["y0"] - merged_rows[-1]["y0"]) <= 4.5:
+                        prev = merged_rows[-1]
+                        prev["x0"] = min(prev["x0"], ln["x0"])
+                        prev["y0"] = min(prev["y0"], ln["y0"])
+                        prev["x1"] = max(prev["x1"], ln["x1"])
+                        prev["y1"] = max(prev["y1"], ln["y1"])
+                        prev["text"] = f"{prev['text']} {ln['text']}".strip()
+                        prev["parts"].append(ln)
+                    else:
+                        merged_rows.append(
+                            {
+                                "x0": ln["x0"],
+                                "y0": ln["y0"],
+                                "x1": ln["x1"],
+                                "y1": ln["y1"],
+                                "text": ln["text"],
+                                "lead_bold": ln["is_bold"],
+                                "lead_x0": ln["x0"],
+                                "lead_text": ln["text"],
+                                "parts": [ln],
+                            }
+                        )
+
+                # Detect top-level question anchors on this page
+                anchors: List[tuple] = []  # (row_idx, q_int, q_label)
+                for ridx, row in enumerate(merged_rows):
+                    lead_x0 = float(row["lead_x0"])
+                    txt = str(row["text"]).strip()
+                    lead_txt = str(row["lead_text"]).strip()
+                    if lead_x0 > page_w * 0.22:
+                        continue
+                    if _DOTTED_LINE_RE.match(txt):
+                        continue
+                    # Ignore sub-parts like (a), (b), (i), Fig. 1, Table 1
+                    if re.match(r"^(?:\([a-zA-Z0-9]+\)|Fig\.?|Figure|Table|Diagram|Graph|Chart|Part)\b", txt, re.IGNORECASE):
+                        continue
+                    m = _TOP_Q_START_RE.match(txt)
+                    if not m:
+                        continue
+                    q_int = int(m.group(1))
+                    if q_int < 1 or q_int > 65:
+                        continue
+
+                    # Verify it's truly a question anchor and not a stray number in a sentence
+                    lead_is_standalone_num = bool(re.fullmatch(r"(?:Q(?:uestion)?\s*)?\d{1,2}[.)]?", lead_txt))
+                    has_indent_gap = (
+                        len(row["parts"]) >= 2
+                        and (float(row["parts"][1]["x0"]) - float(row["parts"][0]["x1"])) >= 6.0
+                    )
+                    is_sequential = (last_q_int == 0 and q_int <= 5) or (
+                        last_q_int > 0 and last_q_int < q_int <= last_q_int + 5
+                    )
+                    is_explicit_q = bool(re.match(r"^Q(?:uestion)?\s*\d", txt, re.IGNORECASE))
+
+                    if not (row["lead_bold"] or lead_is_standalone_num or has_indent_gap or is_explicit_q):
+                        continue
+                    # Reject decreasing/duplicate numbers unless explicit Q-prefix or far smaller jump
+                    if last_q_int > 0 and q_int <= last_q_int and not is_explicit_q:
+                        continue
+                    # Reject huge accidental number jumps (e.g. "20 km" or "45 degrees") unless bold standalone
+                    if last_q_int > 0 and q_int > last_q_int + 6 and not (lead_is_standalone_num and row["lead_bold"]):
+                        continue
+                    if last_q_int == 0 and q_int > 15 and not (lead_is_standalone_num and row["lead_bold"]):
+                        continue
+
+                    # Reject units immediately following number (e.g. "12 cm", "50 ml", "100 g")
+                    after_num = txt[m.end():].strip().lower()
+                    if re.match(r"^(?:cm|mm|m|km|kg|g|mg|ml|l|s|ms|hz|v|a|n|j|w|pa|°|%|degrees|litres|hours|minutes|seconds)\b", after_num):
+                        if not (lead_is_standalone_num and has_indent_gap):
+                            continue
+
+                    anchors.append((ridx, q_int, f"Q{q_int}"))
+                    last_q_int = q_int
+
+                # Skip cover/instructions page if page 1 has cover markers and zero anchors
+                if page_num == 1 and len(anchors) == 0 and _COVER_PAGE_MARKERS_RE.search(raw_text):
+                    continue
+
+                figure_rects = _extract_page_figure_rects(page, page_w, page_h)
+
+                # Handle continuation lines at top of page BEFORE the first new question anchor
+                if anchors and anchors[0][0] > 0 and questions_out:
+                    cont_rows = merged_rows[: anchors[0][0]]
+                    cont_text = "\n".join(
+                        r["text"] for r in cont_rows if not _DOTTED_LINE_RE.match(r["text"])
+                    ).strip()
+                    if len(cont_text) >= 12:
+                        prev_q = questions_out[-1]
+                        if page_num not in prev_q["page_numbers"]:
+                            prev_q["page_numbers"].append(page_num)
+                        prev_q["question_text"] = (
+                            f"{prev_q['question_text']}\n{cont_text}".strip()[:3500]
+                        )
+
+                elif not anchors and questions_out and len(merged_rows) >= 2:
+                    # Entire page continues previous question (e.g. multi-page structured question)
+                    cont_text = "\n".join(
+                        r["text"] for r in merged_rows if not _DOTTED_LINE_RE.match(r["text"])
+                    ).strip()
+                    if len(cont_text) >= 20 and not _COVER_PAGE_MARKERS_RE.search(raw_text):
+                        prev_q = questions_out[-1]
+                        if page_num not in prev_q["page_numbers"]:
+                            prev_q["page_numbers"].append(page_num)
+                        prev_q["question_text"] = (
+                            f"{prev_q['question_text']}\n{cont_text}".strip()[:3500]
+                        )
+                    continue
+
+                # Build each detected question band on this page
+                for idx_a, (ridx, q_int, q_label) in enumerate(anchors):
+                    next_ridx = anchors[idx_a + 1][0] if idx_a + 1 < len(anchors) else len(merged_rows)
+                    band_rows = merged_rows[ridx:next_ridx]
+                    if not band_rows:
+                        continue
+
+                    band_y0 = min(r["y0"] for r in band_rows)
+                    band_y1 = max(r["y1"] for r in band_rows)
+                    band_x0 = min(r["x0"] for r in band_rows)
+                    band_x1 = max(r["x1"] for r in band_rows)
+
+                    # Vertical ceiling up to next anchor (for capturing diagrams sitting below prompt text)
+                    next_anchor_y0 = (
+                        float(merged_rows[next_ridx]["y0"]) - 4.0
+                        if idx_a + 1 < len(anchors)
+                        else page_h * 0.90
+                    )
+
+                    # Attach any diagrams/figures overlapping this question's vertical region
+                    q_figs = [
+                        fr
+                        for fr in figure_rects
+                        if fr[1] >= band_y0 - 20.0 and fr[3] <= next_anchor_y0 + 12.0
+                    ]
+                    has_diagram = len(q_figs) > 0
+                    figure_box_norm = None
+                    if q_figs:
+                        fx0 = min(f[0] for f in q_figs)
+                        fy0 = min(f[1] for f in q_figs)
+                        fx1 = max(f[2] for f in q_figs)
+                        fy1 = max(f[3] for f in q_figs)
+                        band_x0 = min(band_x0, fx0)
+                        band_y0 = min(band_y0, fy0)
+                        band_x1 = max(band_x1, fx1)
+                        band_y1 = max(band_y1, fy1)
+                        figure_box_norm = [
+                            max(0, min(915, int(round((fy0 / page_h) * 1000)))),
+                            max(0, min(990, int(round((fx0 / page_w) * 1000)))),
+                            max(10, min(920, int(round((fy1 / page_h) * 1000)))),
+                            max(10, min(1000, int(round((fx1 / page_w) * 1000)))),
+                        ]
+
+                    # Clean text & mark count
+                    clean_lines = [
+                        r["text"] for r in band_rows if not _DOTTED_LINE_RE.match(r["text"])
+                    ]
+                    q_text = "\n".join(clean_lines).strip()[:3500]
+                    if not q_text:
+                        q_text = "\n".join(r["text"] for r in band_rows).strip()[:3500]
+
+                    marks_total = 0
+                    for mm in _MARKS_RE.finditer(q_text):
+                        val = mm.group(1) or mm.group(2)
+                        if val and val.isdigit():
+                            marks_total += int(val)
+
+                    if marks_total >= 5 or len(q_text) >= 520:
+                        difficulty = "hard"
+                    elif marks_total > 0 and marks_total <= 2 and not has_diagram and len(q_text) < 220:
+                        difficulty = "easy"
+                    else:
+                        difficulty = "medium"
+
+                    # Tight top-left 0..1000 bounding box with generous top padding so diagrams/axes are never clipped
+                    pad_y_top = 20.0
+                    pad_y_bot = 16.0
+                    pad_x = 14.0
+                    ymin_1000 = max(12, min(880, int(round(((band_y0 - pad_y_top) / page_h) * 1000))))
+                    xmin_1000 = max(15, min(200, int(round(((band_x0 - pad_x) / page_w) * 1000))))
+                    ymax_1000 = max(ymin_1000 + 60, min(912, int(round(((band_y1 + pad_y_bot) / page_h) * 1000))))
+                    xmax_1000 = max(xmin_1000 + 180, min(985, int(round(((band_x1 + pad_x) / page_w) * 1000))))
+
+                    questions_out.append(
+                        {
+                            "number": q_label,
+                            "title": _clean_short_title(q_text, q_label),
+                            "question_text": q_text,
+                            "difficulty": difficulty,
+                            "has_diagram": has_diagram,
+                            "diagram_description": (
+                                "Diagram/figure detected natively by PyMuPDF in question region."
+                                if has_diagram
+                                else ""
+                            ),
+                            "page_number": page_num,
+                            "page_numbers": [page_num],
+                            "continues_from_previous": False,
+                            "question_box": [ymin_1000, xmin_1000, ymax_1000, xmax_1000],
+                            "figure_box": figure_box_norm,
+                            "marks": marks_total if marks_total > 0 else None,
+                        }
+                    )
+
+            avg_chars = (total_chars / max(1, non_blank_pages)) if non_blank_pages > 0 else 0.0
+            is_scanned_pdf = avg_chars < 45.0
+            fallback_to_vision = is_scanned_pdf or len(questions_out) == 0
+
+            return JSONResponse(
+                {
+                    "paper_id": pid,
+                    "engine": "pymupdf",
+                    "total_pages": total_pages,
+                    "scanned_pages": r_end - r_start + 1,
+                    "avg_chars_per_page": round(avg_chars, 1),
+                    "is_scanned_pdf": is_scanned_pdf,
+                    "fallback_to_vision": fallback_to_vision,
+                    "paper_title": paper_title,
+                    "detected_subject": exam_meta["detected_subject"],
+                    "detected_exam_board": exam_meta["detected_exam_board"],
+                    "detected_paper_archetype": exam_meta["detected_paper_archetype"],
+                    "detected_language": "English",
+                    "questions": questions_out,
+                }
+            )
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"PyMuPDF layout analysis failed: {exc}")
+
+
+@app.post("/db/papers/{paper_id}/page/{page_num}/locate-highlights")
+def locate_pdf_highlights_pymupdf(paper_id: str, page_num: int, req: LocateHighlightsRequest):
+    """
+    Millimeter-exact PyMuPDF phrase-to-bounding-box resolver.
+    Searches exact phrases inside the question crop rect and returns normalized
+    0.0..1.0 top-left coordinates (x, y, width, height) relative to the cropped image.
+    """
+    pid = _safe_id(paper_id)
+    if page_num < 1 or page_num > 1000:
+        raise HTTPException(status_code=400, detail="Invalid page_num.")
+
+    pdf_path = PAPERS_DIR / pid / "source.pdf"
+    if not pdf_path.exists():
+        raise HTTPException(status_code=404, detail="Uploaded PDF paper not found on server.")
+
+    try:
+        import fitz  # type: ignore
+    except ImportError:
+        raise HTTPException(status_code=501, detail="PyMuPDF (pymupdf) is not installed.")
+
+    phrases = [str(p or "").strip() for p in (req.phrases or [])[:16]]
+    try:
+        with fitz.open(str(pdf_path)) as doc:
+            if page_num > len(doc):
+                raise HTTPException(status_code=404, detail=f"Page {page_num} exceeds PDF length.")
+            page = doc.load_page(page_num - 1)
+            page_w = float(page.rect.width or 595.0)
+            page_h = float(page.rect.height or 842.0)
+
+            # Determine top-left clip rect matching the cropped question image
+            cy0, cx0, cy1, cx1 = 0.0, 0.0, page_h, page_w
+            if req.crop_box_norm and len(req.crop_box_norm) == 4:
+                b = [float(v) for v in req.crop_box_norm]
+                scale = 1000.0 if max(b) > 1.5 else 1.0
+                ny0 = max(0.0, min(0.95, b[0] / scale))
+                nx0 = max(0.0, min(0.95, b[1] / scale))
+                ny1 = max(ny0 + 0.04, min(1.0, b[2] / scale))
+                nx1 = max(nx0 + 0.04, min(1.0, b[3] / scale))
+                cy0, cx0, cy1, cx1 = ny0 * page_h, nx0 * page_w, ny1 * page_h, nx1 * page_w
+
+            clip_rect = fitz.Rect(cx0, cy0, cx1, cy1)
+            crop_w = max(1.0, clip_rect.width)
+            crop_h = max(1.0, clip_rect.height)
+
+            matches = []
+            for phrase in phrases:
+                if not phrase:
+                    matches.append({"phrase": phrase, "found": False})
+                    continue
+
+                found_rects = page.search_for(phrase, clip=clip_rect)
+                # Fallback: try shorter significant substring if wrapped across line break
+                if not found_rects and len(phrase.split()) >= 3:
+                    words = phrase.split()
+                    for sub in (" ".join(words[:3]), " ".join(words[-3:]), " ".join(words[:2])):
+                        if len(sub) >= 3:
+                            found_rects = page.search_for(sub, clip=clip_rect)
+                            if found_rects:
+                                break
+
+                if not found_rects:
+                    matches.append({"phrase": phrase, "found": False})
+                    continue
+
+                # Merge contiguous rects on the first matching line
+                base_r = found_rects[0]
+                ux0, uy0, ux1, uy1 = float(base_r.x0), float(base_r.y0), float(base_r.x1), float(base_r.y1)
+                for r in found_rects[1:4]:
+                    if abs(float(r.y0) - uy0) <= 6.0 and float(r.x0) <= ux1 + 24.0:
+                        ux0 = min(ux0, float(r.x0))
+                        uy0 = min(uy0, float(r.y0))
+                        ux1 = max(ux1, float(r.x1))
+                        uy1 = max(uy1, float(r.y1))
+
+                # Add subtle 2pt visual padding and normalize to 0.0..1.0 relative to cropped image
+                pad = 2.0
+                nx = max(0.008, min(0.94, (ux0 - pad - cx0) / crop_w))
+                ny = max(0.008, min(0.94, (uy0 - pad - cy0) / crop_h))
+                nw = max(0.035, min(0.98 - nx, ((ux1 - ux0) + pad * 2.0) / crop_w))
+                nh = max(0.028, min(0.32, ((uy1 - uy0) + pad * 2.0) / crop_h))
+
+                matches.append(
+                    {
+                        "phrase": phrase,
+                        "found": True,
+                        "x": round(nx, 4),
+                        "y": round(ny, 4),
+                        "width": round(nw, 4),
+                        "height": round(nh, 4),
+                    }
+                )
+
+            return JSONResponse(
+                {
+                    "paper_id": pid,
+                    "page_number": page_num,
+                    "matches": matches,
+                }
+            )
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"PyMuPDF highlight locator failed: {exc}")
+
+
+@app.post("/db/papers/{paper_id}/page/{page_num}/writable-zones")
+def detect_pdf_writable_zones_pymupdf(paper_id: str, page_num: int, req: WritableZonesRequest):
+    """
+    Exact PyMuPDF Blank-Space & Dotted-Answer-Line Detector for Genuine Direct-On-PDF Writing.
+    Returns normalized 0.0..1.0 top-left coordinates relative to the FULL PDF page:
+      - dotted_lines: printed answer lines ('...........') with exact baseline y & width
+      - working_zones: safe empty white working areas + dotted blocks (zero overlap with printed text or footers)
+      - answer_line: bottom-most official answer line (next to [2] / units) if detected
+      - figure_boxes: detected diagram/graph boxes inside the question region
+    """
+    pid = _safe_id(paper_id)
+    if page_num < 1 or page_num > 1000:
+        raise HTTPException(status_code=400, detail="Invalid page_num.")
+
+    pdf_path = PAPERS_DIR / pid / "source.pdf"
+    if not pdf_path.exists():
+        raise HTTPException(status_code=404, detail="Uploaded PDF paper not found on server.")
+
+    try:
+        import fitz  # type: ignore
+    except ImportError:
+        raise HTTPException(status_code=501, detail="PyMuPDF (pymupdf) is not installed.")
+
+    try:
+        with fitz.open(str(pdf_path)) as doc:
+            if page_num > len(doc):
+                raise HTTPException(status_code=404, detail=f"Page {page_num} exceeds PDF length.")
+            page = doc.load_page(page_num - 1)
+            page_w = float(page.rect.width or 595.0)
+            page_h = float(page.rect.height or 842.0)
+
+            # Question vertical & horizontal search bounds (strictly clamped above footer)
+            qy0 = page_h * 0.055
+            qx0 = page_w * 0.06
+            qy1 = page_h * 0.902
+            qx1 = page_w * 0.94
+            if req.question_box and len(req.question_box) == 4:
+                b = [float(v) for v in req.question_box]
+                scale = 1000.0 if max(b) > 1.5 else 1.0
+                qy0 = max(page_h * 0.045, min(page_h * 0.86, (b[0] / scale) * page_h))
+                qx0 = max(page_w * 0.04, min(page_w * 0.50, (b[1] / scale) * page_w))
+                qy1 = max(qy0 + 48.0, min(page_h * 0.905, (b[2] / scale) * page_h))
+                qx1 = max(qx0 + 120.0, min(page_w * 0.96, (b[3] / scale) * page_w))
+
+            # Collect printed obstacles vs dotted answer lines inside the question band
+            dotted_lines_pt: List[dict] = []
+            printed_obstacles_pt: List[tuple] = []  # (y0, y1, x0, x1)
+
+            tdict = page.get_text("dict")
+            for blk in tdict.get("blocks", []):
+                if blk.get("type") != 0:
+                    continue
+                for ln in blk.get("lines", []):
+                    spans = ln.get("spans", [])
+                    if not spans:
+                        continue
+                    txt = "".join(str(sp.get("text") or "") for sp in spans).strip()
+                    bbox = ln.get("bbox")
+                    if not txt or not bbox or len(bbox) != 4:
+                        continue
+                    lx0, ly0, lx1, ly1 = float(bbox[0]), float(bbox[1]), float(bbox[2]), float(bbox[3])
+                    if ly1 < qy0 - 4 or ly0 > qy1 + 6:
+                        continue
+                    if ly0 >= page_h * 0.905 or _FOOTER_NOISE_RE.search(txt):
+                        continue
+
+                    if _DOTTED_LINE_RE.match(txt) or (txt.count(".") >= 12 and len(re.sub(r"[\.\s\[\]\(\)0-9]", "", txt)) <= 16):
+                        has_mark_or_unit = bool(_MARKS_RE.search(txt)) or bool(
+                            re.search(r"\b(?:cm|mm|m|km|kg|g|s|ms|hz|v|a|n|j|w|pa|litres|hours|°|%)\b", txt, re.IGNORECASE)
+                        )
+                        dotted_lines_pt.append(
+                            {
+                                "x0": max(qx0 + 8.0, lx0),
+                                "y0": ly0,
+                                "x1": min(qx1 - 8.0, lx1),
+                                "y1": ly1,
+                                "baseline_y": ly1 - 1.5,
+                                "is_final_answer_line": has_mark_or_unit,
+                                "raw_text": txt[:60],
+                            }
+                        )
+                    else:
+                        printed_obstacles_pt.append((ly0, ly1, lx0, lx1))
+
+            # Also detect thin horizontal vector answer lines (width >= 140pt, height <= 2.5pt)
+            try:
+                for d in page.get_drawings():
+                    r = d.get("rect")
+                    if not r:
+                        continue
+                    rx0, ry0, rx1, ry1 = float(r.x0), float(r.y0), float(r.x1), float(r.y1)
+                    if ry0 < qy0 or ry1 > qy1:
+                        continue
+                    if (rx1 - rx0) >= 140.0 and (ry1 - ry0) <= 2.5:
+                        # Avoid duplicating already-found dotted text line at same y
+                        if not any(abs(dl["baseline_y"] - ry1) < 7.0 for dl in dotted_lines_pt):
+                            dotted_lines_pt.append(
+                                {
+                                    "x0": max(qx0 + 8.0, rx0),
+                                    "y0": max(qy0, ry0 - 12.0),
+                                    "x1": min(qx1 - 8.0, rx1),
+                                    "y1": ry1,
+                                    "baseline_y": ry1 - 1.5,
+                                    "is_final_answer_line": False,
+                                    "raw_text": "",
+                                }
+                            )
+            except Exception:
+                pass
+
+            # Add figure / diagram rects as printed obstacles (never write text over diagrams!)
+            fig_rects = [
+                fr
+                for fr in _extract_page_figure_rects(page, page_w, page_h)
+                if fr[3] >= qy0 - 8 and fr[1] <= qy1 + 8
+            ]
+            for fr in fig_rects:
+                printed_obstacles_pt.append((fr[1], fr[3], fr[0], fr[2]))
+
+            dotted_lines_pt.sort(key=lambda it: it["baseline_y"])
+
+            # Merge vertical intervals of printed obstacles to find true empty vertical bands
+            intervals = sorted([(o[0], o[1]) for o in printed_obstacles_pt], key=lambda t: t[0])
+            merged_obs: List[list] = []
+            for y0, y1 in intervals:
+                if merged_obs and y0 <= merged_obs[-1][1] + 5.0:
+                    merged_obs[-1][1] = max(merged_obs[-1][1], y1)
+                else:
+                    merged_obs.append([y0, y1])
+
+            # Compute open vertical bands between obstacles (and below the last obstacle up to qy1)
+            working_zones_norm: List[dict] = []
+            prev_y = qy0
+            safe_left = max(qx0 + 18.0, page_w * 0.11)
+            safe_right = min(qx1 - 18.0, page_w * 0.90)
+
+            gaps: List[tuple] = []
+            for oy0, oy1 in merged_obs:
+                if oy0 - prev_y >= 34.0:
+                    gaps.append((prev_y + 4.0, oy0 - 4.0))
+                prev_y = max(prev_y, oy1)
+            if qy1 - prev_y >= 34.0:
+                gaps.append((prev_y + 6.0, qy1 - 4.0))
+
+            for gy0, gy1 in gaps:
+                band_dots = [
+                    dl for dl in dotted_lines_pt if dl["baseline_y"] >= gy0 - 8.0 and dl["baseline_y"] <= gy1 + 8.0
+                ]
+                band_kind = "dotted_block" if len(band_dots) >= 2 else "open_space"
+                zx0 = min((d["x0"] for d in band_dots), default=safe_left) if band_dots else safe_left
+                zx1 = max((d["x1"] for d in band_dots), default=safe_right) if band_dots else safe_right
+                zx0 = max(page_w * 0.08, min(page_w * 0.40, zx0))
+                zx1 = max(zx0 + 140.0, min(page_w * 0.92, zx1))
+                working_zones_norm.append(
+                    {
+                        "kind": band_kind,
+                        "x": round(zx0 / page_w, 4),
+                        "y": round(gy0 / page_h, 4),
+                        "width": round((zx1 - zx0) / page_w, 4),
+                        "height": round((gy1 - gy0) / page_h, 4),
+                        "dotted_lines": [
+                            {
+                                "x": round(d["x0"] / page_w, 4),
+                                "y": round(d["baseline_y"] / page_h, 4),
+                                "width": round(max(60.0, d["x1"] - d["x0"]) / page_w, 4),
+                                "is_final_answer_line": bool(d["is_final_answer_line"]),
+                            }
+                            for d in band_dots
+                        ],
+                    }
+                )
+
+            # Sort working zones by area (largest usable blank/dotted region first, preserving reading order when close)
+            dotted_lines_norm = [
+                {
+                    "x": round(d["x0"] / page_w, 4),
+                    "y": round(d["baseline_y"] / page_h, 4),
+                    "width": round(max(60.0, d["x1"] - d["x0"]) / page_w, 4),
+                    "is_final_answer_line": bool(d["is_final_answer_line"]),
+                }
+                for d in dotted_lines_pt
+            ]
+
+            answer_line_norm = None
+            final_candidates = [d for d in dotted_lines_norm if d["is_final_answer_line"]]
+            if final_candidates:
+                answer_line_norm = final_candidates[-1]
+            elif dotted_lines_norm:
+                answer_line_norm = dotted_lines_norm[-1]
+
+            figure_boxes_norm = [
+                {
+                    "x": round(fr[0] / page_w, 4),
+                    "y": round(fr[1] / page_h, 4),
+                    "width": round((fr[2] - fr[0]) / page_w, 4),
+                    "height": round((fr[3] - fr[1]) / page_h, 4),
+                }
+                for fr in fig_rects
+            ]
+
+            total_writable_h = sum(z["height"] for z in working_zones_norm)
+            return JSONResponse(
+                {
+                    "paper_id": pid,
+                    "page_number": page_num,
+                    "has_writable_space": total_writable_h >= 0.08 or len(dotted_lines_norm) >= 2,
+                    "total_writable_height_norm": round(total_writable_h, 4),
+                    "working_zones": working_zones_norm,
+                    "dotted_lines": dotted_lines_norm,
+                    "answer_line": answer_line_norm,
+                    "figure_boxes": figure_boxes_norm,
+                }
+            )
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"PyMuPDF writable-zones detector failed: {exc}")
+
+
+@app.post("/db/papers/{paper_id}/export-solved-pdf")
+def export_solved_exam_pdf(paper_id: str, req: ExportSolvedPdfRequest):
+    """
+    PyMuPDF Solved Exam Paper PDF Writer:
+    1. Stamps crisp Final Answer callouts directly onto each source question page (safely clamped).
+    2. Appends publication-grade Worked Mark-Scheme Solution pages with vertical flow (zero overlap).
+    """
+    pid = _safe_id(paper_id)
+    paper_dir = PAPERS_DIR / pid
+    pdf_path = paper_dir / "source.pdf"
+    if not pdf_path.exists():
+        raise HTTPException(status_code=404, detail="Uploaded PDF paper not found on server.")
+
+    if not req.items:
+        raise HTTPException(status_code=400, detail="At least one solved question item is required.")
+
+    try:
+        import fitz  # type: ignore
+    except ImportError:
+        raise HTTPException(status_code=501, detail="PyMuPDF (pymupdf) is not installed.")
+
+    def _ascii_safe(text: str) -> str:
+        # Built-in Helvetica in PDF supports Latin-1; normalize common math Unicode cleanly
+        repl = {
+            "×": "x",
+            "÷": "/",
+            "−": "-",
+            "–": "-",
+            "—": "-",
+            "≤": "<=",
+            "≥": ">=",
+            "≠": "!=",
+            "≈": "~=",
+            "→": "->",
+            "⇒": "=>",
+            "∴": "Therefore,",
+            "π": "pi",
+            "θ": "theta",
+            "α": "alpha",
+            "β": "beta",
+            "Δ": "Delta",
+            "²": "^2",
+            "³": "^3",
+            "√": "sqrt",
+            "•": "-",
+            "“": '"',
+            "”": '"',
+            "’": "'",
+            "‘": "'",
+        }
+        out = str(text or "")
+        for k, v in repl.items():
+            out = out.replace(k, v)
+        return out.encode("latin-1", "replace").decode("latin-1")
+
+    out_pdf_path = paper_dir / "solved_paper.pdf"
+    try:
+        doc = fitz.open(str(pdf_path))
+        try:
+            # 1. Stamp neat compact Final Answer pill directly onto source exam pages
+            for it in req.items:
+                pno = max(1, min(len(doc), int(it.page_number or 1)))
+                ans = _ascii_safe(it.final_answer).strip()
+                if not ans:
+                    continue
+                page = doc.load_page(pno - 1)
+                pw, ph = float(page.rect.width or 595.0), float(page.rect.height or 842.0)
+
+                # Place small answer stamp near the bottom-right of question_box (clamped above footer)
+                y_bottom_norm = 0.84
+                if it.question_box and len(it.question_box) == 4:
+                    b = [float(v) for v in it.question_box]
+                    scale = 1000.0 if max(b) > 1.5 else 1.0
+                    y_bottom_norm = max(0.16, min(0.86, b[2] / scale))
+
+                stamp_h = 22.0
+                stamp_w = min(230.0, pw * 0.40)
+                sx1 = pw - 32.0
+                sx0 = sx1 - stamp_w
+                sy1 = min(ph * 0.89, y_bottom_norm * ph + 4.0)
+                sy0 = max(ph * 0.08, sy1 - stamp_h)
+                rect = fitz.Rect(sx0, sy0, sx1, sy1)
+
+                page.draw_rect(
+                    rect,
+                    color=(0.02, 0.59, 0.41),
+                    fill=(0.93, 0.99, 0.96),
+                    width=0.9,
+                )
+                label = _ascii_safe(f"{it.question_number} Ans: {ans}")[:46]
+                page.insert_textbox(
+                    fitz.Rect(sx0 + 6, sy0 + 4, sx1 - 6, sy1 - 2),
+                    label,
+                    fontsize=8.5,
+                    fontname="helv",
+                    color=(0.02, 0.37, 0.27),
+                    align=fitz.TEXT_ALIGN_LEFT,
+                )
+
+            # 2. Append clean Worked Mark-Scheme Solution pages (strict vertical flow cursor_y)
+            page_w, page_h = 595.0, 842.0
+            margin_x = 44.0
+            margin_top = 46.0
+            margin_bottom = 48.0
+            usable_w = page_w - margin_x * 2.0
+
+            def _new_solution_page(is_first: bool = False):
+                pg = doc.new_page(width=page_w, height=page_h)
+                y = margin_top
+                # Top header strip
+                badge = _ascii_safe(req.board_badge or "WORKED MARK SCHEME").upper()[:48]
+                pg.draw_rect(
+                    fitz.Rect(margin_x, y, margin_x + usable_w, y + 34),
+                    color=(0.12, 0.23, 0.54),
+                    fill=(0.12, 0.23, 0.54),
+                )
+                pg.insert_textbox(
+                    fitz.Rect(margin_x + 12, y + 9, margin_x + usable_w - 12, y + 28),
+                    _ascii_safe(
+                        f"{req.title}  |  {badge}" if is_first else f"{req.title} (Worked Solutions — Continued)"
+                    )[:105],
+                    fontsize=10.5,
+                    fontname="hebo",
+                    color=(1.0, 1.0, 1.0),
+                )
+                y += 46.0
+                return pg, y
+
+            sol_page, cursor_y = _new_solution_page(is_first=True)
+
+            for it in req.items:
+                # Estimate height needed for question header + first step so header isn't orphaned
+                if cursor_y > page_h - margin_bottom - 120:
+                    sol_page, cursor_y = _new_solution_page(is_first=False)
+
+                # Question Title Bar
+                q_hdr = _ascii_safe(f"{it.question_number}  —  {it.question_title}  (Page {it.page_number})")[:96]
+                hdr_rect = fitz.Rect(margin_x, cursor_y, margin_x + usable_w, cursor_y + 24)
+                sol_page.draw_rect(hdr_rect, color=(0.78, 0.84, 0.96), fill=(0.94, 0.96, 1.0), width=0.8)
+                sol_page.insert_textbox(
+                    fitz.Rect(margin_x + 10, cursor_y + 5, margin_x + usable_w - 10, cursor_y + 22),
+                    q_hdr,
+                    fontsize=10.0,
+                    fontname="hebo",
+                    color=(0.11, 0.22, 0.53),
+                )
+                cursor_y += 30.0
+
+                # Working steps in strict vertical flow
+                for s_idx, raw_step in enumerate(it.steps or []):
+                    step_txt = _ascii_safe(raw_step).strip()
+                    if not step_txt:
+                        continue
+                    meta = it.step_meta[s_idx] if s_idx < len(it.step_meta) else None
+                    mark_tag = _ascii_safe(meta.mark_tag).strip() if meta and meta.mark_tag else ""
+                    tone = (meta.tone if meta else "core") or "core"
+
+                    ink_color = (0.12, 0.16, 0.24)
+                    if tone == "formula":
+                        ink_color = (0.29, 0.23, 0.72)
+                    elif tone == "trap":
+                        ink_color = (0.78, 0.15, 0.15)
+                    elif tone == "answer":
+                        ink_color = (0.02, 0.47, 0.34)
+
+                    line_str = f"{s_idx + 1}.  {step_txt}"
+                    # Estimate wrapped line count conservatively (~82 chars per line at 9.8pt)
+                    est_lines = max(1, (len(line_str) // 78) + 1)
+                    box_h = est_lines * 14.5 + 4.0
+
+                    if cursor_y + box_h > page_h - margin_bottom - 36:
+                        sol_page, cursor_y = _new_solution_page(is_first=False)
+
+                    text_right = margin_x + usable_w - (52.0 if mark_tag else 8.0)
+                    sol_page.insert_textbox(
+                        fitz.Rect(margin_x + 10, cursor_y, text_right, cursor_y + box_h + 6),
+                        line_str,
+                        fontsize=9.8,
+                        fontname="helv",
+                        color=ink_color,
+                    )
+                    if mark_tag:
+                        tag_rect = fitz.Rect(margin_x + usable_w - 46, cursor_y, margin_x + usable_w - 4, cursor_y + 15)
+                        sol_page.draw_rect(
+                            tag_rect,
+                            color=(0.31, 0.27, 0.90),
+                            fill=(0.93, 0.94, 1.0),
+                            width=0.6,
+                        )
+                        sol_page.insert_textbox(
+                            fitz.Rect(tag_rect.x0 + 2, tag_rect.y0 + 2, tag_rect.x1 - 2, tag_rect.y1),
+                            mark_tag[:10],
+                            fontsize=8.0,
+                            fontname="hebo",
+                            color=(0.24, 0.21, 0.72),
+                            align=fitz.TEXT_ALIGN_CENTER,
+                        )
+                    cursor_y += box_h + 3.0
+
+                # Final Answer Box
+                final_ans = _ascii_safe(it.final_answer).strip()
+                if final_ans:
+                    ans_h = max(24.0, ((len(final_ans) // 72) + 1) * 14.5 + 10.0)
+                    if cursor_y + ans_h > page_h - margin_bottom:
+                        sol_page, cursor_y = _new_solution_page(is_first=False)
+                    ans_rect = fitz.Rect(margin_x + 8, cursor_y, margin_x + usable_w - 8, cursor_y + ans_h)
+                    sol_page.draw_rect(ans_rect, color=(0.02, 0.59, 0.41), fill=(0.93, 0.99, 0.96), width=1.0)
+                    sol_page.insert_textbox(
+                        fitz.Rect(ans_rect.x0 + 10, ans_rect.y0 + 6, ans_rect.x1 - 10, ans_rect.y1 - 4),
+                        f"FINAL ANSWER:  {final_ans}",
+                        fontsize=10.0,
+                        fontname="hebo",
+                        color=(0.02, 0.37, 0.27),
+                    )
+                    cursor_y += ans_h + 6.0
+
+                # Optional Examiner Watch-Out Box
+                trap = _ascii_safe(it.examiner_trap).strip()
+                if trap:
+                    trap_h = max(22.0, ((len(trap) // 76) + 1) * 13.5 + 8.0)
+                    if cursor_y + trap_h > page_h - margin_bottom:
+                        sol_page, cursor_y = _new_solution_page(is_first=False)
+                    trap_rect = fitz.Rect(margin_x + 8, cursor_y, margin_x + usable_w - 8, cursor_y + trap_h)
+                    sol_page.draw_rect(trap_rect, color=(0.86, 0.15, 0.15), fill=(1.0, 0.95, 0.95), width=0.7)
+                    sol_page.insert_textbox(
+                        fitz.Rect(trap_rect.x0 + 10, trap_rect.y0 + 5, trap_rect.x1 - 10, trap_rect.y1 - 3),
+                        f"EXAMINER WATCH-OUT:  {trap}",
+                        fontsize=8.8,
+                        fontname="helv",
+                        color=(0.65, 0.11, 0.11),
+                    )
+                    cursor_y += trap_h + 6.0
+
+                cursor_y += 10.0
+
+            doc.save(str(out_pdf_path), deflate=True)
+        finally:
+            doc.close()
+
+        safe_dl = re.sub(r"[^a-zA-Z0-9._-]+", "-", req.title or "solved-paper").strip("-")[:70] or "solved-paper"
+        return FileResponse(
+            path=str(out_pdf_path),
+            media_type="application/pdf",
+            filename=f"{safe_dl}-solved.pdf",
+        )
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Failed to export Solved PDF: {exc}")
 
 
 

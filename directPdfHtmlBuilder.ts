@@ -1,17 +1,18 @@
 /**
- * Split-Screen Question-Crop + Solution Whiteboard HTML5 Video Compiler
+ * Genuine Direct-On-PDF Handwriting & Card-Free GoodNotes Video Compiler
  *
- * Implements 4 strict layout & accuracy guarantees:
- * 1. Split-Screen Layout: Top 46% renders ONLY the cropped active question region with safe padding
- *    (zero full-page scrolling, zero overlap with [Turn over] or copyright footers).
- *    Bottom 52% is a dedicated, solid-background Solution Whiteboard.
- * 2. Top-Left Normalized Highlight Coordinates (0.0..1.0): All highlight bounding boxes use a single
- *    top-left origin (y = 0 at top) normalized relative to the CROPPED question image, multiplied by
- *    actual rendered image width/height right before drawing, and strictly clamped inside the crop.
- * 3. Vertical Flex Flow for Math Steps: Never uses hardcoded (x, y) coordinates for solution steps.
- *    Steps stack via `display: flex; flex-direction: column; gap: 12px; align-items: flex-start;`.
- * 4. Debug Verification Mode (`DEBUG_BOXES=true`): Draws a thin red border around the question crop
- *    and yellow highlight verification boxes with normalized coordinate readouts.
+ * Supports TWO clean, zero-overlap rendering modes locked 1:1 to spoken audio:
+ * 1. Direct On-Paper Handwriting (`on_paper`, default when full PDF page + PyMuPDF blank spaces exist):
+ *    - Displays the real high-DPI exam paper page with smooth camera pan/zoom onto the question.
+ *    - Writes authentic pen-on-paper handwriting DIRECTLY onto PyMuPDF-detected dotted answer lines
+ *      and open white working areas (strictly clamped away from printed text & copyright footers).
+ *    - Draws live hand-drawn SVG diagram cues (arrows, labels, circles) & replays user-drawn pen strokes.
+ *    - Slides in a clean lined rough-work continuation pad beside the paper ONLY if steps exceed space.
+ * 2. Card-Free GoodNotes Split Paper (`split_whiteboard`, fallback when no blank space exists e.g. dense MCQ):
+ *    - Top 45% shows the cleanly padded question crop (never clipping diagrams or touching footers).
+ *    - Bottom 55% is a clean, card-free lined/dotted paper sheet with genuine handwriting ink,
+ *      proper physics/math formatting (stacked fractions, nuclides ⁶⁶₂₉Cu, subscripts R_T), and
+ *      a single hand-drawn sketchy emerald loop around the final answer.
  *
  * Locked 1:1 to spoken audio via window.__BEAT_DURATIONS_MS__ and window.__seekToMs(ms).
  */
@@ -27,20 +28,57 @@ import {
 } from "./src/data/examBoards";
 
 export interface DirectPdfNormalizedHighlight {
-  /** Normalized left edge (0.0 to 1.0) relative to the cropped question image (top-left origin) */
+  /** Normalized left edge (0.0 to 1.0) relative to the active question image (top-left origin) */
   x: number;
-  /** Normalized top edge (0.0 to 1.0) relative to the cropped question image (top-left origin) */
+  /** Normalized top edge (0.0 to 1.0) relative to the active question image (top-left origin) */
   y: number;
-  /** Normalized width (0.0 to 1.0) relative to the cropped question image */
+  /** Normalized width (0.0 to 1.0) */
   width: number;
-  /** Normalized height (0.0 to 1.0) relative to the cropped question image */
+  /** Normalized height (0.0 to 1.0) */
   height: number;
   tone?: "yellow" | "green" | "pink" | "blue";
   label?: string;
 }
 
+export interface DirectPdfDottedLine {
+  /** Normalized 0.0..1.0 top-left relative to FULL PDF page */
+  x: number;
+  y: number;
+  width: number;
+  is_final_answer_line?: boolean;
+}
+
+export interface DirectPdfWritableZone {
+  kind: "dotted_block" | "open_space";
+  /** Normalized 0.0..1.0 top-left relative to FULL PDF page */
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  dotted_lines?: DirectPdfDottedLine[];
+}
+
+export interface DirectPdfDiagramCue {
+  kind: "arrow" | "circle" | "label" | "underline";
+  /** Normalized 0.0..1.0 relative to the question image */
+  x1: number;
+  y1: number;
+  x2?: number;
+  y2?: number;
+  text?: string;
+  tone?: "blue" | "red" | "green" | "orange";
+}
+
+export interface DirectPdfCustomStroke {
+  id: string;
+  tool: "pen" | "highlighter" | "arrow" | "circle";
+  color: string;
+  size: number;
+  /** Normalized 0.0..1.0 coordinates relative to the full PDF page image */
+  points: Array<[number, number]>;
+}
+
 export interface DirectPdfHandwritingZone {
-  /** Deprecated legacy anchor kept for backward compatibility; rendered inside vertical flex flow */
   x: number;
   y: number;
   width?: number;
@@ -80,17 +118,7 @@ export type DirectPdfAnnotation =
       label?: string;
     }
   | {
-      type: "angle_arc";
-      cx: number;
-      cy: number;
-      r: number;
-      start_deg: number;
-      end_deg: number;
-      tone?: "blue" | "red" | "green" | "pencil";
-      label?: string;
-    }
-  | {
-      type: "compass_arc";
+      type: "angle_arc" | "compass_arc";
       cx: number;
       cy: number;
       r: number;
@@ -149,16 +177,12 @@ export interface DirectPdfBeat {
   id: string;
   kind: "intro" | "diagram" | "working" | "plot" | "answer";
   spoken_narration: string;
-  /** Legacy field preserved for backward schema compatibility (no full-page scrolling occurs) */
   focus_y_pct: number;
   sheet?: "pdf" | "overflow";
-  /** Indices into BuildDirectPdfPaperHtmlOptions.steps revealed on this beat */
   step_indices?: number[];
-  /** Normalized 0.0..1.0 highlight boxes relative to the cropped question image */
   highlights?: DirectPdfNormalizedHighlight[];
-  /** Optional explicit step lines for this beat (rendered in vertical flex stack) */
+  diagram_cues?: DirectPdfDiagramCue[];
   step_lines?: string[];
-  /** Legacy fields retained for backward compatibility with older saved plans */
   handwriting_zones?: DirectPdfHandwritingZone[];
   annotations?: DirectPdfAnnotation[];
   grid_plot?: DirectPdfGridPlot;
@@ -185,25 +209,15 @@ export interface BuildDirectPdfPaperHtmlOptions {
   questionNumber: string;
   questionTitle: string;
   pageNumber: number;
-  /** Full PDF page data URL (fallback if croppedQuestionImageDataUrl is unavailable) */
   pageImageDataUrl: string;
-  /** Pre-cropped image containing ONLY the active target question (preferred) */
   croppedQuestionImageDataUrl?: string;
-  /** Strict 1-sentence summary restating what the cropped question actually asks */
   questionSummary?: string;
-  /** Ordered step-by-step math working lines (rendered via vertical flex flow) */
   steps?: string[];
-  /** Optional per-step mark-scheme tag ([M1], [A1], [1 pt], [L3]) & semantic ink tone */
   stepMeta?: DirectPdfStepMeta[];
-  /** Optional 2-4 step strategy plan ticked off live during solving */
   strategyPlan?: string[];
-  /** Optional 1-sentence examiner watch-out trap (ET Physics style) */
   examinerTrap?: string;
-  /** Optional MCQ A/B/C/D distractor elimination panel */
   mcqElimination?: DirectPdfMcqElimination | null;
-  /** Verified final answer highlighted at the end of the solution whiteboard */
   finalAnswer?: string;
-  /** Exam board & sub-paper archetype metadata */
   examBoard?: ExamBoardId;
   examBoardBadge?: string;
   paperArchetype?: PaperArchetypeId;
@@ -212,12 +226,19 @@ export interface BuildDirectPdfPaperHtmlOptions {
   showMarkBadges?: boolean;
   /** Top-left origin [ymin, xmin, ymax, xmax] in 0..1000 relative to full page */
   questionBox?: [number, number, number, number];
+  /** PyMuPDF detected writable blank zones & dotted answer lines on the actual PDF page */
+  writableZones?: DirectPdfWritableZone[];
+  dottedLines?: DirectPdfDottedLine[];
+  answerLine?: DirectPdfDottedLine | null;
+  /** User-drawn freehand strokes from the Interactive Handwriting Pad */
+  customStrokes?: DirectPdfCustomStroke[];
+  /** Writing surface mode: 'on_paper' writes directly onto PDF blank space; 'split_whiteboard' uses card-free split paper */
+  layoutMode?: "on_paper" | "split_whiteboard";
   penStyle: "stylus" | "hand_pen" | "none";
   paperStyle?: "lined_paper" | "whiteboard" | "chalkboard" | null;
   cameraMode: "zoomed_question" | "full_page";
   aspectRatio: "16:9" | "9:16" | "1:1" | "4:5";
   isRtl: boolean;
-  /** Draws thin red border around question crop + yellow border around highlight boxes */
   debugBoxes?: boolean;
   beats: DirectPdfBeat[];
 }
@@ -227,10 +248,6 @@ export interface DirectPdfOverflowPlan {
   overflowSheetCount: number;
 }
 
-/**
- * Converts a bottom-left origin PDF rectangle coordinate to top-left origin (`y = 0` at top).
- * Formula: y_top = page_height - (y_bottom + box_height)
- */
 export function convertBottomLeftToTopLeft(
   yBottom: number,
   boxHeight: number,
@@ -239,10 +256,6 @@ export function convertBottomLeftToTopLeft(
   return Math.max(0, pageHeight - (yBottom + boxHeight));
 }
 
-/**
- * Clamps a [ymin, xmin, ymax, xmax] question crop box (0..1000, top-left origin)
- * so copyright footers / [Turn over] lines in the bottom ~8.5% of exam pages are excluded.
- */
 export function clampQuestionCropBox(
   box?: [number, number, number, number] | null
 ): [number, number, number, number] | undefined {
@@ -250,68 +263,85 @@ export function clampQuestionCropBox(
   const nums = box.map((v) => Number(v));
   if (nums.some((n) => !Number.isFinite(n))) return undefined;
 
-  // Auto-promote 0.0..1.0 normalized coords to 0..1000 if all <= 1.05
   const scale = Math.max(...nums) <= 1.05 ? 1000 : 1;
-  let ymin = Math.max(0, Math.min(960, Math.round(nums[0] * scale)));
-  let xmin = Math.max(0, Math.min(960, Math.round(nums[1] * scale)));
-  let ymax = Math.max(ymin + 40, Math.min(1000, Math.round(nums[2] * scale)));
-  let xmax = Math.max(xmin + 60, Math.min(1000, Math.round(nums[3] * scale)));
+  // Give generous top headroom (-28/1000) so diagrams/circuit tops/axes above text are never sliced
+  let ymin = Math.max(12, Math.min(940, Math.round(nums[0] * scale) - 18));
+  let xmin = Math.max(10, Math.min(950, Math.round(nums[1] * scale) - 8));
+  let ymax = Math.max(ymin + 55, Math.min(1000, Math.round(nums[2] * scale)));
+  let xmax = Math.max(xmin + 80, Math.min(1000, Math.round(nums[3] * scale) + 8));
 
-  // Exclude exam paper copyright footer & "[Turn over]" region (y > 915) unless question starts near bottom
-  if (ymin < 820 && ymax > 915) {
-    ymax = 915;
+  // Exclude exam paper copyright footer & "[Turn over]" region (y > 912)
+  if (ymin < 820 && ymax > 912) {
+    ymax = 912;
   }
-  if (ymax - ymin < 40 || xmax - xmin < 60) return undefined;
+  if (ymax - ymin < 55) {
+    ymax = Math.min(912, ymin + 180);
+  }
+  if (xmax - xmin < 140) {
+    xmin = Math.max(10, xmin - 60);
+    xmax = Math.min(990, xmax + 60);
+  }
   return [ymin, xmin, ymax, xmax];
 }
 
-/**
- * Normalizes and strictly clamps a highlight box into 0.0..1.0 coordinates (top-left origin)
- * relative to the cropped question image so it can never escape the question crop or touch a footer.
- */
-export function normalizeHighlightBox(raw: {
-  x?: unknown;
-  y?: unknown;
-  width?: unknown;
-  height?: unknown;
-  w?: unknown;
-  h?: unknown;
-  tone?: unknown;
-  label?: unknown;
-}): DirectPdfNormalizedHighlight | null {
+export function normalizeHighlightBox(
+  raw: {
+    x?: unknown;
+    y?: unknown;
+    width?: unknown;
+    height?: unknown;
+    w?: unknown;
+    h?: unknown;
+    tone?: unknown;
+    label?: unknown;
+    bottom_left_origin?: unknown;
+  } | null | undefined
+): DirectPdfNormalizedHighlight | null {
+  if (!raw || typeof raw !== "object") return null;
+
   let x = Number(raw.x);
   let y = Number(raw.y);
   let width = Number(raw.width ?? raw.w);
   let height = Number(raw.height ?? raw.h);
 
-  if (![x, y, width, height].every(Number.isFinite)) return null;
+  if (
+    !Number.isFinite(x) ||
+    !Number.isFinite(y) ||
+    !Number.isFinite(width) ||
+    !Number.isFinite(height)
+  ) {
+    return null;
+  }
 
-  // Auto-normalize if model accidentally emitted 0..100% or 0..1000 units instead of 0.0..1.0
-  const maxVal = Math.max(Math.abs(x), Math.abs(y), Math.abs(width), Math.abs(height));
-  if (maxVal > 100.5) {
+  const maxCoord = Math.max(Math.abs(x), Math.abs(y), Math.abs(width), Math.abs(height));
+  if (maxCoord > 100.5) {
     x /= 1000;
     y /= 1000;
     width /= 1000;
     height /= 1000;
-  } else if (maxVal > 1.05) {
+  } else if (maxCoord > 1.05) {
     x /= 100;
     y /= 100;
     width /= 100;
     height /= 100;
   }
 
-  // Clamp strictly inside the cropped question region (top-left origin, 0.0..1.0)
+  if (raw.bottom_left_origin === true) {
+    y = convertBottomLeftToTopLeft(y, height, 1.0);
+  }
+
   x = Math.max(0.01, Math.min(0.95, x));
   y = Math.max(0.01, Math.min(0.92, y));
   width = Math.max(0.04, Math.min(0.99 - x, width));
-  height = Math.max(0.03, Math.min(0.95 - y, Math.min(0.36, height)));
+  height = Math.max(0.025, Math.min(0.96 - y, height));
 
-  if (width < 0.02 || height < 0.02) return null;
+  if (y + height > 0.96) {
+    height = Math.max(0.025, 0.96 - y);
+  }
 
+  const toneRaw = typeof raw.tone === "string" ? raw.tone : "yellow";
   const tone: DirectPdfNormalizedHighlight["tone"] =
-    raw.tone === "green" || raw.tone === "pink" || raw.tone === "blue" ? raw.tone : "yellow";
-  const label =
-    typeof raw.label === "string" && raw.label.trim() ? raw.label.trim().slice(0, 48) : undefined;
+    toneRaw === "green" || toneRaw === "pink" || toneRaw === "blue" ? toneRaw : "yellow";
 
   return {
     x: Number(x.toFixed(4)),
@@ -319,14 +349,10 @@ export function normalizeHighlightBox(raw: {
     width: Number(width.toFixed(4)),
     height: Number(height.toFixed(4)),
     tone,
-    label,
+    label: typeof raw.label === "string" ? raw.label.trim().slice(0, 48) : undefined,
   };
 }
 
-/**
- * In Split-Screen mode, all steps flow cleanly inside the dedicated bottom Solution Whiteboard
- * (with automatic internal scroll for long proofs), so zero overflow sheets are needed.
- */
 export function computeDirectPdfOverflowPlan(
   beats: DirectPdfBeat[],
   _questionBox?: [number, number, number, number]
@@ -337,27 +363,17 @@ export function computeDirectPdfOverflowPlan(
   };
 }
 
-function escapeHtml(str: string): string {
-  return String(str ?? "")
+function escapeHtml(s: string): string {
+  return String(s ?? "")
     .replace(/&/g, "&amp;")
     .replace(/</g, "&lt;")
     .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;");
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
 }
 
-function sanitizeImageDataUrl(raw?: string): string {
-  if (!raw || typeof raw !== "string") return "";
-  const trimmed = raw.trim();
-  if (/^data:image\/(png|jpeg|jpg|webp);base64,[A-Za-z0-9+/=]+$/i.test(trimmed)) {
-    if (trimmed.length <= 2_400_000) {
-      return trimmed;
-    }
-  }
-  return "";
-}
-
-function safeJsonForScriptTag(obj: unknown): string {
-  return JSON.stringify(obj)
+function safeJsonForInlineScript(data: unknown): string {
+  return JSON.stringify(data)
     .replace(/</g, "\\u003c")
     .replace(/>/g, "\\u003e")
     .replace(/&/g, "\\u0026")
@@ -367,250 +383,200 @@ function safeJsonForScriptTag(obj: unknown): string {
 
 function estimateBeatDurationMs(beat: DirectPdfBeat): number {
   const words = (beat.spoken_narration || "").trim().split(/\s+/).filter(Boolean).length;
-  const baseMs = Math.round((words / 2.3) * 1000) + 650;
-  return Math.max(2400, Math.min(18000, baseMs));
-}
-
-/**
- * Converts any legacy beat `annotations` into normalized 0.0..1.0 highlight boxes relative
- * to the cropped question image (strictly clamped inside the crop).
- */
-function extractNormalizedHighlightsForBeat(
-  beat: DirectPdfBeat,
-  clampedQuestionBox?: [number, number, number, number],
-  hasPreCroppedImage?: boolean
-): DirectPdfNormalizedHighlight[] {
-  const out: DirectPdfNormalizedHighlight[] = [];
-
-  if (Array.isArray(beat.highlights)) {
-    for (const h of beat.highlights) {
-      const norm = normalizeHighlightBox(h);
-      if (norm) out.push(norm);
-    }
-  }
-
-  if (out.length > 0 || !Array.isArray(beat.annotations)) {
-    return out;
-  }
-
-  // Remap legacy 0..100 full-page annotations into cropped-question 0.0..1.0 space
-  const qTop = clampedQuestionBox ? clampedQuestionBox[0] / 1000 : 0;
-  const qLeft = clampedQuestionBox ? clampedQuestionBox[1] / 1000 : 0;
-  const qHeight = clampedQuestionBox ? Math.max(0.1, (clampedQuestionBox[2] - clampedQuestionBox[0]) / 1000) : 1;
-  const qWidth = clampedQuestionBox ? Math.max(0.1, (clampedQuestionBox[3] - clampedQuestionBox[1]) / 1000) : 1;
-
-  const mapPagePctToCrop = (pxPct: number, pyPct: number): { x: number; y: number } => {
-    const nx = pxPct > 1.05 ? pxPct / 100 : pxPct;
-    const ny = pyPct > 1.05 ? pyPct / 100 : pyPct;
-    if (hasPreCroppedImage || !clampedQuestionBox) {
-      return { x: nx, y: ny };
-    }
-    return {
-      x: (nx - qLeft) / qWidth,
-      y: (ny - qTop) / qHeight,
-    };
-  };
-
-  for (const ann of beat.annotations) {
-    if (ann.type === "highlighter") {
-      const p1 = mapPagePctToCrop(Math.min(ann.x1, ann.x2), Math.min(ann.y1, ann.y2));
-      const p2 = mapPagePctToCrop(Math.max(ann.x1, ann.x2), Math.max(ann.y1, ann.y2));
-      const norm = normalizeHighlightBox({
-        x: p1.x,
-        y: Math.max(0.01, p1.y - 0.03),
-        width: Math.max(0.08, p2.x - p1.x),
-        height: Math.max(0.06, p2.y - p1.y + 0.06),
-        tone: ann.tone || "yellow",
-      });
-      if (norm) out.push(norm);
-    } else if (ann.type === "highlight_box") {
-      const tl = mapPagePctToCrop(ann.x, ann.y);
-      const br = mapPagePctToCrop(ann.x + ann.w, ann.y + ann.h);
-      const norm = normalizeHighlightBox({
-        x: tl.x,
-        y: tl.y,
-        width: Math.max(0.06, br.x - tl.x),
-        height: Math.max(0.05, br.y - tl.y),
-        tone: ann.tone === "green" ? "green" : ann.tone === "blue" ? "blue" : "yellow",
-      });
-      if (norm) out.push(norm);
-    } else if (ann.type === "circle") {
-      const c = mapPagePctToCrop(ann.cx, ann.cy);
-      const rNorm = (ann.r > 1.05 ? ann.r / 100 : ann.r) / (hasPreCroppedImage ? 1 : qWidth);
-      const norm = normalizeHighlightBox({
-        x: c.x - rNorm,
-        y: c.y - rNorm,
-        width: Math.max(0.06, rNorm * 2),
-        height: Math.max(0.06, rNorm * 2),
-        tone: ann.tone === "green" ? "green" : "yellow",
-        label: ann.label,
-      });
-      if (norm) out.push(norm);
-    }
-  }
-
-  return out;
+  return Math.max(2400, Math.min(14000, Math.round((words / 2.55) * 1000) + 650));
 }
 
 export function buildDirectPdfPaperHtml(opts: BuildDirectPdfPaperHtmlOptions): string {
-  const safeCroppedImg = sanitizeImageDataUrl(opts.croppedQuestionImageDataUrl);
-  const safePageImg = sanitizeImageDataUrl(opts.pageImageDataUrl);
   const clampedCropBox = clampQuestionCropBox(opts.questionBox);
-  const hasPreCropped = Boolean(safeCroppedImg);
+  const hasPreCropped = Boolean(opts.croppedQuestionImageDataUrl);
+  const hasFullPage = Boolean(opts.pageImageDataUrl);
 
-  // Compile sequential vertical-flow steps from structured opts.steps OR beat step_lines / handwriting_zones
+  // Clean PyMuPDF writable zones (normalized 0..1 relative to full page)
+  const cleanWritableZones: DirectPdfWritableZone[] = Array.isArray(opts.writableZones)
+    ? opts.writableZones
+        .filter((z) => z && Number.isFinite(z.y) && Number.isFinite(z.height) && z.height >= 0.04)
+        .slice(0, 8)
+    : [];
+  const cleanDottedLines: DirectPdfDottedLine[] = Array.isArray(opts.dottedLines)
+    ? opts.dottedLines
+        .filter((d) => d && Number.isFinite(d.y) && d.y >= 0.04 && d.y <= 0.905)
+        .slice(0, 24)
+    : [];
+  const cleanAnswerLine: DirectPdfDottedLine | null =
+    opts.answerLine && Number.isFinite(opts.answerLine.y) ? opts.answerLine : null;
+
+  const hasPdfWritableSpace =
+    cleanWritableZones.reduce((acc, z) => acc + z.height, 0) >= 0.075 ||
+    cleanDottedLines.length >= 2;
+
+  // Decide Genuine Direct-On-Paper vs Card-Free Split Paper:
+  // Use Genuine Direct-On-Paper whenever we have the full PDF page AND either PyMuPDF found blank space
+  // OR user didn't explicitly force split_whiteboard (we still create a clean fallback blank margin pad if tight).
+  const useOnPaperMode =
+    hasFullPage &&
+    opts.layoutMode !== "split_whiteboard" &&
+    (hasPdfWritableSpace || opts.layoutMode === "on_paper");
+
+  const activeQuestionImageSrc = useOnPaperMode
+    ? opts.pageImageDataUrl
+    : opts.croppedQuestionImageDataUrl || opts.pageImageDataUrl;
+
+  const cleanStepMetaList: DirectPdfStepMeta[] = Array.isArray(opts.stepMeta) ? opts.stepMeta : [];
+
+  // Compile sequential steps — ensuring ONLY ONE final answer flag (never 3 repeated Ans pills!)
   const compiledSteps: Array<{
     text: string;
-    tone: "core" | "formula" | "trap" | "answer";
+    isFinal: boolean;
     markTag: string;
-    isAnswer: boolean;
-    beatIndex: number;
+    tone: "core" | "formula" | "trap" | "answer";
   }> = [];
+  const beatStepIdMap: number[][] = [];
 
-  const globalSteps = Array.isArray(opts.steps)
-    ? opts.steps.map((s) => String(s || "").trim()).filter(Boolean)
-    : [];
-  const globalStepMeta = Array.isArray(opts.stepMeta) ? opts.stepMeta : [];
-  const showMarkBadges = opts.showMarkBadges !== false;
-
-  const pickMeta = (sIdx: number, fallbackIsAnswer: boolean) => {
-    const m = globalStepMeta[sIdx];
-    const tone: "core" | "formula" | "trap" | "answer" =
-      m?.tone === "formula" || m?.tone === "trap" || m?.tone === "answer" || m?.tone === "core"
-        ? m.tone
-        : fallbackIsAnswer
-          ? "answer"
+  if (Array.isArray(opts.steps) && opts.steps.length > 0) {
+    for (let idx = 0; idx < opts.steps.length; idx++) {
+      const rawStep = opts.steps[idx];
+      const txt = String(rawStep || "").trim();
+      if (!txt) continue;
+      const meta = cleanStepMetaList[idx];
+      const tone: "core" | "formula" | "trap" | "answer" =
+        meta?.tone === "formula" ||
+        meta?.tone === "trap" ||
+        meta?.tone === "answer" ||
+        meta?.tone === "core"
+          ? meta.tone
           : "core";
-    const markTag =
-      showMarkBadges && typeof m?.mark_tag === "string" ? m.mark_tag.trim().slice(0, 14) : "";
-    return { tone, markTag };
-  };
-
-  const usedStepIndices = new Set<number>();
-
-  const normalizedBeats = opts.beats.map((beat, bIdx) => {
-    const highlights = extractNormalizedHighlightsForBeat(beat, clampedCropBox, hasPreCropped);
-    const beatStepIds: number[] = [];
-
-    if (Array.isArray(beat.step_indices) && beat.step_indices.length > 0 && globalSteps.length > 0) {
-      for (const sIdx of beat.step_indices) {
-        if (Number.isInteger(sIdx) && sIdx >= 0 && sIdx < globalSteps.length && !usedStepIndices.has(sIdx)) {
-          usedStepIndices.add(sIdx);
-          const id = compiledSteps.length;
-          const meta = pickMeta(sIdx, beat.kind === "answer");
-          compiledSteps.push({
-            text: globalSteps[sIdx],
-            tone: meta.tone,
-            markTag: meta.markTag,
-            isAnswer: beat.kind === "answer" || meta.tone === "answer",
-            beatIndex: bIdx,
-          });
-          beatStepIds.push(id);
-        }
-      }
-    } else if (Array.isArray(beat.step_lines) && beat.step_lines.length > 0) {
-      for (const line of beat.step_lines) {
-        const clean = String(line || "").trim();
-        if (!clean) continue;
-        const id = compiledSteps.length;
-        compiledSteps.push({
-          text: clean,
-          tone: beat.kind === "answer" ? "answer" : "core",
-          markTag: "",
-          isAnswer: beat.kind === "answer",
-          beatIndex: bIdx,
-        });
-        beatStepIds.push(id);
-      }
-    } else if (Array.isArray(beat.handwriting_zones) && beat.handwriting_zones.length > 0) {
-      for (const z of beat.handwriting_zones) {
-        const clean = String(z?.text || "").trim();
-        if (!clean) continue;
-        const id = compiledSteps.length;
-        compiledSteps.push({
-          text: clean,
-          tone: z.tone === "red" ? "trap" : z.tone === "green" || beat.kind === "answer" ? "answer" : "core",
-          markTag: "",
-          isAnswer: Boolean(z.box) || beat.kind === "answer",
-          beatIndex: bIdx,
-        });
-        beatStepIds.push(id);
-      }
+      compiledSteps.push({
+        text: txt,
+        isFinal: false,
+        markTag: typeof meta?.mark_tag === "string" ? meta.mark_tag.trim().slice(0, 14) : "",
+        tone,
+      });
     }
 
-    return {
-      id: beat.id || `beat_${bIdx + 1}`,
-      kind: beat.kind,
-      spoken_narration: beat.spoken_narration,
-      highlights,
-      stepIds: beatStepIds,
-    };
-  });
+    const assignedSet = new Set<number>();
+    opts.beats.forEach((beat, bIdx) => {
+      const ids: number[] = [];
+      if (Array.isArray(beat.step_indices)) {
+        for (const rawIdx of beat.step_indices) {
+          const i = Math.floor(Number(rawIdx));
+          if (i >= 0 && i < compiledSteps.length && !assignedSet.has(i)) {
+            ids.push(i);
+            assignedSet.add(i);
+          }
+        }
+      }
+      beatStepIdMap[bIdx] = ids;
+    });
 
-  // If globalSteps existed but weren't referenced by step_indices, distribute them across non-intro beats
-  if (globalSteps.length > 0 && usedStepIndices.size < globalSteps.length) {
-    const remaining = globalSteps
-      .map((text, idx) => ({ text, idx }))
-      .filter((item) => !usedStepIndices.has(item.idx));
-    const workingBeats = normalizedBeats
-      .map((b, idx) => ({ b, idx }))
-      .filter((entry) => entry.b.kind !== "intro");
-    const targetBeats = workingBeats.length > 0 ? workingBeats : normalizedBeats.map((b, idx) => ({ b, idx }));
-
-    remaining.forEach((item, rIdx) => {
-      const target = targetBeats[Math.min(targetBeats.length - 1, Math.floor((rIdx / Math.max(1, remaining.length)) * targetBeats.length))];
-      const id = compiledSteps.length;
-      const meta = pickMeta(item.idx, target.b.kind === "answer");
-      compiledSteps.push({
-        text: item.text,
-        tone: meta.tone,
-        markTag: meta.markTag,
-        isAnswer: false,
-        beatIndex: target.idx,
+    const unassigned = compiledSteps.map((_, i) => i).filter((i) => !assignedSet.has(i));
+    if (unassigned.length > 0 && opts.beats.length > 0) {
+      const workingBeatIndices = opts.beats
+        .map((b, i) => ({ b, i }))
+        .filter(({ b, i }) => b.kind !== "intro" || i > 0)
+        .map(({ i }) => i);
+      const targets = workingBeatIndices.length > 0 ? workingBeatIndices : [opts.beats.length - 1];
+      unassigned.forEach((stepIdx, pos) => {
+        const targetBeat = targets[Math.min(targets.length - 1, Math.floor((pos * targets.length) / unassigned.length))];
+        beatStepIdMap[targetBeat] = beatStepIdMap[targetBeat] || [];
+        beatStepIdMap[targetBeat].push(stepIdx);
       });
-      target.b.stepIds.push(id);
+    }
+  } else {
+    opts.beats.forEach((beat, bIdx) => {
+      const ids: number[] = [];
+      if (Array.isArray(beat.step_lines) && beat.step_lines.length > 0) {
+        for (const line of beat.step_lines) {
+          const txt = String(line || "").trim();
+          if (txt) {
+            ids.push(compiledSteps.length);
+            compiledSteps.push({ text: txt, isFinal: false, markTag: "", tone: "core" });
+          }
+        }
+      } else if (Array.isArray(beat.handwriting_zones) && beat.handwriting_zones.length > 0) {
+        for (const z of beat.handwriting_zones) {
+          const txt = String(z?.text || "").trim();
+          if (txt) {
+            ids.push(compiledSteps.length);
+            compiledSteps.push({ text: txt, isFinal: false, markTag: "", tone: "core" });
+          }
+        }
+      }
+      beatStepIdMap[bIdx] = ids;
     });
   }
 
-  // Ensure verified finalAnswer is always appended clearly on the final beat
+  // Append ONE clean final answer line at the end if not already identical to last step
   const cleanFinalAnswer = (opts.finalAnswer || "").trim();
   if (cleanFinalAnswer) {
-    const alreadyHasExact = compiledSteps.some(
-      (s) => s.isAnswer && s.text.toLowerCase().includes(cleanFinalAnswer.toLowerCase())
-    );
-    if (!alreadyHasExact && normalizedBeats.length > 0) {
-      const lastIdx = normalizedBeats.length - 1;
-      const id = compiledSteps.length;
+    const lastStep = compiledSteps[compiledSteps.length - 1];
+    const alreadyExact =
+      lastStep &&
+      lastStep.text.toLowerCase().replace(/\s+/g, "") ===
+        cleanFinalAnswer.toLowerCase().replace(/\s+/g, "");
+    if (alreadyExact) {
+      lastStep.isFinal = true;
+      lastStep.tone = "answer";
+    } else {
+      const finalIdx = compiledSteps.length;
       compiledSteps.push({
         text: cleanFinalAnswer,
+        isFinal: true,
+        markTag: opts.showMarkBadges === false ? "" : "[A1]",
         tone: "answer",
-        markTag: showMarkBadges ? "[A1]" : "",
-        isAnswer: true,
-        beatIndex: lastIdx,
       });
-      normalizedBeats[lastIdx].stepIds.push(id);
+      const lastBeatIdx = Math.max(0, opts.beats.length - 1);
+      beatStepIdMap[lastBeatIdx] = beatStepIdMap[lastBeatIdx] || [];
+      beatStepIdMap[lastBeatIdx].push(finalIdx);
     }
+  } else if (compiledSteps.length > 0) {
+    compiledSteps[compiledSteps.length - 1].isFinal = true;
   }
 
-  // Clean optional Strategy Plan, Examiner Trap, and MCQ A/B/C/D Elimination data
+  // Build normalized beat data (highlights + diagram cues + step indices)
+  const normalizedBeats = opts.beats.map((beat, bIdx) => {
+    const highlights: DirectPdfNormalizedHighlight[] = [];
+    if (Array.isArray(beat.highlights)) {
+      for (const h of beat.highlights) {
+        const norm = normalizeHighlightBox(h);
+        if (norm) highlights.push(norm);
+      }
+    }
+    const diagramCues: DirectPdfDiagramCue[] = Array.isArray(beat.diagram_cues)
+      ? beat.diagram_cues.slice(0, 8)
+      : [];
+    return {
+      id: beat.id || `beat_${bIdx + 1}`,
+      kind: beat.kind || "working",
+      stepIds: beatStepIdMap[bIdx] || [],
+      highlights,
+      diagramCues,
+    };
+  });
+
   const cleanStrategyPlan = Array.isArray(opts.strategyPlan)
     ? opts.strategyPlan.map((s) => String(s || "").trim()).filter(Boolean).slice(0, 4)
     : [];
-  const cleanExaminerTrap = (opts.examinerTrap || "").trim().slice(0, 180);
-  const cleanMcqOptions: DirectPdfMcqOption[] =
+  const cleanExaminerTrap = (opts.examinerTrap || "").trim();
+  const cleanMcqOptions =
     opts.mcqElimination && Array.isArray(opts.mcqElimination.options)
       ? opts.mcqElimination.options
           .map((o) => ({
-            letter: String(o?.letter || "").trim().toUpperCase().slice(0, 2),
-            status: (o?.status === "correct" ? "correct" : "eliminated") as "correct" | "eliminated",
-            reason: String(o?.reason || "").trim().slice(0, 72),
+            letter: String(o.letter || "").trim().toUpperCase().slice(0, 2),
+            status: o.status === "correct" ? "correct" : "eliminated",
+            reason: String(o.reason || "").trim().slice(0, 72),
           }))
-          .filter((o) => /^[A-E]$/.test(o.letter))
+          .filter((o) => Boolean(o.letter))
           .slice(0, 5)
       : [];
 
-  // Resolve Writing Style, Semantic Ink Palette, and Exam Board Header Badge
-  const writingCfg = getWritingStyleConfig(opts.writingStyle);
+  const cleanCustomStrokes: DirectPdfCustomStroke[] = Array.isArray(opts.customStrokes)
+    ? opts.customStrokes
+        .filter((s) => s && Array.isArray(s.points) && s.points.length >= 2)
+        .slice(0, 120)
+    : [];
+
+  // Resolve Writing Style, Semantic Ink Palette, and Exam Board Badge
+  const writingCfg = getWritingStyleConfig(opts.writingStyle || "goodnotes_hand");
   const fallbackPaletteId: InkPaletteId =
     opts.paperStyle === "chalkboard"
       ? "dark_chalkboard"
@@ -633,32 +599,43 @@ export function buildDirectPdfPaperHtml(opts: BuildDirectPdfPaperHtmlOptions): s
   const dirAttr = opts.isRtl ? "rtl" : "ltr";
   const uiFontFamily = opts.isRtl
     ? "'Noto Naskh Arabic', 'Amiri', system-ui, sans-serif"
-    : "'Inter', 'Segoe UI', system-ui, -apple-system, sans-serif";
+    : "'Plus Jakarta Sans', 'Inter', system-ui, sans-serif";
+  // Always prioritize bundled offline handwriting fonts (`Kalam`, `Caveat`, `Patrick Hand`) when not clean_print!
   const handFontFamily = opts.isRtl
     ? "'Noto Naskh Arabic', 'Amiri', Georgia, serif"
-    : writingCfg.fontFamily;
+    : writingCfg.id === "clean_print"
+      ? writingCfg.fontFamily
+      : `'Kalam', 'Caveat', 'Patrick Hand', ${writingCfg.fontFamily}`;
+
   const googleFontsLink = writingCfg.googleFontsCssUrl
     ? `<link rel="preconnect" href="https://fonts.googleapis.com" /><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin /><link href="${writingCfg.googleFontsCssUrl}" rel="stylesheet" />`
     : "";
 
-  const penPrimaryColor = inkCfg.stepAccentCycle[0] || "#2563EB";
+  const penPrimaryColor = inkCfg.coreInk || "#1E3A8A";
+  // Realistic angled GoodNotes Apple-Pencil / Fountain Stylus SVG
   const penSvg =
     opts.penStyle === "none"
       ? ""
-      : `<svg width="68" height="68" viewBox="0 0 96 96" fill="none" xmlns="http://www.w3.org/2000/svg" style="overflow:visible;filter:drop-shadow(2px 4px 4px rgba(15,23,42,0.28));">
-          <path d="M4 4 L15 8 L8 15 Z" fill="#0F172A"/>
-          <circle cx="4" cy="4" r="1.9" fill="${penPrimaryColor}"/>
-          <path d="M10 10 L70 70 L79 61 L19 1 Z" fill="#F8FAFC" stroke="#334155" stroke-width="1.6" stroke-linejoin="round"/>
-          <path d="M19 19 L27 11 L32 16 L24 24 Z" fill="${penPrimaryColor}"/>
-          <path d="M62 62 L70 70 L79 61 L71 53 Z" fill="#FF6B00"/>
+      : `<svg width="86" height="86" viewBox="0 0 110 110" fill="none" xmlns="http://www.w3.org/2000/svg" style="overflow:visible;filter:drop-shadow(4px 8px 7px rgba(15,23,42,0.34));">
+          <path d="M2 2 L17 8 L8 17 Z" fill="#1E293B"/>
+          <circle cx="2.5" cy="2.5" r="2.2" fill="${penPrimaryColor}"/>
+          <path d="M12 12 L84 84 L95 73 L23 1 Z" fill="#FFFFFF" stroke="#475569" stroke-width="1.5" stroke-linejoin="round"/>
+          <path d="M22 22 L33 11 L40 18 L29 29 Z" fill="${penPrimaryColor}" opacity="0.92"/>
+          <path d="M14 14 L86 86" stroke="#CBD5E1" stroke-width="1.2" opacity="0.7"/>
+          <path d="M74 74 L84 84 L95 73 L85 63 Z" fill="#FF6B00"/>
         </svg>`;
 
   const payload = {
+    mode: useOnPaperMode ? "on_paper" : "split_whiteboard",
     beats: normalizedBeats,
     steps: compiledSteps,
     strategyPlan: cleanStrategyPlan,
     examinerTrap: cleanExaminerTrap,
     mcqOptions: cleanMcqOptions,
+    writableZones: cleanWritableZones,
+    dottedLines: cleanDottedLines,
+    answerLine: cleanAnswerLine,
+    customStrokes: cleanCustomStrokes,
     stepAccentCycle: inkCfg.stepAccentCycle,
     fallbackDurationsMs,
     isRtl: opts.isRtl,
@@ -671,12 +648,21 @@ export function buildDirectPdfPaperHtml(opts: BuildDirectPdfPaperHtmlOptions): s
     pageNumber: opts.pageNumber,
     debugBoxes: Boolean(opts.debugBoxes),
     penEnabled: opts.penStyle !== "none",
+    showMarkBadges: opts.showMarkBadges !== false,
+    ink: {
+      core: inkCfg.coreInk,
+      formula: inkCfg.formulaInk,
+      trap: inkCfg.trapInk,
+      answer: inkCfg.answerInk,
+      muted: inkCfg.mutedInk,
+      markText: inkCfg.markTagText,
+      isDark: inkCfg.isDark,
+    },
   };
 
   const isPortrait = opts.aspectRatio === "9:16" || opts.aspectRatio === "4:5";
-  const topPanelFlexBasis = isPortrait ? "42%" : "45%";
-  const stepSurfaceBg = inkCfg.isDark ? "rgba(30, 41, 59, 0.72)" : "rgba(255, 255, 255, 0.92)";
-  const stepSurfaceBorder = inkCfg.isDark ? "rgba(148, 163, 184, 0.22)" : "#E2E8F0";
+  const topPanelFlexBasis = isPortrait ? "42%" : "44%";
+  const deskBg = inkCfg.isDark ? "#0D111A" : "#E8E3D9";
 
   return `<!DOCTYPE html>
 <html lang="${opts.isRtl ? "ar" : "en"}" dir="${dirAttr}">
@@ -691,116 +677,258 @@ export function buildDirectPdfPaperHtml(opts: BuildDirectPdfPaperHtmlOptions): s
       width: 100vw;
       height: 100vh;
       overflow: hidden;
-      background: ${inkCfg.frameBg};
+      background: ${useOnPaperMode ? deskBg : inkCfg.frameBg};
       font-family: ${uiFontFamily};
       -webkit-font-smoothing: antialiased;
       user-select: none;
     }
 
-    /* SPLIT-SCREEN FRAME: Top 42-46% = Cropped Question | Bottom 54-58% = Dedicated Solution Whiteboard */
-    #split-viewport {
+    /* ================================================================
+       MODE 1: GENUINE DIRECT-ON-PDF PAPER CAMERA + LIVE HANDWRITING
+       ================================================================ */
+    #on-paper-stage {
+      position: relative;
       width: 100vw;
       height: 100vh;
-      padding: ${isPortrait ? "14px 14px" : "14px 22px"};
-      display: flex;
-      flex-direction: column;
-      gap: 11px;
       overflow: hidden;
+      background: radial-gradient(circle at 50% 35%, ${inkCfg.isDark ? "#171E2E" : "#F2EEE6"}, ${deskBg});
+      display: flex;
+      align-items: flex-start;
+      justify-content: center;
     }
 
-    /* TOP PANEL: Cropped Active Question Region ONLY */
-    #question-panel {
-      flex: 0 0 ${topPanelFlexBasis};
-      min-height: 41%;
-      max-height: 47%;
-      background: ${inkCfg.cropCardBg};
-      border: 1.5px solid ${inkCfg.cropCardBorder};
-      border-radius: 14px;
-      box-shadow: 0 6px 20px rgba(15, 23, 42, 0.08);
-      padding: 9px 16px 11px 16px;
-      display: flex;
-      flex-direction: column;
-      gap: 6px;
-      overflow: hidden;
-      position: relative;
-    }
-
-    .question-bar {
-      flex: 0 0 auto;
+    #paper-hud-top {
+      position: absolute;
+      top: 12px;
+      left: 18px;
+      right: 18px;
+      z-index: 40;
       display: flex;
       align-items: center;
       justify-content: space-between;
-      gap: 10px;
+      pointer-events: none;
+    }
+    .hud-tag {
+      background: rgba(15, 23, 42, 0.84);
+      color: #F8FAFC;
+      padding: 5px 12px;
+      border-radius: 8px;
       font-size: 13px;
       font-weight: 700;
-      color: #0F172A;
-    }
-
-    .q-left-group {
+      letter-spacing: 0.02em;
       display: inline-flex;
       align-items: center;
       gap: 8px;
-      min-width: 0;
+      box-shadow: 0 4px 12px rgba(15,23,42,0.18);
     }
-
-    .q-badge {
-      display: inline-flex;
-      align-items: center;
-      gap: 7px;
-      padding: 3px 10px;
-      border-radius: 7px;
-      background: #0F172A;
-      color: #FFFFFF;
-      font-size: 12.5px;
-      font-weight: 700;
-      letter-spacing: 0.02em;
-      flex-shrink: 0;
-    }
-    .q-badge .dot {
-      width: 7px;
-      height: 7px;
-      border-radius: 50%;
-      background: #FF6B00;
-    }
-
-    .board-pill {
-      display: inline-flex;
-      align-items: center;
-      padding: 3px 9px;
-      border-radius: 6px;
-      background: ${inkCfg.badgeBg};
-      border: 1px solid ${inkCfg.badgeBorder};
-      color: ${inkCfg.badgeText};
-      font-size: 11px;
-      font-weight: 800;
-      letter-spacing: 0.04em;
-      text-transform: uppercase;
-      white-space: nowrap;
-      flex-shrink: 0;
-    }
-
-    .q-meta {
+    .hud-sub {
+      background: rgba(255, 255, 255, 0.90);
+      color: #334155;
+      padding: 4px 11px;
+      border-radius: 8px;
       font-size: 12px;
       font-weight: 600;
-      color: #64748B;
+      border: 1px solid rgba(148, 163, 184, 0.35);
+      max-width: 48%;
       white-space: nowrap;
       overflow: hidden;
       text-overflow: ellipsis;
     }
 
-    #crop-container {
-      flex: 1 1 0;
-      min-height: 0;
+    #camera-world {
+      position: absolute;
+      inset: 0;
+      transform-origin: 0 0;
+      will-change: transform;
+    }
+
+    #paper-sheet-wrap {
+      position: relative;
+      display: inline-block;
+      background: #FFFFFF;
+      box-shadow: 0 18px 48px rgba(15, 23, 42, 0.24), 0 2px 8px rgba(15, 23, 42, 0.12);
+      border-radius: 4px;
+    }
+
+    #paper-full-img {
+      display: block;
       width: 100%;
+      height: auto;
+      user-select: none;
+      pointer-events: none;
+    }
+
+    #paper-hl-layer, #paper-cue-svg, #paper-ink-layer, #paper-custom-svg {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      pointer-events: none;
+    }
+    #paper-hl-layer { z-index: 6; }
+    #paper-cue-svg { z-index: 10; overflow: visible; }
+    #paper-ink-layer { z-index: 14; }
+    #paper-custom-svg { z-index: 18; overflow: visible; }
+
+    /* Real handwritten lines written directly onto PDF blank space / dotted lines */
+    .pdf-ink-line {
+      position: absolute;
+      font-family: ${handFontFamily};
+      font-weight: ${writingCfg.fontWeight};
+      line-height: 1.24;
+      letter-spacing: ${writingCfg.letterSpacing};
+      color: ${inkCfg.coreInk};
+      white-space: pre-wrap;
+      word-break: break-word;
+      transform-origin: left center;
+      opacity: 0;
+      pointer-events: none;
+    }
+    .pdf-ink-text {
+      display: inline-block;
+      max-width: 100%;
+      clip-path: inset(0 100% 0 0);
+      will-change: clip-path;
+    }
+    .pdf-ink-mark {
+      position: absolute;
+      right: -4px;
+      top: 0;
+      transform: translateX(100%);
+      font-family: ${handFontFamily};
+      font-size: 0.72em;
+      font-weight: 700;
+      color: #DC2626;
+      opacity: 0.88;
+      padding-left: 8px;
+      white-space: nowrap;
+    }
+    .pdf-final-loop {
+      position: absolute;
+      inset: -6px -12px;
+      width: calc(100% + 24px);
+      height: calc(100% + 12px);
+      pointer-events: none;
+      overflow: visible;
+    }
+
+    /* Slide-in lined rough-work pad when steps overflow PDF blank space */
+    #overflow-rough-pad {
+      position: absolute;
+      right: 18px;
+      bottom: 18px;
+      width: min(44vw, 560px);
+      max-height: 62vh;
+      background-color: #FFFDF7;
+      background-image: repeating-linear-gradient(
+        to bottom,
+        transparent 0px,
+        transparent 33px,
+        rgba(59, 130, 246, 0.14) 33px,
+        rgba(59, 130, 246, 0.14) 34px
+      );
+      border: 1px solid #D6D3C4;
+      border-radius: 6px;
+      box-shadow: 0 14px 36px rgba(15, 23, 42, 0.22);
+      padding: 16px 20px 18px 28px;
+      z-index: 32;
+      opacity: 0;
+      transform: translateX(36px);
+      overflow: hidden;
+      display: none;
+    }
+    #overflow-rough-pad::before {
+      content: "";
+      position: absolute;
+      top: 0;
+      bottom: 0;
+      left: 18px;
+      width: 1.5px;
+      background: rgba(239, 68, 68, 0.32);
+    }
+    .rough-pad-hdr {
+      font-family: ${handFontFamily};
+      font-size: 16px;
+      font-weight: 700;
+      color: #B91C1C;
+      margin-bottom: 8px;
+      text-decoration: underline;
+      text-decoration-style: wavy;
+      text-underline-offset: 4px;
+    }
+    #rough-pad-lines {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    /* ================================================================
+       MODE 2: CARD-FREE GOODNOTES SPLIT PAPER (FALLBACK FOR DENSE MCQs)
+       ================================================================ */
+    #split-viewport {
+      width: 100vw;
+      height: 100vh;
+      padding: ${isPortrait ? "12px 14px" : "12px 20px"};
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      overflow: hidden;
+    }
+
+    #top-header {
+      flex: 0 0 auto;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 4px 10px;
+    }
+    .q-title-wrap {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      min-width: 0;
+    }
+    .q-num-tag {
+      background: #0F172A;
+      color: #FFFFFF;
+      font-size: 13px;
+      font-weight: 800;
+      padding: 3px 10px;
+      border-radius: 6px;
+    }
+    .exam-board-tag {
+      font-size: 11px;
+      font-weight: 700;
+      color: ${inkCfg.badgeText};
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+    }
+    .q-meta-right {
+      font-size: 12px;
+      font-weight: 600;
+      color: ${inkCfg.mutedInk};
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      max-width: 48%;
+    }
+
+    #question-panel {
+      flex: 0 0 ${topPanelFlexBasis};
+      min-height: 0;
+      background: #FFFFFF;
+      border: 1px solid ${inkCfg.cropCardBorder};
+      border-radius: 10px;
+      padding: 10px 16px;
       display: flex;
       align-items: center;
       justify-content: center;
       position: relative;
       overflow: hidden;
-      padding: 3px;
+      box-shadow: 0 3px 14px rgba(15, 23, 42, 0.06);
     }
 
-    /* Wraps the cropped image tightly so highlight coordinates map 1:1 to rendered pixels */
     #crop-stage {
       position: relative;
       display: inline-flex;
@@ -808,801 +936,927 @@ export function buildDirectPdfPaperHtml(opts: BuildDirectPdfPaperHtmlOptions): s
       justify-content: center;
       max-width: 100%;
       max-height: 100%;
-      line-height: 0;
+      overflow: hidden;
+    }
+    #crop-stage.debug-active {
+      outline: 2px solid #EF4444;
     }
 
-    #question-crop-img {
+    #question-img {
       display: block;
       max-width: 100%;
-      max-height: 100%;
+      max-height: calc(${topPanelFlexBasis === "42%" ? "42vh" : "44vh"} - 24px);
       width: auto;
       height: auto;
       object-fit: contain;
-      pointer-events: none;
     }
 
-    /* Normalized 0.0..1.0 highlight boxes strictly inside rendered crop image bounds */
-    #highlight-layer {
+    #highlight-layer, #split-cue-svg {
       position: absolute;
-      left: 0;
-      top: 0;
-      width: 0;
-      height: 0;
-      pointer-events: none;
-      overflow: hidden;
-      z-index: 10;
-    }
-
-    .hl-box {
-      position: absolute;
-      border-radius: 4px;
-      pointer-events: none;
-      opacity: 0;
-      transform-origin: ${opts.isRtl ? "right center" : "left center"};
-      transform: scaleX(0);
-      mix-blend-mode: multiply;
-    }
-
-    /* DEBUG_BOXES=true visual verification styling */
-    body.debug-boxes #crop-stage {
-      outline: 2px solid #EF4444;
-      outline-offset: 0px;
-    }
-    .debug-crop-tag {
-      display: none;
-      position: absolute;
-      top: 2px;
-      ${opts.isRtl ? "right: 4px;" : "left: 4px;"}
-      z-index: 30;
-      background: #EF4444;
-      color: #FFFFFF;
-      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-      font-size: 10px;
-      font-weight: 700;
-      line-height: 1.2;
-      padding: 2px 5px;
-      border-radius: 3px;
-      letter-spacing: 0.03em;
+      inset: 0;
       pointer-events: none;
     }
-    body.debug-boxes .debug-crop-tag {
-      display: block;
-    }
-    body.debug-boxes .hl-box {
-      border: 2px solid #EAB308 !important;
-      mix-blend-mode: normal !important;
-    }
-    .hl-debug-label {
-      display: none;
-      position: absolute;
-      top: -15px;
-      left: 0;
-      background: #EAB308;
-      color: #0F172A;
-      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-      font-size: 9px;
-      font-weight: 700;
-      line-height: 1.2;
-      padding: 1px 4px;
-      border-radius: 2px;
-      white-space: nowrap;
-    }
-    body.debug-boxes .hl-debug-label {
-      display: block;
-    }
+    #highlight-layer { z-index: 5; }
+    #split-cue-svg { z-index: 8; width: 100%; height: 100%; overflow: visible; }
 
-    /* BOTTOM PANEL: Dedicated Solid-Background Solution Whiteboard (53-58% of frame) */
-    #solution-panel {
+    /* CARD-FREE GOODNOTES NOTEBOOK WHITEBOARD (Zero boxed UI cards!) */
+    #whiteboard-panel {
       flex: 1 1 0;
-      min-height: 51%;
-      background-color: ${inkCfg.boardBg};
-      background-image: ${inkCfg.boardPatternCss};
-      background-size: ${inkCfg.id === "classic_exam" ? "100% 36px" : "22px 22px"};
-      border: 1.5px solid ${inkCfg.boardBorder};
-      border-radius: 14px;
-      box-shadow: 0 6px 20px rgba(15, 23, 42, 0.08);
+      min-height: 0;
+      background-color: ${inkCfg.isDark ? inkCfg.boardBg : "#FFFEFA"};
+      background-image: ${
+        opts.paperStyle === "lined_paper" || !opts.paperStyle
+          ? inkCfg.isDark
+            ? "repeating-linear-gradient(to bottom, transparent 0px, transparent 41px, rgba(148,163,184,0.12) 41px, rgba(148,163,184,0.12) 42px)"
+            : "repeating-linear-gradient(to bottom, transparent 0px, transparent 41px, rgba(59,130,246,0.13) 41px, rgba(59,130,246,0.13) 42px)"
+          : inkCfg.boardPatternCss
+      };
+      background-size: ${opts.paperStyle === "lined_paper" || !opts.paperStyle ? "100% 42px" : "24px 24px"};
+      border: 1px solid ${inkCfg.boardBorder};
+      border-radius: 10px;
+      padding: 14px 26px 14px 52px;
       display: flex;
       flex-direction: column;
-      overflow: hidden;
       position: relative;
-    }
-
-    .solution-header {
-      flex: 0 0 auto;
-      background: ${inkCfg.headerBg};
-      border-bottom: 1px solid ${inkCfg.headerBorder};
-      padding: 9px 20px;
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 14px;
-    }
-
-    .solution-title {
-      font-family: ${writingCfg.headingFontFamily};
-      font-size: 14.5px;
-      font-weight: 800;
-      color: ${inkCfg.headerTitle};
-      letter-spacing: 0.01em;
-      white-space: nowrap;
-    }
-
-    .solution-summary {
-      font-size: 12.5px;
-      font-weight: 500;
-      color: ${inkCfg.mutedInk};
-      white-space: nowrap;
       overflow: hidden;
-      text-overflow: ellipsis;
+      box-shadow: 0 4px 16px rgba(15, 23, 42, 0.06);
     }
-
-    /* Pinned Live-Ticked Strategy Plan Strip */
-    #strategy-plan-bar {
-      flex: 0 0 auto;
-      display: none;
-      flex-wrap: wrap;
-      align-items: center;
-      gap: 7px;
-      padding: 7px 20px;
-      background: ${inkCfg.planBg};
-      border-bottom: 1px solid ${inkCfg.planBorder};
-    }
-    #strategy-plan-bar.has-plan {
-      display: flex;
-    }
-    .plan-label {
-      font-size: 10.5px;
-      font-weight: 800;
-      text-transform: uppercase;
-      letter-spacing: 0.06em;
-      color: ${inkCfg.mutedInk};
-      margin-right: 4px;
-    }
-    .plan-chip {
-      display: inline-flex;
-      align-items: center;
-      gap: 5px;
-      padding: 3px 9px;
-      border-radius: 6px;
-      border: 1px solid ${inkCfg.planBorder};
-      background: ${stepSurfaceBg};
-      color: ${inkCfg.coreInk};
-      font-family: ${handFontFamily};
-      font-size: 12.5px;
-      font-weight: 600;
-      transition: background 180ms ease, color 180ms ease, border-color 180ms ease;
-    }
-    .plan-chip .chk {
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      width: 15px;
-      height: 15px;
-      border-radius: 4px;
-      border: 1.5px solid ${inkCfg.mutedInk};
-      font-size: 10px;
-      font-weight: 800;
-      line-height: 1;
-    }
-    .plan-chip.is-done {
-      background: ${inkCfg.planDoneBg};
-      border-color: ${inkCfg.answerBorder};
-      color: ${inkCfg.planDoneText};
-    }
-    .plan-chip.is-done .chk {
-      background: ${inkCfg.answerBorder};
-      border-color: ${inkCfg.answerBorder};
-      color: #FFFFFF;
+    /* Classic notebook red margin line */
+    #whiteboard-panel::before {
+      content: "";
+      position: absolute;
+      top: 0;
+      bottom: 0;
+      left: 36px;
+      width: 1.5px;
+      background: ${inkCfg.isDark ? "rgba(248, 113, 113, 0.25)" : "rgba(239, 68, 68, 0.28)"};
     }
 
     #steps-scroll-box {
+      position: relative;
       flex: 1 1 0;
       min-height: 0;
-      position: relative;
       overflow: hidden;
-      padding: ${isPortrait ? "12px 14px" : "14px 22px"};
     }
 
-    /* STRICT VERTICAL FLEX FLOW — ZERO HARDCODED (x, y) COORDINATES */
     #steps-stack {
       display: flex;
       flex-direction: column;
       gap: 11px;
-      align-items: ${opts.isRtl ? "flex-end" : "flex-start"};
-      width: 100%;
-      will-change: transform;
-      transform: translate3d(0, 0, 0);
-    }
-
-    /* MCQ A / B / C / D Live Elimination Strip */
-    #mcq-grid {
-      display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(${isPortrait ? "140px" : "200px"}, 1fr));
-      gap: 8px;
-      width: 100%;
-      margin-bottom: 2px;
-    }
-    .mcq-card {
-      position: relative;
-      display: flex;
-      align-items: center;
-      gap: 9px;
-      padding: 8px 11px;
-      border-radius: 10px;
-      background: ${stepSurfaceBg};
-      border: 1.5px solid ${stepSurfaceBorder};
-      transition: border-color 180ms ease, background 180ms ease, opacity 180ms ease;
-      overflow: hidden;
-    }
-    .mcq-letter {
-      flex: 0 0 auto;
-      width: 28px;
-      height: 28px;
-      border-radius: 50%;
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      font-size: 14px;
-      font-weight: 800;
-      background: ${inkCfg.badgeBg};
-      color: ${inkCfg.badgeText};
-      border: 1.5px solid ${inkCfg.badgeBorder};
-    }
-    .mcq-reason {
-      flex: 1 1 auto;
-      font-family: ${handFontFamily};
-      font-size: 13.5px;
-      font-weight: 600;
-      color: ${inkCfg.mutedInk};
-      line-height: 1.25;
-      opacity: 0;
-    }
-    .mcq-card.is-eliminated {
-      opacity: 0.58;
-      border-color: ${inkCfg.trapBorder};
-      background: ${inkCfg.trapBg};
-    }
-    .mcq-card.is-eliminated .mcq-letter {
-      background: #DC2626;
-      border-color: #DC2626;
-      color: #FFFFFF;
-      text-decoration: line-through;
-    }
-    .mcq-card.is-eliminated .mcq-reason {
-      opacity: 1;
-      color: ${inkCfg.trapInk};
-      text-decoration: line-through;
-    }
-    .mcq-card.is-correct {
-      opacity: 1;
-      border: 2px solid ${inkCfg.answerBorder};
-      background: ${inkCfg.answerBg};
-      box-shadow: 0 0 0 2px rgba(16, 185, 129, 0.16);
-    }
-    .mcq-card.is-correct .mcq-letter {
-      background: #059669;
-      border-color: #059669;
-      color: #FFFFFF;
-    }
-    .mcq-card.is-correct .mcq-reason {
-      opacity: 1;
-      color: ${inkCfg.answerInk};
-      font-weight: 700;
-    }
-
-    .step-row {
-      display: flex;
-      flex-direction: ${opts.isRtl ? "row-reverse" : "row"};
       align-items: flex-start;
-      gap: 11px;
       width: 100%;
-      padding: 9px 14px;
-      border-radius: 10px;
-      background: ${stepSurfaceBg};
-      border: 1px solid ${stepSurfaceBorder};
+      padding: 2px 4px 24px 4px;
+      will-change: transform;
+    }
+
+    /* Card-free handwritten working line */
+    .hand-row {
+      width: 100%;
+      display: flex;
+      align-items: baseline;
+      gap: 12px;
+      padding: 2px 4px;
       opacity: 0;
-      transform: translateY(8px);
-      will-change: opacity, transform;
+      transform: translateY(4px);
     }
-
-    .step-row.tone-formula {
-      background: ${inkCfg.formulaBg};
-      border-color: ${inkCfg.badgeBorder};
-    }
-
-    .step-row.tone-trap {
-      background: ${inkCfg.trapBg};
-      border-color: ${inkCfg.trapBorder};
-    }
-
-    .step-row.is-answer {
-      background: ${inkCfg.answerBg};
-      border: 2px solid ${inkCfg.answerBorder};
-      padding: 11px 16px;
-    }
-
-    .step-badge {
+    .hand-margin-num {
       flex: 0 0 auto;
-      min-width: 28px;
-      height: 28px;
-      padding: 0 8px;
-      border-radius: 7px;
-      background: ${inkCfg.stepAccentCycle[0]};
-      color: #FFFFFF;
-      font-size: 13px;
-      font-weight: 800;
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      margin-top: 2px;
-    }
-
-    .step-row.is-answer .step-badge {
-      background: ${inkCfg.answerBorder};
-      color: #FFFFFF;
-    }
-
-    .step-text {
-      flex: 1 1 auto;
       font-family: ${handFontFamily};
-      font-size: ${isPortrait ? `clamp(17px, 3.2vw, ${Math.round(24 * writingCfg.mathScale)}px)` : `clamp(18px, 1.95vw, ${Math.round(25 * writingCfg.mathScale)}px)`};
+      font-size: ${isPortrait ? "18px" : "22px"};
+      font-weight: 700;
+      color: ${inkCfg.mutedInk};
+      opacity: 0.72;
+      min-width: 24px;
+    }
+    .hand-text-wrap {
+      flex: 1 1 auto;
+      position: relative;
+      display: inline-block;
+    }
+    .hand-text {
+      display: inline-block;
+      font-family: ${handFontFamily};
+      font-size: ${isPortrait ? `${Math.round(24 * writingCfg.mathScale)}px` : `${Math.round(29 * writingCfg.mathScale)}px`};
       font-weight: ${writingCfg.fontWeight};
+      line-height: 1.32;
       letter-spacing: ${writingCfg.letterSpacing};
-      line-height: ${writingCfg.lineHeight};
       color: ${inkCfg.coreInk};
-      text-align: ${opts.isRtl ? "right" : "left"};
+      clip-path: inset(0 100% 0 0);
+      will-change: clip-path;
       white-space: pre-wrap;
       word-break: break-word;
-      clip-path: inset(0 100% 0 0);
     }
-
-    .step-row.tone-formula .step-text {
+    .hand-row.tone-formula .hand-text {
       color: ${inkCfg.formulaInk};
-      font-weight: 700;
+      text-decoration: underline;
+      text-decoration-color: rgba(37, 99, 235, 0.35);
+      text-underline-offset: 5px;
     }
-
-    .step-row.tone-trap .step-text {
+    .hand-row.tone-trap .hand-text {
       color: ${inkCfg.trapInk};
-      ${writingCfg.italicTrap ? "font-style: italic;" : ""}
     }
-
-    .step-row.is-answer .step-text {
-      font-weight: 800;
+    .hand-row.is-final {
+      margin-top: 4px;
+      padding: 6px 14px;
+      width: auto;
+      max-width: 96%;
+      position: relative;
+    }
+    .hand-row.is-final .hand-text {
       color: ${inkCfg.answerInk};
+      font-weight: 700;
+      font-size: ${isPortrait ? "26px" : "31px"};
     }
-
-    .mark-tag {
+    .hand-mark-tag {
       flex: 0 0 auto;
-      align-self: center;
-      padding: 2px 7px;
-      border-radius: 6px;
-      background: ${inkCfg.markTagBg};
-      border: 1px solid ${inkCfg.markTagBorder};
-      color: ${inkCfg.markTagText};
-      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-      font-size: 11.5px;
-      font-weight: 800;
-      letter-spacing: 0.02em;
+      margin-left: auto;
+      font-family: ${handFontFamily};
+      font-size: 18px;
+      font-weight: 700;
+      color: #DC2626;
+      opacity: 0.85;
+      padding-left: 12px;
       white-space: nowrap;
     }
 
-    /* Examiner Watch-Out Trap Callout */
-    #examiner-trap-card {
-      width: 100%;
-      display: flex;
-      flex-direction: ${opts.isRtl ? "row-reverse" : "row"};
-      align-items: center;
-      gap: 10px;
-      padding: 9px 14px;
-      border-radius: 10px;
-      background: ${inkCfg.trapBg};
-      border: 1.5px dashed ${inkCfg.trapBorder};
-      color: ${inkCfg.trapInk};
-      opacity: 0;
-      transform: translateY(8px);
-    }
-    .trap-pill {
-      flex: 0 0 auto;
-      padding: 2px 8px;
-      border-radius: 5px;
-      background: #DC2626;
-      color: #FFFFFF;
-      font-size: 10.5px;
-      font-weight: 800;
-      text-transform: uppercase;
-      letter-spacing: 0.05em;
-    }
-    .trap-text {
+    /* Compact handwritten examiner warning note */
+    .hand-trap-note {
+      margin-top: 6px;
       font-family: ${handFontFamily};
-      font-size: ${isPortrait ? "15px" : "16.5px"};
-      font-weight: 600;
-      line-height: 1.3;
+      font-size: ${isPortrait ? "19px" : "22px"};
+      color: ${inkCfg.trapInk};
+      font-style: italic;
+      opacity: 0;
+      display: flex;
+      align-items: baseline;
+      gap: 8px;
+    }
+    .hand-trap-star {
+      font-weight: 700;
+      font-style: normal;
+      text-decoration: underline;
     }
 
-    #writing-pen {
+    /* MCQ handwritten elimination row (unboxed, organic strikethrough + hand circle) */
+    .mcq-hand-row {
+      width: 100%;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 18px;
+      margin-bottom: 6px;
+      font-family: ${handFontFamily};
+      font-size: 22px;
+    }
+    .mcq-hand-item {
+      position: relative;
+      display: inline-flex;
+      align-items: baseline;
+      gap: 6px;
+      padding: 2px 8px;
+      color: ${inkCfg.coreInk};
+      transition: opacity 0.25s ease;
+    }
+    .mcq-hand-item.is-eliminated {
+      opacity: 0.48;
+      text-decoration: line-through;
+      text-decoration-color: #DC2626;
+      text-decoration-thickness: 2.5px;
+    }
+    .mcq-hand-item.is-correct {
+      color: ${inkCfg.answerInk};
+      font-weight: 700;
+      border: 2.5px solid #059669;
+      border-radius: 999px;
+      padding: 2px 14px;
+    }
+
+    /* Proper Physics & Math Typesetting: Stacked Fractions, Nuclides, Subscripts, Superscripts */
+    .m-frac {
+      display: inline-flex;
+      flex-direction: column;
+      align-items: center;
+      vertical-align: middle;
+      margin: 0 3px;
+      line-height: 1.02;
+      font-size: 0.84em;
+    }
+    .m-frac .m-num {
+      border-bottom: 2px solid currentColor;
+      padding: 0 4px 1px;
+    }
+    .m-frac .m-den {
+      padding: 1px 4px 0;
+    }
+    .m-nuclide {
+      display: inline-flex;
+      flex-direction: column;
+      align-items: flex-end;
+      vertical-align: middle;
+      line-height: 0.92;
+      font-size: 0.62em;
+      font-weight: 700;
+      margin-right: 1px;
+    }
+    sub, sup {
+      font-size: 0.66em;
+      line-height: 0;
+      position: relative;
+      vertical-align: baseline;
+    }
+    sup { top: -0.48em; }
+    sub { bottom: -0.22em; }
+
+    /* Highlight strokes */
+    .hl-box {
       position: absolute;
-      left: 0;
-      top: 0;
-      width: 68px;
-      height: 68px;
-      pointer-events: none;
-      z-index: 35;
+      border-radius: 4px;
+      transform-origin: left center;
+      transform: scaleX(0);
       opacity: 0;
+      mix-blend-mode: multiply;
+    }
+    .hl-box.debug-hl {
+      border: 2px solid #EAB308 !important;
+      mix-blend-mode: normal;
+    }
+
+    /* Floating Stylus Pen */
+    #writing-pen {
+      position: fixed;
+      top: 0;
+      left: 0;
+      z-index: 90;
+      pointer-events: none;
+      opacity: 0;
+      transform-origin: 2px 2px;
       will-change: transform, opacity;
-      transform-origin: 4px 4px;
     }
   </style>
 </head>
 <body>
-  <div id="split-viewport">
-    <!-- TOP 45%: Cropped Active Question Region ONLY -->
-    <section id="question-panel">
-      <div class="question-bar">
-        <div class="q-left-group">
-          <span class="q-badge">
-            <span class="dot"></span>
-            <span>${escapeHtml(opts.questionNumber)}</span>
-          </span>
-          ${examBadgeText ? `<span class="board-pill">${escapeHtml(examBadgeText)}</span>` : ""}
-        </div>
-        <span class="q-meta">${escapeHtml(opts.questionTitle)} · Page ${opts.pageNumber}</span>
+  ${
+    useOnPaperMode
+      ? `
+  <div id="on-paper-stage">
+    <div id="paper-hud-top">
+      <div class="hud-tag">
+        <span>${escapeHtml(opts.questionNumber)}</span>
+        ${examBadgeText ? `<span style="opacity:0.75;font-weight:600;font-size:11px;">· ${escapeHtml(examBadgeText)}</span>` : ""}
       </div>
-      <div id="crop-container">
-        <div id="crop-stage">
-          <span class="debug-crop-tag">QUESTION CROP</span>
-          <img id="question-crop-img" alt="Cropped question ${escapeHtml(opts.questionNumber)}" />
-          <div id="highlight-layer"></div>
-        </div>
-      </div>
-    </section>
+      <div class="hud-sub">${escapeHtml(opts.questionTitle)} · Page ${opts.pageNumber}</div>
+    </div>
 
-    <!-- BOTTOM 55%: Clean Solid-Background Solution Whiteboard with Vertical Flex Flow -->
-    <section id="solution-panel">
-      <div class="solution-header">
-        <span class="solution-title">Step-by-Step Solution</span>
-        <span class="solution-summary">${escapeHtml(opts.questionSummary || opts.questionTitle)}</span>
+    <div id="camera-world">
+      <div id="paper-sheet-wrap">
+        <img id="paper-full-img" src="${activeQuestionImageSrc}" alt="${escapeHtml(opts.questionNumber)}" />
+        <div id="paper-hl-layer"></div>
+        <svg id="paper-cue-svg" viewBox="0 0 1000 1000" preserveAspectRatio="none"></svg>
+        <div id="paper-ink-layer"></div>
+        <svg id="paper-custom-svg" viewBox="0 0 1000 1000" preserveAspectRatio="none"></svg>
       </div>
-      <div id="strategy-plan-bar"></div>
+    </div>
+
+    <div id="overflow-rough-pad">
+      <div class="rough-pad-hdr">Working Continuation (${escapeHtml(opts.questionNumber)})</div>
+      <div id="rough-pad-lines"></div>
+    </div>
+  </div>`
+      : `
+  <div id="split-viewport">
+    <div id="top-header">
+      <div class="q-title-wrap">
+        <span class="q-num-tag">${escapeHtml(opts.questionNumber)}</span>
+        ${examBadgeText ? `<span class="exam-board-tag">${escapeHtml(examBadgeText)}</span>` : ""}
+      </div>
+      <div class="q-meta-right">${escapeHtml(opts.questionTitle)} · Page ${opts.pageNumber}</div>
+    </div>
+
+    <div id="question-panel">
+      <div id="crop-stage" class="${opts.debugBoxes ? "debug-active" : ""}">
+        <img id="question-img" src="${activeQuestionImageSrc}" alt="${escapeHtml(opts.questionNumber)}" />
+        <div id="highlight-layer"></div>
+        <svg id="split-cue-svg" viewBox="0 0 1000 1000" preserveAspectRatio="none"></svg>
+      </div>
+    </div>
+
+    <div id="whiteboard-panel">
       <div id="steps-scroll-box">
         <div id="steps-stack"></div>
-        <div id="writing-pen">${penSvg}</div>
       </div>
-    </section>
-  </div>
+    </div>
+  </div>`
+  }
+
+  <div id="writing-pen">${penSvg}</div>
 
   <script>
     (function () {
-      const DATA = ${safeJsonForScriptTag(payload)};
-      const PRE_CROPPED_SRC = ${safeJsonForScriptTag(safeCroppedImg)};
-      const FULL_PAGE_SRC = ${safeJsonForScriptTag(safePageImg)};
-
-      // Allow runtime DEBUG_BOXES toggle via server flag, URL ?DEBUG_BOXES=true, or window.__DEBUG_BOXES__
-      let debugBoxes = Boolean(DATA.debugBoxes || window.__DEBUG_BOXES__);
-      try {
-        const qs = new URLSearchParams(window.location.search);
-        if (qs.get("DEBUG_BOXES") === "true" || qs.get("debug_boxes") === "true") {
-          debugBoxes = true;
-        }
-      } catch (_) {}
-      if (debugBoxes) {
-        document.body.classList.add("debug-boxes");
-      }
-
+      const DATA = ${safeJsonForInlineScript(payload)};
       const HL_COLORS = {
-        yellow: "rgba(253, 224, 71, 0.48)",
-        green: "rgba(134, 239, 172, 0.44)",
-        pink: "rgba(249, 168, 212, 0.44)",
-        blue: "rgba(147, 197, 253, 0.42)",
+        yellow: "rgba(250, 204, 21, 0.36)",
+        green: "rgba(74, 222, 128, 0.32)",
+        pink: "rgba(244, 114, 182, 0.30)",
+        blue: "rgba(96, 165, 250, 0.32)",
+      };
+      const CUE_COLORS = {
+        blue: "#2563EB",
+        red: "#DC2626",
+        green: "#059669",
+        orange: "#EA580C",
       };
 
-      const cropImg = document.getElementById("question-crop-img");
-      const cropStage = document.getElementById("crop-stage");
-      const hlLayer = document.getElementById("highlight-layer");
-      const planBar = document.getElementById("strategy-plan-bar");
-      const stepsScrollBox = document.getElementById("steps-scroll-box");
-      const stepsStack = document.getElementById("steps-stack");
       const penEl = document.getElementById("writing-pen");
-
-      const stepRowEls = [];
-      const planChipEls = [];
-      const mcqCardEls = [];
-      let trapCardEl = null;
-      const hlEntries = [];
       let beatPlans = [];
       let totalDurationMs = 1500;
       let built = false;
+      let rafId = null;
+      let startPerf = 0;
 
-      function clamp01(v) {
-        return Math.max(0, Math.min(1, Number(v) || 0));
+      // Proper Physics & Math Formatter: 66_29Cu -> stacked nuclide, R_T -> subscript, 3/5 -> stacked fraction
+      function escapeStr(s) {
+        return String(s || "")
+          .replace(/&/g, "&amp;")
+          .replace(/</g, "&lt;")
+          .replace(/>/g, "&gt;")
+          .replace(/"/g, "&quot;");
       }
 
-      /**
-       * Crops ONLY the target question region from a full-page raster using top-left origin (y=0 at top)
-       * if a pre-cropped image was not already supplied by the backend.
-       */
-      function loadCroppedQuestionImage(onReady) {
-        if (PRE_CROPPED_SRC) {
-          cropImg.onload = function () {
-            syncHighlightPositions();
-            onReady();
-          };
-          cropImg.onerror = function () {
-            onReady();
-          };
-          cropImg.src = PRE_CROPPED_SRC;
-          return;
+      function formatMathHtml(raw) {
+        let s = escapeStr(raw);
+        // Clean arrows & operators
+        s = s.replace(/=&gt;/g, "⇒").replace(/-&gt;/g, "→").replace(/&lt;=/g, "≤").replace(/&gt;=/g, "≥").replace(/!=/g, "≠");
+        // Greek & physics symbols when standalone words
+        s = s.replace(/\\b(?:Delta|DELTA)\\b/g, "Δ")
+             .replace(/\\blambda\\b/gi, "λ")
+             .replace(/\\btheta\\b/gi, "θ")
+             .replace(/\\bomega\\b/g, "ω")
+             .replace(/\\bOmega\\b/g, "Ω")
+             .replace(/\\bpi\\b/g, "π");
+        // Stacked nuclear notation: 66_29Cu or A_Z X
+        s = s.replace(/\\b(\\d{1,3}|A)_(\\d{1,3}|Z)\\s*([A-Z][a-z]?)\\b/g, function (_, top, bot, sym) {
+          return '<span class="m-nuclide"><span>' + top + '</span><span>' + bot + '</span></span>' + sym;
+        });
+        // Stacked fractions: (expr)/(expr) or simple number/symbol fractions like 3/5, V/R
+        s = s.replace(/\\(([^()]{1,22})\\)\\s*\\/\\s*\\(([^()]{1,22})\\)/g, function (_, n, d) {
+          return '<span class="m-frac"><span class="m-num">' + n + '</span><span class="m-den">' + d + '</span></span>';
+        });
+        s = s.replace(/(^|[\\s=(+-])(\\d{1,4}|[A-Za-z](?:_[A-Za-z0-9]{1,3})?)\\/(\\d{1,4}|[A-Za-z](?:_[A-Za-z0-9]{1,3})?)(?=[\\s),.;=+]|$)/g, function (_, pre, n, d) {
+          return pre + '<span class="m-frac"><span class="m-num">' + n + '</span><span class="m-den">' + d + '</span></span>';
+        });
+        // Superscripts: x^2, 10^-3, m s^-1, β^-
+        s = s.replace(/([A-Za-z0-9)β])\\^\\{([^}]+)\\}/g, "$1<sup>$2</sup>");
+        s = s.replace(/([A-Za-z0-9)β])\\^(-?\\d+|[+-]|[a-zA-Z])/g, "$1<sup>$2</sup>");
+        // Subscripts: R_T, V_1, E_k, I_max
+        s = s.replace(/([A-Za-z])_\\{([^}]+)\\}/g, "$1<sub>$2</sub>");
+        s = s.replace(/([A-Za-z])_([A-Za-z0-9]{1,4})\\b/g, "$1<sub>$2</sub>");
+        // Clean multiplication asterisk between digits/variables
+        s = s.replace(/(\\d|\\))\\s*\\*\\s*(\\d|\\()/g, "$1 × $2");
+        return s;
+      }
+
+      // Organic hand-drawn sketchy SVG ellipse loop around final answers
+      function createSketchyLoopSvg(color) {
+        const ns = "http://www.w3.org/2000/svg";
+        const svg = document.createElementNS(ns, "svg");
+        svg.setAttribute("class", "pdf-final-loop");
+        svg.setAttribute("viewBox", "0 0 240 60");
+        svg.setAttribute("preserveAspectRatio", "none");
+        const path = document.createElementNS(ns, "path");
+        path.setAttribute(
+          "d",
+          "M 14 14 C 60 3, 185 4, 226 14 C 238 22, 236 44, 222 50 C 175 58, 52 57, 14 48 C 3 40, 4 19, 18 11"
+        );
+        path.setAttribute("fill", "rgba(16, 185, 129, 0.08)");
+        path.setAttribute("stroke", color || "#059669");
+        path.setAttribute("stroke-width", "2.6");
+        path.setAttribute("stroke-linecap", "round");
+        path.setAttribute("stroke-dasharray", "640");
+        path.setAttribute("stroke-dashoffset", "640");
+        svg.appendChild(path);
+        return { svg, path, len: 640 };
+      }
+
+      // Add a hand-drawn SVG diagram cue (arrow, circle, underline, label)
+      function appendDiagramCue(svgEl, cue, baseBox) {
+        const ns = "http://www.w3.org/2000/svg";
+        const color = CUE_COLORS[cue.tone || "red"] || "#DC2626";
+        const bx = baseBox ? baseBox.x : 0;
+        const by = baseBox ? baseBox.y : 0;
+        const bw = baseBox ? baseBox.w : 1;
+        const bh = baseBox ? baseBox.h : 1;
+
+        const mapX = (nx) => (bx + Math.max(0.01, Math.min(0.99, Number(nx) || 0.5)) * bw) * 1000;
+        const mapY = (ny) => (by + Math.max(0.01, Math.min(0.99, Number(ny) || 0.5)) * bh) * 1000;
+
+        const g = document.createElementNS(ns, "g");
+        g.style.opacity = "0";
+        const x1 = mapX(cue.x1);
+        const y1 = mapY(cue.y1);
+        const x2 = mapX(cue.x2 !== undefined ? cue.x2 : cue.x1 + 0.12);
+        const y2 = mapY(cue.y2 !== undefined ? cue.y2 : cue.y1);
+
+        let strokePath = null;
+        let pathLen = 300;
+        if (cue.kind === "circle") {
+          const r = Math.max(18, Math.min(85, Math.hypot(x2 - x1, y2 - y1) || 34));
+          strokePath = document.createElementNS(ns, "ellipse");
+          strokePath.setAttribute("cx", String(x1));
+          strokePath.setAttribute("cy", String(y1));
+          strokePath.setAttribute("rx", String(r));
+          strokePath.setAttribute("ry", String(r * 0.78));
+          strokePath.setAttribute("fill", "none");
+          strokePath.setAttribute("stroke", color);
+          strokePath.setAttribute("stroke-width", "4");
+          strokePath.setAttribute("stroke-linecap", "round");
+          pathLen = Math.round(2 * Math.PI * r);
+          strokePath.setAttribute("stroke-dasharray", String(pathLen));
+          strokePath.setAttribute("stroke-dashoffset", String(pathLen));
+          g.appendChild(strokePath);
+        } else if (cue.kind === "arrow" || cue.kind === "underline") {
+          strokePath = document.createElementNS(ns, "path");
+          const mx = (x1 + x2) / 2;
+          const my = (y1 + y2) / 2 - (cue.kind === "arrow" ? 12 : 0);
+          let d = "M " + x1.toFixed(1) + " " + y1.toFixed(1) + " Q " + mx.toFixed(1) + " " + my.toFixed(1) + " " + x2.toFixed(1) + " " + y2.toFixed(1);
+          if (cue.kind === "arrow") {
+            const ang = Math.atan2(y2 - my, x2 - mx);
+            const hl = 15;
+            const ax1 = x2 - hl * Math.cos(ang - 0.52);
+            const ay1 = y2 - hl * Math.sin(ang - 0.52);
+            const ax2 = x2 - hl * Math.cos(ang + 0.52);
+            const ay2 = y2 - hl * Math.sin(ang + 0.52);
+            d += " M " + ax1.toFixed(1) + " " + ay1.toFixed(1) + " L " + x2.toFixed(1) + " " + y2.toFixed(1) + " L " + ax2.toFixed(1) + " " + ay2.toFixed(1);
+          }
+          strokePath.setAttribute("d", d);
+          strokePath.setAttribute("fill", "none");
+          strokePath.setAttribute("stroke", color);
+          strokePath.setAttribute("stroke-width", "4");
+          strokePath.setAttribute("stroke-linecap", "round");
+          strokePath.setAttribute("stroke-linejoin", "round");
+          pathLen = Math.max(80, Math.round(Math.hypot(x2 - x1, y2 - y1) * 1.45) + 40);
+          strokePath.setAttribute("stroke-dasharray", String(pathLen));
+          strokePath.setAttribute("stroke-dashoffset", String(pathLen));
+          g.appendChild(strokePath);
         }
 
-        if (!FULL_PAGE_SRC) {
-          onReady();
-          return;
+        if (cue.text) {
+          const txt = document.createElementNS(ns, "text");
+          txt.setAttribute("x", String(cue.kind === "label" ? x1 : x2 + 6));
+          txt.setAttribute("y", String(cue.kind === "label" ? y1 : y2 - 6));
+          txt.setAttribute("fill", color);
+          txt.setAttribute("font-size", "22");
+          txt.setAttribute("font-weight", "700");
+          txt.setAttribute("font-family", "${handFontFamily.replace(/"/g, "'")}");
+          txt.textContent = cue.text;
+          g.appendChild(txt);
         }
 
-        const box = DATA.cropBoxNorm1000;
-        if (!Array.isArray(box) || box.length !== 4) {
-          // Even without an explicit box, crop off bottom 9% copyright footer margin cleanly
-          const full = new Image();
-          full.onload = function () {
-            try {
-              const nw = full.naturalWidth || 1000;
-              const nh = full.naturalHeight || 1414;
-              const cropH = Math.max(60, Math.round(nh * 0.90));
-              const c = document.createElement("canvas");
-              c.width = nw;
-              c.height = cropH;
-              const ctx = c.getContext("2d");
-              if (ctx) {
-                ctx.fillStyle = "#FFFFFF";
-                ctx.fillRect(0, 0, nw, cropH);
-                ctx.drawImage(full, 0, 0, nw, cropH, 0, 0, nw, cropH);
-                cropImg.onload = function () {
-                  syncHighlightPositions();
-                  onReady();
-                };
-                cropImg.src = c.toDataURL("image/jpeg", 0.9);
-                return;
-              }
-            } catch (_) {}
-            cropImg.onload = function () {
-              syncHighlightPositions();
-              onReady();
-            };
-            cropImg.src = FULL_PAGE_SRC;
-          };
-          full.onerror = function () { onReady(); };
-          full.src = FULL_PAGE_SRC;
-          return;
-        }
+        svgEl.appendChild(g);
+        return { g, strokePath, pathLen };
+      }
 
-        const full = new Image();
-        full.onload = function () {
-          try {
-            const nw = full.naturalWidth || 1000;
-            const nh = full.naturalHeight || 1414;
-            // Top-left origin: y=0 at top, normalized 0..1000
-            const pad = 16;
-            const ymin = Math.max(0, box[0] - pad);
-            const xmin = Math.max(0, box[1] - pad);
-            const ymax = Math.min(915, box[2] + pad);
-            const xmax = Math.min(1000, box[3] + pad);
+      // ================================================================
+      // ON-PAPER RENDERER (WRITES DIRECTLY ON THE REAL PDF BLANK SPACE)
+      // ================================================================
+      let onPaperRefs = null;
+      let splitRefs = null;
 
-            const sx = Math.round((xmin / 1000) * nw);
-            const sy = Math.round((ymin / 1000) * nh);
-            const sw = Math.max(40, Math.round(((xmax - xmin) / 1000) * nw));
-            const sh = Math.max(40, Math.round(((ymax - ymin) / 1000) * nh));
+      function buildOnPaperScene() {
+        const worldEl = document.getElementById("camera-world");
+        const wrapEl = document.getElementById("paper-sheet-wrap");
+        const imgEl = document.getElementById("paper-full-img");
+        const hlLayer = document.getElementById("paper-hl-layer");
+        const cueSvg = document.getElementById("paper-cue-svg");
+        const inkLayer = document.getElementById("paper-ink-layer");
+        const customSvg = document.getElementById("paper-custom-svg");
+        const roughPad = document.getElementById("overflow-rough-pad");
+        const roughLinesEl = document.getElementById("rough-pad-lines");
 
-            const c = document.createElement("canvas");
-            c.width = sw;
-            c.height = sh;
-            const ctx = c.getContext("2d");
-            if (ctx) {
-              ctx.fillStyle = "#FFFFFF";
-              ctx.fillRect(0, 0, sw, sh);
-              ctx.drawImage(full, sx, sy, sw, sh, 0, 0, sw, sh);
-              cropImg.onload = function () {
-                syncHighlightPositions();
-                onReady();
-              };
-              cropImg.src = c.toDataURL("image/jpeg", 0.92);
-              return;
+        // Size paper sheet cleanly to 94% of viewport width (A4 proportion preserved naturally by img)
+        const vw = window.innerWidth || 1280;
+        const vh = window.innerHeight || 720;
+        const sheetW = Math.round(vw * (DATA.aspectRatio === "9:16" ? 0.96 : 0.88));
+        wrapEl.style.width = sheetW + "px";
+        const natW = imgEl.naturalWidth || 1240;
+        const natH = imgEl.naturalHeight || 1754;
+        const sheetH = Math.round(sheetW * (natH / natW));
+        wrapEl.style.height = sheetH + "px";
+
+        // Question region in normalized 0..1 page coordinates
+        const cb = Array.isArray(DATA.cropBoxNorm1000) && DATA.cropBoxNorm1000.length === 4
+          ? {
+              y: DATA.cropBoxNorm1000[0] / 1000,
+              x: DATA.cropBoxNorm1000[1] / 1000,
+              h: Math.max(0.15, (DATA.cropBoxNorm1000[2] - DATA.cropBoxNorm1000[0]) / 1000),
+              w: Math.max(0.25, (DATA.cropBoxNorm1000[3] - DATA.cropBoxNorm1000[1]) / 1000),
             }
-          } catch (_) {}
-          cropImg.onload = function () {
-            syncHighlightPositions();
-            onReady();
-          };
-          cropImg.src = FULL_PAGE_SRC;
-        };
-        full.onerror = function () { onReady(); };
-        full.src = FULL_PAGE_SRC;
-      }
+          : { x: 0.05, y: 0.06, w: 0.90, h: 0.82 };
 
-      /**
-       * Multiplies normalized 0.0..1.0 highlight boxes by the ACTUAL rendered width & height
-       * of #question-crop-img right before drawing, clamping strictly inside [0..imgW, 0..imgH].
-       */
-      function syncHighlightPositions() {
-        const imgW = cropImg.clientWidth || 0;
-        const imgH = cropImg.clientHeight || 0;
-        if (imgW < 4 || imgH < 4) return;
+        // Determine writable slots directly on the real PDF page from PyMuPDF zones
+        const stepEls = [];
+        const dotted = Array.isArray(DATA.dottedLines) ? DATA.dottedLines.filter((d) => d.y <= 0.905) : [];
+        const zones = Array.isArray(DATA.writableZones) ? DATA.writableZones : [];
 
-        hlLayer.style.left = cropImg.offsetLeft + "px";
-        hlLayer.style.top = cropImg.offsetTop + "px";
-        hlLayer.style.width = imgW + "px";
-        hlLayer.style.height = imgH + "px";
+        // Build vertical writing anchors inside PyMuPDF's exact safe blank zones
+        const stepSlots = [];
+        const overflowStepIndices = [];
 
-        for (let i = 0; i < hlEntries.length; i++) {
-          const entry = hlEntries[i];
-          const nx = Math.max(0.01, Math.min(0.95, entry.norm.x));
-          const ny = Math.max(0.01, Math.min(0.92, entry.norm.y));
-          const nw = Math.max(0.04, Math.min(0.99 - nx, entry.norm.width));
-          const nh = Math.max(0.03, Math.min(0.96 - ny, entry.norm.height));
+        // Prefer dotted answer lines if enough dotted lines exist; otherwise use largest open blank zones
+        const totalSteps = DATA.steps.length;
+        const usableDotted = dotted.filter((d) => !d.is_final_answer_line);
 
-          const px = Math.round(nx * imgW);
-          const py = Math.round(ny * imgH);
-          const pw = Math.max(8, Math.min(imgW - px, Math.round(nw * imgW)));
-          const ph = Math.max(8, Math.min(imgH - py, Math.round(nh * imgH)));
+        if (usableDotted.length >= Math.max(2, totalSteps - 1)) {
+          // Snap each handwritten step directly onto the exam paper's real dotted lines!
+          for (let i = 0; i < totalSteps; i++) {
+            const st = DATA.steps[i];
+            if (st.isFinal && DATA.answerLine) {
+              stepSlots.push({
+                x: DATA.answerLine.x,
+                y: DATA.answerLine.y - 0.022,
+                width: DATA.answerLine.width,
+                fontSize: Math.max(17, Math.round(sheetW * 0.021)),
+                isOverflow: false,
+              });
+            } else if (i < dotted.length) {
+              const dl = dotted[i];
+              stepSlots.push({
+                x: dl.x + 0.008,
+                y: dl.y - 0.021,
+                width: Math.max(0.35, dl.width - 0.02),
+                fontSize: Math.max(17, Math.round(sheetW * 0.0205)),
+                isOverflow: false,
+              });
+            } else {
+              overflowStepIndices.push(i);
+              stepSlots.push({ isOverflow: true });
+            }
+          }
+        } else if (zones.length > 0) {
+          // Flow handwritten steps smoothly inside PyMuPDF's open white working boxes (strict running cursor_y!)
+          let zIdx = 0;
+          let cursorY = zones[0].y + 0.008;
+          const lineStepNorm = Math.max(0.028, Math.min(0.044, (zones.reduce((a, z) => a + z.height, 0) - 0.02) / Math.max(1, totalSteps)));
+          const fontPx = Math.max(17, Math.min(27, Math.round(sheetH * lineStepNorm * 0.62)));
 
-          entry.el.style.left = px + "px";
-          entry.el.style.top = py + "px";
-          entry.el.style.width = pw + "px";
-          entry.el.style.height = ph + "px";
+          for (let i = 0; i < totalSteps; i++) {
+            const st = DATA.steps[i];
+            if (st.isFinal && DATA.answerLine) {
+              stepSlots.push({
+                x: DATA.answerLine.x + 0.01,
+                y: DATA.answerLine.y - 0.022,
+                width: Math.max(0.30, DATA.answerLine.width - 0.02),
+                fontSize: Math.min(27, fontPx + 2),
+                isOverflow: false,
+              });
+              continue;
+            }
+            while (zIdx < zones.length && cursorY + lineStepNorm * 0.72 > zones[zIdx].y + zones[zIdx].height) {
+              zIdx++;
+              if (zIdx < zones.length) {
+                cursorY = zones[zIdx].y + 0.008;
+              }
+            }
+            if (zIdx < zones.length) {
+              const z = zones[zIdx];
+              stepSlots.push({
+                x: z.x + 0.01,
+                y: cursorY,
+                width: Math.max(0.38, z.width - 0.02),
+                fontSize: fontPx,
+                isOverflow: false,
+              });
+              const extraLines = st.text.length > 68 ? 1.55 : 1.0;
+              cursorY += lineStepNorm * extraLines;
+            } else {
+              overflowStepIndices.push(i);
+              stepSlots.push({ isOverflow: true });
+            }
+          }
+        } else {
+          // No PyMuPDF blank zone detected -> place overflow steps cleanly on rough-work sheet beside PDF
+          for (let i = 0; i < totalSteps; i++) {
+            overflowStepIndices.push(i);
+            stepSlots.push({ isOverflow: true });
+          }
         }
-      }
 
-      function buildScene() {
-        if (built) return;
-        built = true;
+        // Render DOM elements for every handwritten step directly on the paper (or rough-work pad)
+        DATA.steps.forEach((st, idx) => {
+          const slot = stepSlots[idx] || { isOverflow: true };
+          const slant = (((idx * 7) % 5) - 2) * 0.16; // subtle organic handwriting micro-tilt
+          const inkColor =
+            st.isFinal || st.tone === "answer"
+              ? DATA.ink.answer
+              : st.tone === "formula"
+                ? DATA.ink.formula
+                : st.tone === "trap"
+                  ? DATA.ink.trap
+                  : DATA.ink.core;
 
+          if (!slot.isOverflow) {
+            const lineEl = document.createElement("div");
+            lineEl.className = "pdf-ink-line";
+            lineEl.style.left = (slot.x * 100).toFixed(2) + "%";
+            lineEl.style.top = (slot.y * 100).toFixed(2) + "%";
+            lineEl.style.width = (slot.width * 100).toFixed(2) + "%";
+            lineEl.style.fontSize = (slot.fontSize || 22) + "px";
+            lineEl.style.color = inkColor;
+            lineEl.style.transform = "rotate(" + slant.toFixed(2) + "deg)";
+
+            const txtEl = document.createElement("span");
+            txtEl.className = "pdf-ink-text";
+            txtEl.innerHTML = formatMathHtml(st.text);
+            lineEl.appendChild(txtEl);
+
+            if (DATA.showMarkBadges && st.markTag) {
+              const mk = document.createElement("span");
+              mk.className = "pdf-ink-mark";
+              mk.textContent = st.markTag;
+              lineEl.appendChild(mk);
+            }
+
+            let loopObj = null;
+            if (st.isFinal) {
+              loopObj = createSketchyLoopSvg(DATA.ink.answer);
+              lineEl.appendChild(loopObj.svg);
+            }
+
+            inkLayer.appendChild(lineEl);
+            stepEls.push({
+              row: lineEl,
+              txt: txtEl,
+              loop: loopObj,
+              isOverflow: false,
+              focusYNorm: Math.max(0.06, Math.min(0.88, slot.y)),
+            });
+          } else {
+            // Overflow line inside the slide-in rough-work pad
+            const row = document.createElement("div");
+            row.className = "hand-row" + (st.isFinal ? " is-final" : "");
+            const txt = document.createElement("span");
+            txt.className = "hand-text";
+            txt.style.fontSize = "21px";
+            txt.style.color = inkColor;
+            txt.innerHTML = formatMathHtml(st.text);
+            row.appendChild(txt);
+            if (DATA.showMarkBadges && st.markTag) {
+              const mk = document.createElement("span");
+              mk.className = "hand-mark-tag";
+              mk.style.fontSize = "15px";
+              mk.textContent = st.markTag;
+              row.appendChild(mk);
+            }
+            let loopObj = null;
+            if (st.isFinal) {
+              loopObj = createSketchyLoopSvg(DATA.ink.answer);
+              row.appendChild(loopObj.svg);
+            }
+            roughLinesEl.appendChild(row);
+            stepEls.push({
+              row,
+              txt,
+              loop: loopObj,
+              isOverflow: true,
+              focusYNorm: cb.y + cb.h * 0.5,
+            });
+          }
+        });
+
+        // Build user-drawn custom strokes from Interactive Handwriting Pad (replay stroke-by-stroke!)
+        const customStrokeEls = [];
+        if (Array.isArray(DATA.customStrokes) && DATA.customStrokes.length > 0) {
+          const ns = "http://www.w3.org/2000/svg";
+          DATA.customStrokes.forEach((sk) => {
+            const pts = sk.points;
+            if (!pts || pts.length < 2) return;
+            let d = "M " + (pts[0][0] * 1000).toFixed(1) + " " + (pts[0][1] * 1000).toFixed(1);
+            let totalLen = 0;
+            for (let p = 1; p < pts.length; p++) {
+              const px0 = pts[p - 1][0] * 1000;
+              const py0 = pts[p - 1][1] * 1000;
+              const px1 = pts[p][0] * 1000;
+              const py1 = pts[p][1] * 1000;
+              const mx = (px0 + px1) / 2;
+              const my = (py0 + py1) / 2;
+              d += " Q " + px0.toFixed(1) + " " + py0.toFixed(1) + " " + mx.toFixed(1) + " " + my.toFixed(1);
+              totalLen += Math.hypot(px1 - px0, py1 - py0);
+            }
+            const last = pts[pts.length - 1];
+            d += " L " + (last[0] * 1000).toFixed(1) + " " + (last[1] * 1000).toFixed(1);
+            const path = document.createElementNS(ns, "path");
+            path.setAttribute("d", d);
+            path.setAttribute("fill", "none");
+            path.setAttribute("stroke", sk.color || "#1E3A8A");
+            path.setAttribute("stroke-width", String(sk.tool === "highlighter" ? Math.max(18, (sk.size || 6) * 3.5) : Math.max(2.5, (sk.size || 3) * 1.1)));
+            path.setAttribute("stroke-linecap", "round");
+            path.setAttribute("stroke-linejoin", "round");
+            if (sk.tool === "highlighter") {
+              path.setAttribute("opacity", "0.34");
+            }
+            const dashLen = Math.max(20, Math.round(totalLen * 1.12));
+            path.setAttribute("stroke-dasharray", String(dashLen));
+            path.setAttribute("stroke-dashoffset", String(dashLen));
+            customSvg.appendChild(path);
+            customStrokeEls.push({ path, len: dashLen, lastPt: last });
+          });
+        }
+
+        // Build per-beat timeline
         const rawDurs =
-          Array.isArray(window.__BEAT_DURATIONS_MS__) &&
-          window.__BEAT_DURATIONS_MS__.length === DATA.beats.length
+          Array.isArray(window.__BEAT_DURATIONS_MS__) && window.__BEAT_DURATIONS_MS__.length === DATA.beats.length
             ? window.__BEAT_DURATIONS_MS__
             : DATA.fallbackDurationsMs;
 
-        // 0a. Build Strategy Plan live-ticked checklist strip if present
-        if (planBar && Array.isArray(DATA.strategyPlan) && DATA.strategyPlan.length > 0) {
-          planBar.classList.add("has-plan");
-          const lbl = document.createElement("span");
-          lbl.className = "plan-label";
-          lbl.textContent = "Plan:";
-          planBar.appendChild(lbl);
-          DATA.strategyPlan.forEach((pText, idx) => {
-            const chip = document.createElement("span");
-            chip.className = "plan-chip";
-            const chk = document.createElement("span");
-            chk.className = "chk";
-            chk.textContent = String(idx + 1);
-            const sp = document.createElement("span");
-            sp.textContent = pText;
-            chip.appendChild(chk);
-            chip.appendChild(sp);
-            planBar.appendChild(chip);
-            planChipEls.push({ chip, chk, index: idx });
-          });
-        }
-
-        // 0b. Build MCQ A/B/C/D Elimination grid at top of #steps-stack if present
-        if (Array.isArray(DATA.mcqOptions) && DATA.mcqOptions.length >= 2) {
-          const grid = document.createElement("div");
-          grid.id = "mcq-grid";
-          DATA.mcqOptions.forEach((opt) => {
-            const card = document.createElement("div");
-            card.className = "mcq-card";
-            const letterEl = document.createElement("span");
-            letterEl.className = "mcq-letter";
-            letterEl.textContent = opt.letter;
-            const reasonEl = document.createElement("span");
-            reasonEl.className = "mcq-reason";
-            reasonEl.textContent = opt.reason || (opt.status === "correct" ? "Correct choice" : "Eliminated");
-            card.appendChild(letterEl);
-            card.appendChild(reasonEl);
-            grid.appendChild(card);
-            mcqCardEls.push({ card, opt });
-          });
-          stepsStack.appendChild(grid);
-        }
-
-        // 1. Build all step rows inside #steps-stack (vertical flex flow, zero hardcoded coordinates)
-        let workingCounter = 0;
-        const accentCycle = Array.isArray(DATA.stepAccentCycle) && DATA.stepAccentCycle.length > 0
-          ? DATA.stepAccentCycle
-          : ["#1E3A8A"];
-
-        DATA.steps.forEach((step, idx) => {
-          const row = document.createElement("div");
-          const toneCls =
-            step.tone === "formula"
-              ? " tone-formula"
-              : step.tone === "trap"
-                ? " tone-trap"
-                : "";
-          row.className = "step-row" + toneCls + (step.isAnswer ? " is-answer" : "");
-
-          const badge = document.createElement("span");
-          badge.className = "step-badge";
-          if (step.isAnswer) {
-            badge.textContent = "Ans";
-          } else {
-            workingCounter += 1;
-            badge.textContent = String(workingCounter);
-            badge.style.background = accentCycle[(workingCounter - 1) % accentCycle.length];
-          }
-
-          const txt = document.createElement("div");
-          txt.className = "step-text";
-          txt.textContent = step.text;
-
-          row.appendChild(badge);
-          row.appendChild(txt);
-
-          if (step.markTag) {
-            const mt = document.createElement("span");
-            mt.className = "mark-tag";
-            mt.textContent = step.markTag;
-            row.appendChild(mt);
-          }
-
-          stepsStack.appendChild(row);
-          stepRowEls[idx] = { row, txt };
-        });
-
-        // 1b. Build Examiner Watch-Out Trap strip at bottom of #steps-stack if present
-        if (DATA.examinerTrap) {
-          const trap = document.createElement("div");
-          trap.id = "examiner-trap-card";
-          const pill = document.createElement("span");
-          pill.className = "trap-pill";
-          pill.textContent = "Watch Out";
-          const txt = document.createElement("span");
-          txt.className = "trap-text";
-          txt.textContent = DATA.examinerTrap;
-          trap.appendChild(pill);
-          trap.appendChild(txt);
-          stepsStack.appendChild(trap);
-          trapCardEl = trap;
-        }
-
-        // 2. Build normalized highlight boxes + beat schedules
         let cursorMs = 0;
-        beatPlans = DATA.beats.map((beat, bIdx) => {
-          const durMs = Math.max(
-            1100,
-            Number(rawDurs[bIdx]) || DATA.fallbackDurationsMs[bIdx] || 3400
-          );
+        beatPlans = DATA.beats.map((beat, idx) => {
+          const durMs = Math.max(1600, Number(rawDurs[idx]) || 3600);
           const startMs = cursorMs;
           const endMs = cursorMs + durMs;
           cursorMs = endMs;
 
           const items = [];
+          let beatFocusY = cb.y + cb.h * 0.35;
 
           if (Array.isArray(beat.highlights)) {
             beat.highlights.forEach((h) => {
               const boxEl = document.createElement("div");
-              boxEl.className = "hl-box";
+              boxEl.className = "hl-box" + (DATA.debugBoxes ? " debug-hl" : "");
               boxEl.style.background = HL_COLORS[h.tone || "yellow"] || HL_COLORS.yellow;
+              // Map crop-relative highlight (0..1) into full-page coordinates
+              const px = cb.x + h.x * cb.w;
+              const py = cb.y + h.y * cb.h;
+              const pw = h.width * cb.w;
+              const ph = h.height * cb.h;
+              boxEl.style.left = (px * 100).toFixed(2) + "%";
+              boxEl.style.top = (py * 100).toFixed(2) + "%";
+              boxEl.style.width = (pw * 100).toFixed(2) + "%";
+              boxEl.style.height = (ph * 100).toFixed(2) + "%";
+              hlLayer.appendChild(boxEl);
+              items.push({ kind: "highlight", el: boxEl, weight: 0.85 });
+              beatFocusY = py;
+            });
+          }
 
-              const lbl = document.createElement("span");
-              lbl.className = "hl-debug-label";
-              lbl.textContent =
-                "HL (" +
-                h.x.toFixed(2) +
-                "," +
-                h.y.toFixed(2) +
-                " " +
-                h.width.toFixed(2) +
-                "x" +
-                h.height.toFixed(2) +
-                ")";
-              boxEl.appendChild(lbl);
+          if (Array.isArray(beat.diagramCues)) {
+            beat.diagramCues.forEach((cue) => {
+              const cueObj = appendDiagramCue(cueSvg, cue, cb);
+              items.push({ kind: "cue", cueObj, weight: 0.9 });
+            });
+          }
 
+          if (Array.isArray(beat.stepIds)) {
+            beat.stepIds.forEach((sIdx) => {
+              const ref = stepEls[sIdx];
+              if (!ref) return;
+              const charLen = (DATA.steps[sIdx]?.text || "").length || 16;
+              items.push({
+                kind: "step",
+                stepIdx: sIdx,
+                ref,
+                weight: Math.max(1.0, Math.min(3.5, charLen / 20)),
+              });
+              beatFocusY = ref.focusYNorm;
+            });
+          }
+
+          const totalW = items.reduce((a, it) => a + it.weight, 0) || 1;
+          let accW = 0;
+          const scheduled = items.map((it) => {
+            const t0 = (accW / totalW) * 0.88;
+            accW += it.weight;
+            const t1 = (accW / totalW) * 0.88;
+            return Object.assign({}, it, { t0, t1 });
+          });
+
+          return { startMs, endMs, durMs, items: scheduled, focusY: beatFocusY };
+        });
+
+        totalDurationMs = Math.max(1500, cursorMs);
+        window.__TOTAL_DURATION_MS__ = totalDurationMs;
+
+        onPaperRefs = {
+          worldEl,
+          wrapEl,
+          sheetW,
+          sheetH,
+          vw,
+          vh,
+          cb,
+          roughPad,
+          hasOverflow: overflowStepIndices.length > 0,
+          customStrokeEls,
+        };
+      }
+
+      // ================================================================
+      // CARD-FREE GOODNOTES SPLIT RENDERER (FALLBACK FOR DENSE MCQs)
+      // ================================================================
+      function buildSplitScene() {
+        const cropStage = document.getElementById("crop-stage");
+        const qImg = document.getElementById("question-img");
+        const hlLayer = document.getElementById("highlight-layer");
+        const cueSvg = document.getElementById("split-cue-svg");
+        const stepsScrollBox = document.getElementById("steps-scroll-box");
+        const stepsStack = document.getElementById("steps-stack");
+
+        const hlEntries = [];
+        const stepRowEls = [];
+        const mcqCardEls = [];
+        let trapNoteEl = null;
+
+        // Optional handwritten MCQ elimination row
+        if (Array.isArray(DATA.mcqOptions) && DATA.mcqOptions.length >= 2) {
+          const mcqRow = document.createElement("div");
+          mcqRow.className = "mcq-hand-row";
+          DATA.mcqOptions.forEach((opt) => {
+            const item = document.createElement("span");
+            item.className = "mcq-hand-item";
+            item.innerHTML =
+              "<strong>" +
+              escapeStr(opt.letter) +
+              ")</strong> " +
+              formatMathHtml(opt.reason || "");
+            mcqRow.appendChild(item);
+            mcqCardEls.push({ el: item, opt });
+          });
+          stepsStack.appendChild(mcqRow);
+        }
+
+        // Card-free handwritten lines directly on notebook paper
+        DATA.steps.forEach((st, idx) => {
+          const row = document.createElement("div");
+          const toneCls = st.isFinal ? " is-final" : st.tone && st.tone !== "core" ? " tone-" + st.tone : "";
+          row.className = "hand-row" + toneCls;
+
+          if (!st.isFinal) {
+            const num = document.createElement("span");
+            num.className = "hand-margin-num";
+            num.textContent = (idx + 1) + ".";
+            row.appendChild(num);
+          }
+
+          const wrap = document.createElement("span");
+          wrap.className = "hand-text-wrap";
+          const txt = document.createElement("span");
+          txt.className = "hand-text";
+          txt.innerHTML = formatMathHtml(st.text);
+          wrap.appendChild(txt);
+
+          let loopObj = null;
+          if (st.isFinal) {
+            loopObj = createSketchyLoopSvg(DATA.ink.answer);
+            wrap.appendChild(loopObj.svg);
+          }
+          row.appendChild(wrap);
+
+          if (DATA.showMarkBadges && st.markTag) {
+            const mt = document.createElement("span");
+            mt.className = "hand-mark-tag";
+            mt.textContent = st.markTag;
+            row.appendChild(mt);
+          }
+
+          stepsStack.appendChild(row);
+          stepRowEls.push({ row, txt, loop: loopObj });
+        });
+
+        if (DATA.examinerTrap) {
+          trapNoteEl = document.createElement("div");
+          trapNoteEl.className = "hand-trap-note";
+          trapNoteEl.innerHTML =
+            '<span class="hand-trap-star">Note:</span> <span>' +
+            formatMathHtml(DATA.examinerTrap) +
+            "</span>";
+          stepsStack.appendChild(trapNoteEl);
+        }
+
+        const rawDurs =
+          Array.isArray(window.__BEAT_DURATIONS_MS__) && window.__BEAT_DURATIONS_MS__.length === DATA.beats.length
+            ? window.__BEAT_DURATIONS_MS__
+            : DATA.fallbackDurationsMs;
+
+        let cursorMs = 0;
+        beatPlans = DATA.beats.map((beat, idx) => {
+          const durMs = Math.max(1600, Number(rawDurs[idx]) || 3600);
+          const startMs = cursorMs;
+          const endMs = cursorMs + durMs;
+          cursorMs = endMs;
+
+          const items = [];
+          if (Array.isArray(beat.highlights)) {
+            beat.highlights.forEach((h) => {
+              const boxEl = document.createElement("div");
+              boxEl.className = "hl-box" + (DATA.debugBoxes ? " debug-hl" : "");
+              boxEl.style.background = HL_COLORS[h.tone || "yellow"] || HL_COLORS.yellow;
               hlLayer.appendChild(boxEl);
               hlEntries.push({ el: boxEl, norm: h });
-              items.push({
-                kind: "highlight",
-                el: boxEl,
-                weight: 0.9,
-              });
+              items.push({ kind: "highlight", el: boxEl, weight: 0.9 });
+            });
+          }
+
+          if (Array.isArray(beat.diagramCues)) {
+            beat.diagramCues.forEach((cue) => {
+              const cueObj = appendDiagramCue(cueSvg, cue, null);
+              items.push({ kind: "cue", cueObj, weight: 0.9 });
             });
           }
 
@@ -1614,14 +1868,13 @@ export function buildDirectPdfPaperHtml(opts: BuildDirectPdfPaperHtmlOptions): s
               items.push({
                 kind: "step",
                 stepIdx: sIdx,
-                rowEl: ref.row,
-                txtEl: ref.txt,
-                weight: Math.max(1.0, Math.min(3.5, charLen / 22)),
+                ref,
+                weight: Math.max(1.0, Math.min(3.5, charLen / 20)),
               });
             });
           }
 
-          const totalW = items.reduce((acc, it) => acc + it.weight, 0) || 1;
+          const totalW = items.reduce((a, it) => a + it.weight, 0) || 1;
           let accW = 0;
           const scheduled = items.map((it) => {
             const t0 = (accW / totalW) * 0.88;
@@ -1630,54 +1883,49 @@ export function buildDirectPdfPaperHtml(opts: BuildDirectPdfPaperHtmlOptions): s
             return Object.assign({}, it, { t0, t1 });
           });
 
-          return {
-            startMs,
-            endMs,
-            durMs,
-            items: scheduled,
-          };
+          return { startMs, endMs, durMs, items: scheduled };
         });
 
         totalDurationMs = Math.max(1500, cursorMs);
         window.__TOTAL_DURATION_MS__ = totalDurationMs;
-        syncHighlightPositions();
+
+        splitRefs = { cropStage, qImg, hlEntries, stepsScrollBox, stepsStack, mcqCardEls, trapNoteEl };
+      }
+
+      function syncSplitHighlights() {
+        if (!splitRefs) return;
+        const w = splitRefs.qImg.clientWidth || splitRefs.cropStage.clientWidth || 1;
+        const h = splitRefs.qImg.clientHeight || splitRefs.cropStage.clientHeight || 1;
+        for (let i = 0; i < splitRefs.hlEntries.length; i++) {
+          const entry = splitRefs.hlEntries[i];
+          const n = entry.norm;
+          entry.el.style.left = (n.x * w).toFixed(1) + "px";
+          entry.el.style.top = (n.y * h).toFixed(1) + "px";
+          entry.el.style.width = (n.width * w).toFixed(1) + "px";
+          entry.el.style.height = (n.height * h).toFixed(1) + "px";
+        }
+      }
+
+      function buildScene() {
+        if (built) return;
+        built = true;
+        if (DATA.mode === "on_paper") {
+          buildOnPaperScene();
+        } else {
+          buildSplitScene();
+          syncSplitHighlights();
+        }
       }
 
       function renderAtMs(ms) {
         if (!built) buildScene();
-        syncHighlightPositions();
 
         const t = Math.max(0, Math.min(totalDurationMs, Number(ms) || 0));
-        const globalProgress = totalDurationMs > 0 ? t / totalDurationMs : 0;
+        const globalP = totalDurationMs > 0 ? t / totalDurationMs : 0;
         let activePen = null;
+        let anyOverflowVisible = false;
         let lastRevealedRow = null;
-
-        // Tick off Strategy Plan chips smoothly as the solution progresses
-        if (planChipEls.length > 0) {
-          planChipEls.forEach((p, idx) => {
-            const threshold = 0.2 + ((idx + 1) / (planChipEls.length + 0.5)) * 0.72;
-            const done = globalProgress >= threshold;
-            p.chip.classList.toggle("is-done", done);
-            p.chk.textContent = done ? "✓" : String(idx + 1);
-          });
-        }
-
-        // Progressively cross out eliminated MCQ options, then circle winning option near finale
-        if (mcqCardEls.length > 0) {
-          const eliminatedList = mcqCardEls.filter((m) => m.opt.status !== "correct");
-          mcqCardEls.forEach((m) => {
-            if (m.opt.status === "correct") {
-              const showWin = globalProgress >= 0.78;
-              m.card.classList.toggle("is-correct", showWin);
-              m.card.classList.remove("is-eliminated");
-            } else {
-              const elimIdx = eliminatedList.indexOf(m);
-              const threshold = 0.26 + (elimIdx / Math.max(1, eliminatedList.length)) * 0.44;
-              m.card.classList.toggle("is-eliminated", globalProgress >= threshold);
-              m.card.classList.remove("is-correct");
-            }
-          });
-        }
+        let targetFocusY = onPaperRefs ? onPaperRefs.cb.y + onPaperRefs.cb.h * 0.35 : 0.3;
 
         for (let b = 0; b < beatPlans.length; b++) {
           const plan = beatPlans[b];
@@ -1687,6 +1935,10 @@ export function buildDirectPdfPaperHtml(opts: BuildDirectPdfPaperHtmlOptions): s
               : t >= plan.endMs
                 ? 1
                 : (t - plan.startMs) / Math.max(1, plan.durMs);
+
+          if (localP > 0 && plan.focusY !== undefined) {
+            targetFocusY = plan.focusY;
+          }
 
           for (let i = 0; i < plan.items.length; i++) {
             const it = plan.items[i];
@@ -1699,119 +1951,190 @@ export function buildDirectPdfPaperHtml(opts: BuildDirectPdfPaperHtmlOptions): s
 
             if (it.kind === "highlight") {
               if (itemP <= 0) {
-                it.el.style.opacity = debugBoxes ? "0.28" : "0";
-                it.el.style.transform = debugBoxes ? "scaleX(1)" : "scaleX(0)";
+                it.el.style.opacity = DATA.debugBoxes ? "0.25" : "0";
+                it.el.style.transform = DATA.debugBoxes ? "scaleX(1)" : "scaleX(0)";
               } else {
                 it.el.style.opacity = "1";
                 it.el.style.transform = "scaleX(" + itemP.toFixed(4) + ")";
               }
-            } else if (it.kind === "step") {
+            } else if (it.kind === "cue") {
               if (itemP <= 0) {
-                it.rowEl.style.opacity = "0";
-                it.rowEl.style.transform = "translateY(8px)";
-                it.txtEl.style.clipPath = DATA.isRtl ? "inset(0 0 0 100%)" : "inset(0 100% 0 0)";
+                it.cueObj.g.style.opacity = "0";
               } else {
-                const fadeIn = Math.min(1, itemP * 4);
-                it.rowEl.style.opacity = fadeIn.toFixed(3);
-                it.rowEl.style.transform = "translateY(" + ((1 - fadeIn) * 8).toFixed(1) + "px)";
-                const pct = ((1 - itemP) * 100).toFixed(2) + "%";
-                it.txtEl.style.clipPath = DATA.isRtl
+                it.cueObj.g.style.opacity = "1";
+                if (it.cueObj.strokePath) {
+                  it.cueObj.strokePath.setAttribute(
+                    "stroke-dashoffset",
+                    String((it.cueObj.pathLen * (1 - itemP)).toFixed(1))
+                  );
+                }
+              }
+            } else if (it.kind === "step") {
+              const ref = it.ref;
+              if (itemP <= 0) {
+                ref.row.style.opacity = "0";
+                ref.txt.style.clipPath = DATA.isRtl ? "inset(0 0 0 100%)" : "inset(0 100% 0 0)";
+                if (ref.loop) ref.loop.path.setAttribute("stroke-dashoffset", String(ref.loop.len));
+              } else {
+                ref.row.style.opacity = String(Math.min(1, itemP * 6).toFixed(3));
+                const writeP = Math.min(1, itemP / 0.88);
+                const pct = ((1 - writeP) * 100).toFixed(2) + "%";
+                ref.txt.style.clipPath = DATA.isRtl
                   ? "inset(0 0 0 " + pct + ")"
                   : "inset(0 " + pct + " 0 0)";
-                lastRevealedRow = it.rowEl;
 
-                if (DATA.penEnabled && itemP > 0.02 && itemP < 0.995) {
-                  activePen = { rowEl: it.rowEl, txtEl: it.txtEl, progress: itemP };
+                if (ref.loop) {
+                  const loopP = Math.max(0, Math.min(1, (itemP - 0.72) / 0.28));
+                  ref.loop.path.setAttribute(
+                    "stroke-dashoffset",
+                    String((ref.loop.len * (1 - loopP)).toFixed(1))
+                  );
+                }
+
+                if (ref.isOverflow) {
+                  anyOverflowVisible = true;
+                }
+                lastRevealedRow = ref.row;
+
+                if (DATA.penEnabled && writeP > 0.02 && writeP < 0.99) {
+                  activePen = { el: ref.txt, progress: writeP };
                 }
               }
             }
           }
         }
 
-        // Reveal Examiner Watch-Out Trap near the end of the solution
-        if (trapCardEl) {
-          const trapP = Math.max(0, Math.min(1, (globalProgress - 0.80) / 0.12));
-          trapCardEl.style.opacity = trapP.toFixed(3);
-          trapCardEl.style.transform = "translateY(" + ((1 - trapP) * 8).toFixed(1) + "px)";
-          if (trapP > 0.2) {
-            lastRevealedRow = trapCardEl;
+        // Update ON-PAPER camera glide + custom user handwriting stroke replay
+        if (onPaperRefs) {
+          const { worldEl, wrapEl, sheetW, sheetH, vw, vh, cb, roughPad, hasOverflow, customStrokeEls } = onPaperRefs;
+          const xCenter = (vw - sheetW) / 2;
+          const qTopPx = cb.y * sheetH;
+          const qBotPx = (cb.y + cb.h) * sheetH;
+          const focusPx = targetFocusY * sheetH;
+
+          // Keep question header/diagram visible while smoothly gliding down as pen writes lower lines
+          let camY = -(qTopPx - 58);
+          if (focusPx + camY > vh - 125) {
+            camY = -(focusPx - (vh - 155));
+          }
+          const minCamY = Math.min(0, -(sheetH - vh + 24));
+          const maxCamY = 48;
+          camY = Math.max(minCamY, Math.min(maxCamY, camY));
+          if (qBotPx - qTopPx <= vh - 86) {
+            // Entire question + blank working space fits cleanly in one frame!
+            camY = Math.max(minCamY, Math.min(maxCamY, -(qTopPx - 54)));
+          }
+          worldEl.style.transform = "translate3d(" + xCenter.toFixed(1) + "px, " + camY.toFixed(1) + "px, 0)";
+
+          if (hasOverflow && roughPad) {
+            roughPad.style.display = "block";
+            roughPad.style.opacity = anyOverflowVisible ? "1" : "0";
+            roughPad.style.transform = anyOverflowVisible ? "translateX(0)" : "translateX(36px)";
+          }
+
+          // Animate user-drawn strokes from Interactive Handwriting Pad across global timeline (12%..88%)
+          if (customStrokeEls.length > 0) {
+            const count = customStrokeEls.length;
+            customStrokeEls.forEach((sk, idx) => {
+              const s0 = 0.12 + (idx / count) * 0.72;
+              const s1 = Math.min(0.94, s0 + (0.72 / count));
+              const sp = globalP <= s0 ? 0 : globalP >= s1 ? 1 : (globalP - s0) / Math.max(0.001, s1 - s0);
+              sk.path.setAttribute("stroke-dashoffset", String((sk.len * (1 - sp)).toFixed(1)));
+            });
           }
         }
 
-        // Smooth internal auto-scroll inside bottom Solution Whiteboard ONLY if steps exceed its height
-        const boxH = stepsScrollBox.clientHeight || 360;
-        let scrollY = 0;
-        if (lastRevealedRow) {
-          const bottomEdge = lastRevealedRow.offsetTop + lastRevealedRow.offsetHeight + 24;
-          if (bottomEdge > boxH) {
-            scrollY = bottomEdge - boxH;
+        // Update SPLIT-WHITEBOARD smooth internal scroll, MCQ elimination & trap note
+        if (splitRefs) {
+          syncSplitHighlights();
+          if (splitRefs.mcqCardEls.length > 0) {
+            const elims = splitRefs.mcqCardEls.filter((m) => m.opt.status !== "correct");
+            splitRefs.mcqCardEls.forEach((m) => {
+              if (m.opt.status === "correct") {
+                m.el.classList.toggle("is-correct", globalP >= 0.78);
+              } else {
+                const eIdx = elims.indexOf(m);
+                const th = 0.25 + (eIdx / Math.max(1, elims.length)) * 0.45;
+                m.el.classList.toggle("is-eliminated", globalP >= th);
+              }
+            });
           }
+          if (splitRefs.trapNoteEl) {
+            const tp = Math.max(0, Math.min(1, (globalP - 0.82) / 0.12));
+            splitRefs.trapNoteEl.style.opacity = tp.toFixed(3);
+            if (tp > 0.2) lastRevealedRow = splitRefs.trapNoteEl;
+          }
+          const boxH = splitRefs.stepsScrollBox.clientHeight || 340;
+          let scrollY = 0;
+          if (lastRevealedRow) {
+            const bot = lastRevealedRow.offsetTop + lastRevealedRow.offsetHeight + 24;
+            if (bot > boxH) scrollY = bot - boxH;
+          }
+          splitRefs.stepsStack.style.transform = "translate3d(0, " + (-scrollY).toFixed(1) + "px, 0)";
         }
-        stepsStack.style.transform = "translate3d(0, " + (-scrollY).toFixed(1) + "px, 0)";
 
+        // Position realistic moving stylus pen tip directly at the live ink writing edge
         if (activePen && penEl) {
-          const leftBase = activePen.rowEl.offsetLeft + activePen.txtEl.offsetLeft;
-          const topBase = activePen.rowEl.offsetTop + activePen.txtEl.offsetTop - scrollY;
-          const w = activePen.txtEl.clientWidth || 260;
-          const x = DATA.isRtl
-            ? leftBase + w * (1 - activePen.progress)
-            : leftBase + w * activePen.progress;
-          const wobble = Math.sin(activePen.progress * 32) * 2.5;
-          const y = topBase + 16 + wobble;
-          penEl.style.opacity = "1";
-          penEl.style.transform = "translate3d(" + x.toFixed(1) + "px, " + y.toFixed(1) + "px, 0)";
+          const rect = activePen.el.getBoundingClientRect();
+          if (rect.width > 2 && rect.height > 2) {
+            const x = DATA.isRtl
+              ? rect.left + rect.width * (1 - activePen.progress)
+              : rect.left + rect.width * activePen.progress;
+            const wobbleY = Math.sin(activePen.progress * 38) * 3.2;
+            const wobbleRot = Math.cos(activePen.progress * 26) * 2.5;
+            const y = rect.top + rect.height * 0.62 + wobbleY;
+            penEl.style.opacity = "1";
+            penEl.style.transform =
+              "translate3d(" + x.toFixed(1) + "px, " + y.toFixed(1) + "px, 0) rotate(" + wobbleRot.toFixed(1) + "deg)";
+          } else {
+            penEl.style.opacity = "0";
+          }
         } else if (penEl) {
           penEl.style.opacity = "0";
         }
       }
 
       window.__seekToMs = function (ms) {
-        window.__MANUAL_SEEK__ = true;
+        if (rafId !== null) {
+          cancelAnimationFrame(rafId);
+          rafId = null;
+        }
         renderAtMs(ms);
       };
-      window.__renderAtMs = window.__seekToMs;
 
-      window.addEventListener("resize", function () {
-        syncHighlightPositions();
-      });
-
-      // Deterministic boot sequence for Playwright record_video_dir + live browser preview
-      buildScene();
-      renderAtMs(0);
-
-      let startedLoop = false;
-      function startPlayback() {
-        if (startedLoop) return;
-        startedLoop = true;
-        syncHighlightPositions();
-        renderAtMs(0);
-        window.__READY__ = true;
-
-        let startWall = performance.now();
-        function tick(now) {
-          if (window.__MANUAL_SEEK__) return;
-          const elapsed = now - startWall;
-          if (elapsed <= totalDurationMs) {
-            renderAtMs(elapsed);
-            requestAnimationFrame(tick);
-          } else {
-            renderAtMs(totalDurationMs);
-            // In interactive preview (non-webdriver), loop gently after a calm hold
-            if (!navigator.webdriver) {
-              setTimeout(function () {
-                if (window.__MANUAL_SEEK__) return;
-                startWall = performance.now();
-                requestAnimationFrame(tick);
-              }, 1600);
-            }
-          }
+      function playRealtime(now) {
+        if (!startPerf) startPerf = now;
+        const elapsed = now - startPerf;
+        renderAtMs(elapsed);
+        if (elapsed < totalDurationMs) {
+          rafId = requestAnimationFrame(playRealtime);
         }
-        requestAnimationFrame(tick);
       }
 
-      loadCroppedQuestionImage(startPlayback);
-      // Safety fallback in case a data URL image event is delayed in headless Chromium
-      setTimeout(startPlayback, 600);
+      function startNow() {
+        buildScene();
+        renderAtMs(0);
+        if (!rafId) rafId = requestAnimationFrame(playRealtime);
+      }
+
+      const activeImg =
+        document.getElementById("paper-full-img") || document.getElementById("question-img");
+      if (activeImg && !activeImg.complete) {
+        let started = false;
+        const trigger = () => {
+          if (started) return;
+          started = true;
+          startNow();
+        };
+        activeImg.addEventListener("load", trigger, { once: true });
+        activeImg.addEventListener("error", trigger, { once: true });
+        setTimeout(trigger, 600);
+      } else {
+        startNow();
+      }
+      window.addEventListener("resize", () => {
+        if (splitRefs) syncSplitHighlights();
+      });
     })();
   </script>
 </body>

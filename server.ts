@@ -18,9 +18,13 @@ import {
   computeDirectPdfOverflowPlan,
   normalizeHighlightBox,
   type DirectPdfBeat,
+  type DirectPdfCustomStroke,
+  type DirectPdfDiagramCue,
+  type DirectPdfDottedLine,
   type DirectPdfMcqElimination,
   type DirectPdfNormalizedHighlight,
   type DirectPdfStepMeta,
+  type DirectPdfWritableZone,
 } from "./directPdfHtmlBuilder.ts";
 import {
   buildExamBoardPromptGuidance,
@@ -3865,6 +3869,11 @@ async function createServer() {
                         height: { type: "number" },
                         tone: { type: "string", enum: ["yellow", "green", "pink", "blue"] },
                         label: { type: "string" },
+                        phrase: {
+                          type: "string",
+                          description:
+                            "Exact short verbatim text/number substring from the question so PyMuPDF can snap the highlight box with millimeter accuracy.",
+                        },
                       },
                       required: ["x", "y", "width", "height"],
                     },
@@ -3890,6 +3899,24 @@ async function createServer() {
                           description:
                             "0-based indices into top-level highlights illuminated on this beat.",
                           items: { type: "integer" },
+                        },
+                        diagram_cues: {
+                          type: "array",
+                          description:
+                            "Optional hand-drawn pen annotations on any diagram/graph (arrows like current I, circled nodes, short labels V1/V2) in 0.0..1.0 normalized coords relative to the question image.",
+                          items: {
+                            type: "object",
+                            properties: {
+                              kind: { type: "string", enum: ["arrow", "circle", "label", "underline"] },
+                              x1: { type: "number" },
+                              y1: { type: "number" },
+                              x2: { type: "number" },
+                              y2: { type: "number" },
+                              text: { type: "string" },
+                              tone: { type: "string", enum: ["blue", "red", "green", "orange"] },
+                            },
+                            required: ["kind", "x1", "y1"],
+                          },
                         },
                       },
                       required: ["id", "kind", "spoken_narration"],
@@ -3997,11 +4024,83 @@ async function createServer() {
 
         // Normalize & clamp all highlight boxes into 0.0..1.0 top-left coordinates relative to the cropped image
         const normalizedHighlights: DirectPdfNormalizedHighlight[] = [];
+        const highlightPhrases: string[] = [];
         if (Array.isArray(parsed.highlights)) {
           for (const rh of parsed.highlights.slice(0, 12)) {
             if (!rh || typeof rh !== "object") continue;
-            const norm = normalizeHighlightBox(rh as Record<string, unknown>);
-            if (norm) normalizedHighlights.push(norm);
+            const rec = rh as Record<string, unknown>;
+            const norm = normalizeHighlightBox(rec);
+            if (norm) {
+              normalizedHighlights.push(norm);
+              const phraseCandidate =
+                typeof rec.phrase === "string" && rec.phrase.trim()
+                  ? rec.phrase.trim().slice(0, 90)
+                  : typeof rec.label === "string" && rec.label.trim().length >= 2
+                    ? rec.label.trim().slice(0, 90)
+                    : "";
+              highlightPhrases.push(phraseCandidate);
+            }
+          }
+        }
+
+        // Millimeter-exact PyMuPDF phrase-to-box snapping when source paper_id is stored on Dokploy
+        const reqPaperId =
+          typeof req.body?.paper_id === "string" ? req.body.paper_id.trim() : "";
+        const pyRendererBase = resolveInternalRendererBase(
+          String(req.body?.renderer_url || process.env.RENDERER_URL || "")
+        );
+        if (
+          reqPaperId &&
+          pyRendererBase &&
+          normalizedHighlights.length > 0 &&
+          highlightPhrases.some((p) => p.length >= 2)
+        ) {
+          try {
+            const locRes = await fetch(
+              `${pyRendererBase}/db/papers/${encodeURIComponent(reqPaperId)}/page/${pageNumber}/locate-highlights`,
+              {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                  phrases: highlightPhrases,
+                  crop_box_norm: clampedCropBox || undefined,
+                }),
+                signal: AbortSignal.timeout(8_000),
+              }
+            );
+            if (locRes.ok) {
+              const locData = (await locRes.json()) as {
+                matches?: Array<{
+                  found?: boolean;
+                  x?: number;
+                  y?: number;
+                  width?: number;
+                  height?: number;
+                }>;
+              };
+              const matches = Array.isArray(locData.matches) ? locData.matches : [];
+              for (let hi = 0; hi < normalizedHighlights.length && hi < matches.length; hi++) {
+                const m = matches[hi];
+                if (
+                  m &&
+                  m.found &&
+                  Number.isFinite(Number(m.x)) &&
+                  Number.isFinite(Number(m.y)) &&
+                  Number.isFinite(Number(m.width)) &&
+                  Number.isFinite(Number(m.height))
+                ) {
+                  normalizedHighlights[hi] = {
+                    ...normalizedHighlights[hi],
+                    x: Math.max(0.008, Math.min(0.95, Number(m.x))),
+                    y: Math.max(0.008, Math.min(0.95, Number(m.y))),
+                    width: Math.max(0.035, Math.min(0.98, Number(m.width))),
+                    height: Math.max(0.025, Math.min(0.35, Number(m.height))),
+                  };
+                }
+              }
+            }
+          } catch {
+            // Gracefully keep Gemini normalized highlight boxes if older container lacks /locate-highlights
           }
         }
 
@@ -4041,6 +4140,37 @@ async function createServer() {
             }
           }
 
+          const beatDiagramCues: DirectPdfDiagramCue[] = [];
+          if (Array.isArray(b.diagram_cues)) {
+            for (const rawCue of b.diagram_cues.slice(0, 6)) {
+              if (!rawCue || typeof rawCue !== "object") continue;
+              const c = rawCue as Record<string, unknown>;
+              const ck = String(c.kind || "");
+              if (ck !== "arrow" && ck !== "circle" && ck !== "label" && ck !== "underline") continue;
+              const x1 = Number(c.x1);
+              const y1 = Number(c.y1);
+              if (!Number.isFinite(x1) || !Number.isFinite(y1)) continue;
+              const normCoord = (v: number) => (v > 100 ? v / 1000 : v > 1.05 ? v / 100 : v);
+              const toneStr = String(c.tone || "red");
+              beatDiagramCues.push({
+                kind: ck,
+                x1: Math.max(0.02, Math.min(0.98, normCoord(x1))),
+                y1: Math.max(0.02, Math.min(0.96, normCoord(y1))),
+                x2: Number.isFinite(Number(c.x2))
+                  ? Math.max(0.02, Math.min(0.98, normCoord(Number(c.x2))))
+                  : undefined,
+                y2: Number.isFinite(Number(c.y2))
+                  ? Math.max(0.02, Math.min(0.96, normCoord(Number(c.y2))))
+                  : undefined,
+                text: typeof c.text === "string" ? c.text.trim().slice(0, 28) : undefined,
+                tone:
+                  toneStr === "blue" || toneStr === "green" || toneStr === "orange"
+                    ? toneStr
+                    : "red",
+              });
+            }
+          }
+
           cleanBeats.push({
             id: typeof b.id === "string" && b.id.trim() ? b.id.trim().slice(0, 32) : `beat_${i + 1}`,
             kind,
@@ -4048,6 +4178,7 @@ async function createServer() {
             focus_y_pct: 50,
             step_indices: stepIndices.length > 0 ? stepIndices : undefined,
             highlights: beatHighlights.length > 0 ? beatHighlights : undefined,
+            diagram_cues: beatDiagramCues.length > 0 ? beatDiagramCues : undefined,
           });
         }
 
@@ -4109,6 +4240,44 @@ async function createServer() {
           }
         }
 
+        // Query PyMuPDF Blank-Space & Dotted-Answer-Line zones so handwriting writes DIRECTLY on the real PDF!
+        let writableZones: DirectPdfWritableZone[] = [];
+        let dottedLines: DirectPdfDottedLine[] = [];
+        let answerLine: DirectPdfDottedLine | null = null;
+        if (reqPaperId && pyRendererBase) {
+          try {
+            const wzRes = await fetch(
+              `${pyRendererBase}/db/papers/${encodeURIComponent(reqPaperId)}/page/${pageNumber}/writable-zones`,
+              {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                  question_box: clampedCropBox || undefined,
+                }),
+                signal: AbortSignal.timeout(8_000),
+              }
+            );
+            if (wzRes.ok) {
+              const wzData = (await wzRes.json()) as {
+                working_zones?: DirectPdfWritableZone[];
+                dotted_lines?: DirectPdfDottedLine[];
+                answer_line?: DirectPdfDottedLine | null;
+              };
+              if (Array.isArray(wzData.working_zones)) writableZones = wzData.working_zones;
+              if (Array.isArray(wzData.dotted_lines)) dottedLines = wzData.dotted_lines;
+              if (wzData.answer_line) answerLine = wzData.answer_line;
+            }
+          } catch {
+            // Older Dokploy container (< v5.6.0): cleanly falls back to card-free GoodNotes split paper
+          }
+        }
+
+        const requestedPdfLayoutMode: "on_paper" | "split_whiteboard" =
+          req.body?.pdf_layout_mode === "split_whiteboard" ? "split_whiteboard" : "on_paper";
+        const customStrokes: DirectPdfCustomStroke[] = Array.isArray(req.body?.custom_strokes)
+          ? (req.body.custom_strokes as DirectPdfCustomStroke[]).slice(0, 120)
+          : [];
+
         const overflowPlan = computeDirectPdfOverflowPlan(cleanBeats, clampedCropBox);
         const compiledHtml = buildDirectPdfPaperHtml({
           paperTitle,
@@ -4131,6 +4300,11 @@ async function createServer() {
           inkPalette,
           showMarkBadges,
           questionBox: clampedCropBox,
+          writableZones,
+          dottedLines,
+          answerLine,
+          customStrokes,
+          layoutMode: requestedPdfLayoutMode,
           penStyle,
           paperStyle: rawPaperStyle,
           cameraMode,
@@ -4147,6 +4321,8 @@ async function createServer() {
           question_number: strictQuestionNumber,
           question_summary: strictQuestionSummary,
           steps: strictSteps,
+          step_meta: cleanStepMeta,
+          examiner_trap: cleanExaminerTrap || undefined,
           final_answer: strictFinalAnswer,
           highlights: normalizedHighlights,
           title: `${strictQuestionNumber}: ${questionTitle}`,
@@ -5592,11 +5768,16 @@ Return strictly valid JSON.`,
     question_box?: [number, number, number, number] | null;
     figure_box?: [number, number, number, number] | null;
     cropped_image_data_url?: string;
+    custom_strokes?: DirectPdfCustomStroke[];
     status: "pending" | "solving" | "rendering" | "saved" | "failed";
     overflow_sheets_count: number;
     saved_video_id?: string | null;
     duration_sec: number;
     error_message?: string | null;
+    solved_steps?: string[];
+    solved_step_meta?: Array<{ mark_tag?: string; tone?: string }>;
+    solved_final_answer?: string;
+    solved_examiner_trap?: string;
     updated_at: number;
   }
 
@@ -5625,6 +5806,7 @@ Return strictly valid JSON.`,
     paper_style: "lined_paper" | "whiteboard" | "chalkboard";
     pen_style: "stylus" | "hand_pen" | "none";
     camera_mode: "zoomed_question" | "full_page";
+    pdf_layout_mode: "on_paper" | "split_whiteboard";
     explain_question_first: boolean;
     debug_boxes: boolean;
     voice: string;
@@ -5857,7 +6039,10 @@ Return strictly valid JSON.`,
             show_mark_badges: job.show_mark_badges,
             pen_style: job.pen_style,
             camera_mode: job.camera_mode,
+            pdf_layout_mode: job.pdf_layout_mode,
+            custom_strokes: item.custom_strokes,
             page_number: primaryPage,
+            paper_id: job.paper_id || undefined,
             question_box: clampedQBox || undefined,
             aspect_ratio: job.aspect_ratio,
             narration_language: job.detected_language,
@@ -5887,6 +6072,15 @@ Return strictly valid JSON.`,
           narration_beats?: string[];
           manim_code?: string;
           overflow_sheets_count?: number;
+          steps?: string[];
+          step_meta?: Array<{ mark_tag?: string; tone?: string }>;
+          final_answer?: string;
+          answer_summary?: string;
+          examiner_trap?: string;
+          plan_data?: {
+            steps?: string[];
+            final_answer?: string;
+          };
         };
 
         if (job.cancelled) {
@@ -5895,6 +6089,21 @@ Return strictly valid JSON.`,
           await syncJobPatchToDokploy(job);
           return;
         }
+
+        // Preserve solved working + answer for PyMuPDF Solved Exam Paper PDF export
+        const extractedSteps = Array.isArray(solved.steps) && solved.steps.length > 0
+          ? solved.steps
+          : Array.isArray(solved.plan_data?.steps) && solved.plan_data.steps.length > 0
+            ? solved.plan_data.steps
+            : Array.isArray(solved.narration_beats)
+              ? solved.narration_beats.slice(0, 10)
+              : [];
+        item.solved_steps = extractedSteps.map((s) => String(s || "").trim()).filter(Boolean).slice(0, 14);
+        item.solved_step_meta = Array.isArray(solved.step_meta) ? solved.step_meta : [];
+        item.solved_final_answer = String(
+          solved.final_answer || solved.plan_data?.final_answer || solved.answer_summary || ""
+        ).trim();
+        item.solved_examiner_trap = String(solved.examiner_trap || "").trim();
 
         item.overflow_sheets_count = Math.max(0, Number(solved.overflow_sheets_count) || 0);
         item.status = "rendering";
@@ -6142,6 +6351,9 @@ Return strictly valid JSON.`,
           : null,
         cropped_image_data_url:
           typeof raw.croppedImageDataUrl === "string" ? raw.croppedImageDataUrl : undefined,
+        custom_strokes: Array.isArray(raw.customStrokes)
+          ? (raw.customStrokes as DirectPdfCustomStroke[]).slice(0, 120)
+          : undefined,
         status: "pending",
         overflow_sheets_count: 0,
         saved_video_id: null,
@@ -6198,6 +6410,8 @@ Return strictly valid JSON.`,
             ? req.body.pen_style
             : "stylus",
         camera_mode: req.body?.camera_mode === "full_page" ? "full_page" : "zoomed_question",
+        pdf_layout_mode:
+          req.body?.pdf_layout_mode === "split_whiteboard" ? "split_whiteboard" : "on_paper",
         explain_question_first: req.body?.explain_question_first !== false,
         debug_boxes:
           req.body?.debug_boxes === true ||
@@ -6326,6 +6540,92 @@ Return strictly valid JSON.`,
     res.json({ job: serializeOrchJob(live) });
   });
 
+  app.post("/api/paper-jobs/:jobId/export-solved-pdf", async (req: Request, res: Response) => {
+    const jobId = String(req.params.jobId || "").trim();
+    const live = PAPER_ORCH_JOBS.get(jobId);
+    if (!live) {
+      res.status(404).json({
+        error: "Active paper job not found in server memory. Run or re-open a live batch to export its Solved PDF.",
+      });
+      return;
+    }
+    if (!live.paper_id) {
+      res.status(400).json({
+        error: "Solved PDF export requires a Dokploy PyMuPDF uploaded PDF (not raw text or single image).",
+      });
+      return;
+    }
+    if (!live.renderer_base) {
+      res.status(503).json({ error: "Renderer backend URL is not configured for Solved PDF export." });
+      return;
+    }
+
+    const solvedItems = live.items
+      .filter((it) => it.status === "saved" || (it.solved_steps && it.solved_steps.length > 0))
+      .map((it) => ({
+        question_number: it.question_number,
+        question_title: it.question_title,
+        page_number: Array.isArray(it.page_numbers) && it.page_numbers.length > 0 ? it.page_numbers[0] : 1,
+        question_box: it.question_box || undefined,
+        steps:
+          it.solved_steps && it.solved_steps.length > 0
+            ? it.solved_steps
+            : ["See step-by-step video walkthrough for full working."],
+        step_meta: it.solved_step_meta || [],
+        final_answer: it.solved_final_answer || "",
+        examiner_trap: it.solved_examiner_trap || "",
+      }));
+
+    if (solvedItems.length === 0) {
+      res.status(400).json({ error: "Wait for at least one question to finish solving before exporting Solved PDF." });
+      return;
+    }
+
+    try {
+      const boardProfile = buildExamBoardPromptGuidance({
+        examBoard: live.exam_board,
+        paperArchetype: live.paper_archetype,
+        showMarkBadges: live.show_mark_badges,
+        questionText: live.title,
+      });
+
+      const upstream = await fetch(
+        `${live.renderer_base}/db/papers/${encodeURIComponent(live.paper_id)}/export-solved-pdf`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            title: live.title,
+            board_badge: boardProfile.badgeLabel || "WORKED MARK SCHEME",
+            items: solvedItems,
+          }),
+          signal: AbortSignal.timeout(45_000),
+        }
+      );
+
+      if (!upstream.ok) {
+        const errText = await upstream.text().catch(() => "");
+        const hint =
+          upstream.status === 404
+            ? "Redeploy your Dokploy renderer container (v5.5.0) to activate the PyMuPDF Solved PDF writer."
+            : errText.slice(0, 300) || `Solved PDF export failed (HTTP ${upstream.status}).`;
+        res.status(upstream.status === 404 ? 501 : upstream.status).json({ error: hint });
+        return;
+      }
+
+      const pdfBuf = Buffer.from(await upstream.arrayBuffer());
+      const safeName =
+        live.title.replace(/[^a-zA-Z0-9._-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 70) ||
+        "solved-paper";
+      res.setHeader("Content-Type", "application/pdf");
+      res.setHeader("Content-Disposition", `attachment; filename="${safeName}-solved.pdf"`);
+      res.status(200).send(pdfBuf);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Failed to generate Solved PDF.";
+      res.status(500).json({ error: msg });
+    }
+  });
+
   // Built-in Reverse Proxy for bundled/configured renderer (RENDERER_URL=http://renderer:8000 or https://render.yourdomain.com)
   const ALLOWED_GET_PATTERNS = [
     /^\/health$/,
@@ -6361,6 +6661,10 @@ Return strictly valid JSON.`,
     /^\/db\/campaigns$/,
     /^\/db\/templates$/,
     /^\/db\/papers\/upload$/,
+    /^\/db\/papers\/[a-zA-Z0-9_-]{4,64}\/analyze-layout$/,
+    /^\/db\/papers\/[a-zA-Z0-9_-]{4,64}\/page\/\d{1,4}\/locate-highlights$/,
+    /^\/db\/papers\/[a-zA-Z0-9_-]{4,64}\/page\/\d{1,4}\/writable-zones$/,
+    /^\/db\/papers\/[a-zA-Z0-9_-]{4,64}\/export-solved-pdf$/,
     /^\/db\/paper-jobs$/,
     /^\/db\/paper-jobs\/[a-zA-Z0-9_-]{4,64}\/stitch$/,
   ];

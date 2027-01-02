@@ -512,6 +512,63 @@ export async function getDokployPdfPageImageJson(
   return (await res.json()) as { paper_id: string; page_number: number; data_url: string };
 }
 
+export interface DokployPyMuPdfLayoutResponse {
+  paper_id: string;
+  engine: "pymupdf";
+  total_pages: number;
+  scanned_pages: number;
+  avg_chars_per_page: number;
+  is_scanned_pdf: boolean;
+  fallback_to_vision: boolean;
+  paper_title?: string;
+  detected_subject?: string;
+  detected_exam_board?: string;
+  detected_paper_archetype?: string;
+  detected_language?: string;
+  questions?: Array<{
+    number?: string;
+    title?: string;
+    question_text?: string;
+    difficulty?: "easy" | "medium" | "hard";
+    has_diagram?: boolean;
+    diagram_description?: string;
+    page_number?: number;
+    page_numbers?: number[];
+    continues_from_previous?: boolean;
+    question_box?: [number, number, number, number] | null;
+    figure_box?: [number, number, number, number] | null;
+    marks?: number | null;
+  }>;
+}
+
+export async function analyzeDokployPdfLayout(
+  backendUrl: string,
+  paperId: string,
+  payload: {
+    startPage: number;
+    endPage: number;
+    skipCoverPage: boolean;
+  },
+  signal?: AbortSignal
+): Promise<DokployPyMuPdfLayoutResponse> {
+  const base = cleanBase(backendUrl);
+  const res = await fetch(
+    `${base}/db/papers/${encodeURIComponent(paperId)}/analyze-layout`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        start_page: payload.startPage,
+        end_page: payload.endPage,
+        skip_cover_page: payload.skipCoverPage,
+      }),
+      signal,
+    }
+  );
+  if (!res.ok) throw new Error(await parseError(res, "PyMuPDF layout analyzer unavailable"));
+  return (await res.json()) as DokployPyMuPdfLayoutResponse;
+}
+
 export async function listDokployPaperJobs(
   backendUrl: string,
   limit = 15

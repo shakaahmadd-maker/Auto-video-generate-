@@ -11,6 +11,7 @@ import {
   Image as ImageIcon,
   Layers,
   Loader2,
+  PenTool,
   Plus,
   Search,
   Square,
@@ -71,6 +72,7 @@ interface PaperStepPlanProps {
   detectedLanguage: string;
   detectedExamBoard?: ExamBoardId;
   detectedArchetype?: PaperArchetypeId;
+  extractionMethod?: "none" | "pymupdf" | "vision";
   questions: CuratedPaperQuestion[];
   parseProgress: ChunkParseProgress | null;
   parseError: string | null;
@@ -81,6 +83,7 @@ interface PaperStepPlanProps {
   onEndPageChange: (p: number) => void;
   onToggleSkipCover: (skip: boolean) => void;
   onRunChunkExtraction: () => void;
+  onForceVisionScan?: () => void;
   onStopChunkExtraction: () => void;
   onClearDocument: () => void;
   onPaperTitleChange: (title: string) => void;
@@ -92,6 +95,7 @@ interface PaperStepPlanProps {
   onMergeWithPrevious: (index: number) => void;
   onRemoveQuestion: (id: string) => void;
   onAddManualQuestion: () => void;
+  onOpenHandwritingPad?: (question: CuratedPaperQuestion) => void;
   onUpdateSettings: (updater: (prev: PaperPlanSettings) => PaperPlanSettings) => void;
   onContinueToRender: () => void;
 }
@@ -108,8 +112,8 @@ const ENGINE_CARDS: Array<{
   },
   {
     id: "direct_pdf",
-    title: "Split-Screen Exam Paper + Whiteboard",
-    meta: "Top 45% Question Crop · Bottom 55% Mark-Scheme & Ink Whiteboard",
+    title: "Direct On-PDF Handwriting (Real Exam Paper)",
+    meta: "Writes live onto actual PDF blank spaces & dotted lines + card-free GoodNotes overflow",
   },
   {
     id: "paper_html",
@@ -195,6 +199,7 @@ export const PaperStepPlan: React.FC<PaperStepPlanProps> = ({
   detectedLanguage,
   detectedExamBoard = "auto",
   detectedArchetype = "auto",
+  extractionMethod = "none",
   questions,
   parseProgress,
   parseError,
@@ -205,6 +210,7 @@ export const PaperStepPlan: React.FC<PaperStepPlanProps> = ({
   onEndPageChange,
   onToggleSkipCover,
   onRunChunkExtraction,
+  onForceVisionScan,
   onStopChunkExtraction,
   onClearDocument,
   onPaperTitleChange,
@@ -216,6 +222,7 @@ export const PaperStepPlan: React.FC<PaperStepPlanProps> = ({
   onMergeWithPrevious,
   onRemoveQuestion,
   onAddManualQuestion,
+  onOpenHandwritingPad,
   onUpdateSettings,
   onContinueToRender,
 }) => {
@@ -606,9 +613,24 @@ export const PaperStepPlan: React.FC<PaperStepPlanProps> = ({
                 <span className={`text-[11px] tabular-nums ${mutedCls}`}>
                   · {selectedCount}/{questions.length} selected
                 </span>
+                {questions.length > 0 && extractionMethod === "pymupdf" && (
+                  <span className="text-[10px] font-semibold text-emerald-500">
+                    · PyMuPDF Exact Layout ($0 AI)
+                  </span>
+                )}
               </div>
 
               <div className="flex flex-wrap items-center gap-1.5">
+                {questions.length > 0 && extractionMethod === "pymupdf" && onForceVisionScan && !isScanning && (
+                  <button
+                    type="button"
+                    onClick={onForceVisionScan}
+                    title="Re-scan using Gemini Vision if this PDF has unusual scans or multi-column layouts"
+                    className={`px-2 py-1 rounded border text-[11px] font-medium ${subtleCls}`}
+                  >
+                    Vision Re-Scan
+                  </button>
+                )}
                 {questions.length > 0 && (
                   <>
                     <button
@@ -767,6 +789,28 @@ export const PaperStepPlan: React.FC<PaperStepPlanProps> = ({
                                 {pageLabel}
                                 {q.hasDiagram ? " · Fig" : ""}
                               </span>
+
+                              {onOpenHandwritingPad && ingestionMode !== "text" && (
+                                <button
+                                  type="button"
+                                  title="Open Interactive Handwriting Pad to draw pen notes, arrows, or circles directly on this PDF page"
+                                  onClick={() => onOpenHandwritingPad(q)}
+                                  className={`px-2 py-1 rounded-md border text-[11px] font-medium inline-flex items-center gap-1 transition-colors ${
+                                    (q.customStrokes?.length || 0) > 0
+                                      ? "border-emerald-500/40 bg-emerald-500/12 text-emerald-500"
+                                      : isLight
+                                        ? "border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100"
+                                        : "border-slate-700 bg-slate-800/70 text-slate-300 hover:bg-slate-800"
+                                  }`}
+                                >
+                                  <PenTool className="w-3 h-3" />
+                                  <span>
+                                    {(q.customStrokes?.length || 0) > 0
+                                      ? `Ink (${q.customStrokes?.length})`
+                                      : "Handwrite"}
+                                  </span>
+                                </button>
+                              )}
 
                               {idx > 0 && (
                                 <button
@@ -1000,6 +1044,50 @@ export const PaperStepPlan: React.FC<PaperStepPlanProps> = ({
                       {getWritingStyleConfig(settings.writingStyle).shortLabel}
                     </span>
                   </div>
+
+                  {settings.solverEngine === "direct_pdf" && (
+                    <div>
+                      <label className={`block text-[10px] font-medium mb-1 ${mutedCls}`}>
+                        PDF Writing Surface
+                      </label>
+                      <div className="grid grid-cols-2 gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onUpdateSettings((prev) => ({ ...prev, pdfLayoutMode: "on_paper" }))
+                          }
+                          className={`px-2.5 py-1.5 rounded-lg border text-[11px] font-medium text-left transition-colors ${
+                            settings.pdfLayoutMode === "on_paper"
+                              ? "border-[#FF6B00] bg-[#FF6B00]/12 text-[#FF6B00]"
+                              : `${subtleCls}`
+                          }`}
+                        >
+                          Write Directly on PDF
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onUpdateSettings((prev) => ({
+                              ...prev,
+                              pdfLayoutMode: "split_whiteboard",
+                            }))
+                          }
+                          className={`px-2.5 py-1.5 rounded-lg border text-[11px] font-medium text-left transition-colors ${
+                            settings.pdfLayoutMode === "split_whiteboard"
+                              ? "border-[#FF6B00] bg-[#FF6B00]/12 text-[#FF6B00]"
+                              : `${subtleCls}`
+                          }`}
+                        >
+                          Split Notebook Paper
+                        </button>
+                      </div>
+                      <p className={`text-[10px] mt-1 ${mutedCls}`}>
+                        {settings.pdfLayoutMode === "on_paper"
+                          ? "PyMuPDF detects dotted answer lines & blank space and writes directly on the real exam paper."
+                          : "Top question crop + bottom card-free lined GoodNotes paper (best for dense MCQs)."}
+                      </p>
+                    </div>
+                  )}
 
                   <div>
                     <label className={`block text-[10px] font-medium mb-1 ${mutedCls}`}>

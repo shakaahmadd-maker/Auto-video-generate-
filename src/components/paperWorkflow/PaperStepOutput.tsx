@@ -4,6 +4,7 @@ import {
   CheckCircle2,
   Copy,
   Download,
+  FileText,
   Film,
   Image as ImageIcon,
   ListVideo,
@@ -93,6 +94,8 @@ export const PaperStepOutput: React.FC<PaperStepOutputProps> = ({
   const [selectedVideoId, setSelectedVideoId] = useState<string | null>(null);
   const [copiedChapters, setCopiedChapters] = useState(false);
   const [openingEditor, setOpeningEditor] = useState(false);
+  const [downloadingSolvedPdf, setDownloadingSolvedPdf] = useState(false);
+  const [solvedPdfError, setSolvedPdfError] = useState<string | null>(null);
 
   useEffect(() => {
     if (spotlightCandidates.length === 0) {
@@ -149,6 +152,49 @@ export const PaperStepOutput: React.FC<PaperStepOutputProps> = ({
     }
   };
 
+  const canExportSolvedPdf = Boolean(
+    liveJob && liveJob.paper_id && liveJob.completed_items > 0
+  );
+
+  const handleDownloadSolvedPdf = async () => {
+    if (!liveJob?.job_id || downloadingSolvedPdf) return;
+    setDownloadingSolvedPdf(true);
+    setSolvedPdfError(null);
+    try {
+      const res = await fetch(
+        `/api/paper-jobs/${encodeURIComponent(liveJob.job_id)}/export-solved-pdf`,
+        { method: "POST" }
+      );
+      if (!res.ok) {
+        const errBody = await res.json().catch(() => ({}));
+        throw new Error(
+          errBody.error || `Failed to export Solved PDF (HTTP ${res.status})`
+        );
+      }
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      const slug =
+        (liveJob.title || "solved-paper")
+          .toLowerCase()
+          .replace(/[^a-z0-9]+/g, "-")
+          .replace(/^-+|-+$/g, "")
+          .slice(0, 64) || "solved-paper";
+      a.href = url;
+      a.download = `${slug}-solved.pdf`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 5000);
+    } catch (err) {
+      setSolvedPdfError(
+        err instanceof Error ? err.message : "Could not export Solved PDF."
+      );
+    } finally {
+      setDownloadingSolvedPdf(false);
+    }
+  };
+
   const panelCls = isLight
     ? "bg-white border-slate-200 text-slate-900"
     : "bg-[#11151E] border-slate-800 text-slate-100";
@@ -178,7 +224,22 @@ export const PaperStepOutput: React.FC<PaperStepOutputProps> = ({
             </h2>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            {canExportSolvedPdf && (
+              <button
+                type="button"
+                onClick={() => void handleDownloadSolvedPdf()}
+                disabled={downloadingSolvedPdf}
+                className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-60 text-white text-xs font-semibold inline-flex items-center gap-1.5"
+              >
+                {downloadingSolvedPdf ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <FileText className="w-3.5 h-3.5" />
+                )}
+                {downloadingSolvedPdf ? "Building PDF..." : "Download Solved PDF"}
+              </button>
+            )}
             <button
               type="button"
               onClick={onGoToRenderStep}
@@ -196,6 +257,12 @@ export const PaperStepOutput: React.FC<PaperStepOutputProps> = ({
             </button>
           </div>
         </div>
+
+        {solvedPdfError && (
+          <div className="mx-4 mt-3 rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-400">
+            {solvedPdfError}
+          </div>
+        )}
 
         {!activeSpotlight ? (
           <div className="p-8 text-center space-y-2">
