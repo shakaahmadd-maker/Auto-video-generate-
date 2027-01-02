@@ -23,10 +23,10 @@
  */
 import {
   getInkPaletteConfig,
-  getWritingStyleConfig,
   type InkPaletteId,
   type WritingStyleId,
 } from "./src/data/examBoards";
+import { resolvePaperHandwritingTypography } from "./serverHandwritingFonts";
 
 export type ViralPencilTone = "black" | "blue" | "orange" | "purple" | "green";
 
@@ -303,7 +303,7 @@ export function buildViralPaperHtml(opts: BuildViralPaperHtmlOptions): string {
     defaultDurationMs: estimateBeatMs(b),
   }));
 
-  const writingCfg = opts.writingStyle ? getWritingStyleConfig(opts.writingStyle) : null;
+  const typo = resolvePaperHandwritingTypography(opts.writingStyle || "student", opts.isRtl);
   const inkCfg = opts.inkPalette ? getInkPaletteConfig(opts.inkPalette) : null;
   const fullHeader = opts.examBoardBadge
     ? `${opts.questionHeader || opts.paperTitle || "Problem"} · ${opts.examBoardBadge}`
@@ -325,14 +325,14 @@ export function buildViralPaperHtml(opts: BuildViralPaperHtmlOptions): string {
     beats: compiledBeats,
   };
 
-  const handFont = opts.isRtl
-    ? "'Amiri', 'Noto Naskh Arabic', Georgia, serif"
-    : writingCfg?.fontFamily || "'Caveat', 'Kalam', 'Segoe Print', 'Bradley Hand', cursive";
-  const extraFontLink = writingCfg?.googleFontsCssUrl
-    ? `<link href="${writingCfg.googleFontsCssUrl}" rel="stylesheet" />`
+  const handFont = typo.fontFamily;
+  const offlineFontStyle = typo.offlineFontFaceCss
+    ? `<style id="offline-handwriting-fonts">${typo.offlineFontFaceCss}</style>`
     : "";
+  const extraFontLink = typo.googleFontsLinkHtml;
   const baseBg = inkCfg?.isDark ? "#0F172A" : inkCfg?.boardBg || "#F6F4EC";
   const baseInk = inkCfg?.coreInk || "#1E293B";
+  const veilBg = inkCfg?.isDark ? "#0F172A" : "#FAF8F4";
 
   return `<!DOCTYPE html>
 <html lang="${opts.isRtl ? "ar" : "en"}" dir="${opts.isRtl ? "rtl" : "ltr"}">
@@ -340,10 +340,9 @@ export function buildViralPaperHtml(opts: BuildViralPaperHtmlOptions): string {
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
 <title>${escapeHtml(opts.paperTitle || "Viral Taped-Paper Lesson")}</title>
+${offlineFontStyle}
 ${extraFontLink}
 <style>
-  @import url('https://fonts.googleapis.com/css2?family=Caveat:wght@500;600;700&family=IBM+Plex+Mono:wght@500;600&family=Source+Serif+4:ital,wght@0,500;0,600;1,500&display=swap');
-
   * { box-sizing: border-box; margin: 0; padding: 0; }
   html, body {
     width: 100%;
@@ -351,7 +350,7 @@ ${extraFontLink}
     overflow: hidden;
     background: ${baseBg};
     color: ${baseInk};
-    font-family: 'Source Serif 4', Georgia, serif;
+    font-family: Georgia, 'Times New Roman', serif;
     -webkit-font-smoothing: antialiased;
   }
 
@@ -608,22 +607,41 @@ ${extraFontLink}
     display: flex;
     flex-direction: column;
     justify-content: flex-start;
-    gap: ${isVertical ? "8px" : "10px"};
-    padding: ${isVertical ? "4px 10px" : "10px 8px"};
+    gap: ${isVertical ? "14px" : "16px"};
+    padding: ${isVertical ? "6px 12px" : "12px 10px"};
     overflow: hidden;
   }
+
+  #working-lines {
+    display: flex;
+    flex-direction: column;
+    gap: ${isVertical ? "12px" : "15px"};
+  }
+
+  .hw-tok {
+    display: inline-block;
+    opacity: 0;
+    clip-path: inset(0 100% 0 0);
+    will-change: opacity, clip-path;
+  }
+  .hw-sp { white-space: pre-wrap; }
 
   .work-line {
     position: relative;
     font-family: ${handFont};
-    font-size: ${isVertical ? "28px" : "30px"};
-    font-weight: 600;
-    line-height: 1.28;
+    font-size: ${isVertical ? `${Math.round(26 * typo.sizeMultiplier)}px` : `${Math.round(28 * typo.sizeMultiplier)}px`};
+    font-weight: ${Math.max(400, typo.fontWeight)};
+    letter-spacing: ${typo.letterSpacing};
+    line-height: ${typo.lineHeight};
     opacity: 0;
-    clip-path: inset(0 100% 0 0);
-    will-change: opacity, clip-path, transform;
+    will-change: opacity, transform;
     width: fit-content;
     max-width: 100%;
+  }
+  .work-line.is-new-part {
+    margin-top: 12px;
+    padding-top: 10px;
+    border-top: 1px dashed rgba(148, 163, 184, 0.45);
   }
 
   .work-line.tone-black  { color: #1E293B; }
@@ -633,47 +651,55 @@ ${extraFontLink}
   .work-line.tone-green  { color: #15803D; }
 
   .work-line.circled {
-    padding: 2px 14px;
+    padding: 3px 16px;
     border: 2.2px solid #C2410C;
     border-radius: 999px;
     background: rgba(234, 88, 12, 0.05);
   }
 
   .work-line.answer-box {
-    margin-top: 6px;
-    padding: 8px 20px;
+    margin-top: 14px;
+    padding: 10px 22px;
     border: 2.6px solid #15803D;
     border-radius: 10px;
     background: rgba(34, 197, 94, 0.14);
     color: #14532D;
-    font-size: ${isVertical ? "33px" : "34px"};
+    font-size: ${isVertical ? `${Math.round(30 * typo.sizeMultiplier)}px` : `${Math.round(31 * typo.sizeMultiplier)}px`};
     font-weight: 700;
     box-shadow: 0 4px 14px rgba(21, 128, 61, 0.15);
   }
 
   /* Takeaway summary block (Phase 4) */
   #takeaway-box {
-    margin-top: 4px;
+    margin-top: 12px;
     opacity: 0;
     will-change: opacity;
   }
   .takeaway-heading {
     font-family: ${handFont};
-    font-size: ${isVertical ? "25px" : "26px"};
+    font-size: ${isVertical ? `${Math.round(23 * typo.sizeMultiplier)}px` : `${Math.round(24 * typo.sizeMultiplier)}px`};
     font-weight: 700;
     color: #C2410C;
-    margin-bottom: 4px;
+    margin-bottom: 6px;
     text-decoration: underline;
     text-decoration-color: rgba(194, 65, 12, 0.45);
   }
   .takeaway-item {
     font-family: ${handFont};
-    font-size: ${isVertical ? "23px" : "24px"};
-    line-height: 1.3;
+    font-size: ${isVertical ? `${Math.round(21 * typo.sizeMultiplier)}px` : `${Math.round(22 * typo.sizeMultiplier)}px`};
+    line-height: ${typo.lineHeight};
     color: #1E293B;
-    margin-bottom: 3px;
+    margin-bottom: 8px;
     opacity: 0;
-    clip-path: inset(0 100% 0 0);
+  }
+  #paper-crossfade-veil {
+    position: fixed;
+    inset: 0;
+    background: ${veilBg};
+    z-index: 120;
+    pointer-events: none;
+    opacity: 0;
+    will-change: opacity;
   }
 
   /* Math typography helpers */
@@ -785,6 +811,7 @@ ${extraFontLink}
       <rect x="161" y="-8.5" width="14" height="17" rx="4" fill="#E2E8F0" stroke="#94A3B8" stroke-width="0.7" />
     </g>
   </svg>
+  <div id="paper-crossfade-veil"></div>
 </div>
 
 <script>
@@ -1407,21 +1434,99 @@ ${extraFontLink}
     });
   }
 
-  // 4. Create Handwritten Working Lines & Takeaway Items
+  // 4. Create Handwritten Working Lines & Takeaway Items (with sequential line-by-line token reveal!)
+  function prepareViralSequentialReveal(containerEl) {
+    const tokens = [];
+    const origNodes = Array.from(containerEl.childNodes);
+    const frag = document.createDocumentFragment();
+    function wrapText(str) {
+      const parts = str.split(/(\\s+)/);
+      for (let i = 0; i < parts.length; i++) {
+        const part = parts[i];
+        if (!part) continue;
+        if (/^\\s+$/.test(part)) {
+          const sp = document.createElement("span");
+          sp.className = "hw-sp";
+          sp.textContent = part;
+          frag.appendChild(sp);
+        } else {
+          const tk = document.createElement("span");
+          tk.className = "hw-tok";
+          tk.textContent = part;
+          frag.appendChild(tk);
+          tokens.push({ el: tk, weight: Math.max(1.2, part.length) });
+        }
+      }
+    }
+    for (let i = 0; i < origNodes.length; i++) {
+      const nd = origNodes[i];
+      if (nd.nodeType === 3) {
+        wrapText(nd.textContent || "");
+      } else if (nd.nodeType === 1) {
+        const tk = document.createElement("span");
+        tk.className = "hw-tok";
+        tk.appendChild(nd);
+        frag.appendChild(tk);
+        tokens.push({ el: tk, weight: Math.max(2.0, (tk.textContent || "").length * 1.15) });
+      }
+    }
+    containerEl.innerHTML = "";
+    containerEl.appendChild(frag);
+    const totalW = tokens.reduce((a, t) => a + t.weight, 0) || 1;
+    let acc = 0;
+    for (let i = 0; i < tokens.length; i++) {
+      tokens[i].w0 = acc / totalW;
+      acc += tokens[i].weight;
+      tokens[i].w1 = acc / totalW;
+    }
+    return { tokens };
+  }
+
+  function applyViralSequentialReveal(seq, progress, isRtl) {
+    if (!seq || !seq.tokens || seq.tokens.length === 0) return null;
+    const p = clamp01(progress);
+    let active = null;
+    for (let i = 0; i < seq.tokens.length; i++) {
+      const tk = seq.tokens[i];
+      if (p <= tk.w0) {
+        tk.el.style.opacity = "0";
+        tk.el.style.clipPath = isRtl ? "inset(0 0 0 100%)" : "inset(0 100% 0 0)";
+      } else if (p >= tk.w1) {
+        tk.el.style.opacity = "1";
+        tk.el.style.clipPath = "inset(0 0 0 0)";
+      } else {
+        const lp = (p - tk.w0) / Math.max(0.0001, tk.w1 - tk.w0);
+        const pct = ((1 - lp) * 100).toFixed(1) + "%";
+        tk.el.style.opacity = "1";
+        tk.el.style.clipPath = isRtl ? "inset(0 0 0 " + pct + ")" : "inset(0 " + pct + " 0 0)";
+        active = { el: tk.el, progress: lp };
+      }
+    }
+    return active;
+  }
+
   const workingLinesContainer = document.getElementById("working-lines");
   const workingLineEls = [];
+  let prevViralPart = "";
   DATA.beats.forEach((b, bIdx) => {
     (b.working_lines || []).forEach((wl, lineOrder) => {
       const div = document.createElement("div");
+      const mPart = String(wl.raw || "").trim().match(/^(\\([a-z]\\)(?:\\s*\\([ivx]+\\))?)/i);
+      const curPart = mPart ? mPart[1].replace(/\\s+/g, "").toLowerCase() : "";
+      const isNewPart = Boolean(curPart && prevViralPart && curPart !== prevViralPart && !wl.is_answer_box);
+      if (curPart) prevViralPart = curPart;
       div.className =
         "work-line tone-" +
         (wl.tone || "black") +
+        (isNewPart ? " is-new-part" : "") +
         (wl.circle_prefix ? " circled" : "") +
         (wl.is_answer_box ? " answer-box" : "");
       div.innerHTML = wl.html;
+      const seq = prepareViralSequentialReveal(div);
       workingLinesContainer.appendChild(div);
       workingLineEls.push({
         el: div,
+        seq,
         beatIdx: bIdx,
         lineOrder,
         totalInBeat: (b.working_lines || []).length,
@@ -1440,9 +1545,11 @@ ${extraFontLink}
       const div = document.createElement("div");
       div.className = "takeaway-item";
       div.innerHTML = (tIdx + 1) + ". " + tbHtml;
+      const seq = prepareViralSequentialReveal(div);
       takeawayList.appendChild(div);
       takeawayEls.push({
         el: div,
+        seq,
         beatIdx: bIdx,
         idxInBeat: tIdx,
         totalInBeat: (b.takeaway_bullets || []).length,
@@ -1733,18 +1840,19 @@ ${extraFontLink}
     workingLineEls.forEach((wl) => {
       const seg = SEGMENTS[wl.beatIdx];
       if (!seg) return;
-      const slice = seg.durMs / Math.max(1, wl.totalInBeat);
-      const lineStart = seg.startMs + wl.lineOrder * slice * 0.72;
-      const lp = clamp01((tMs - lineStart) / Math.max(550, slice * 0.78));
-      const elp = easeOutCubic(lp);
+      // Steady speech-matched window: 8% -> 88% of beat's real TTS duration
+      const activeDur = seg.durMs * 0.80;
+      const slice = activeDur / Math.max(1, wl.totalInBeat);
+      const lineStart = seg.startMs + seg.durMs * 0.08 + wl.lineOrder * slice;
+      const lp = clamp01((tMs - lineStart) / Math.max(450, slice * 0.94));
 
       if (wl.isAnswerBox) {
-        if (celebrateStartMs === Infinity) celebrateStartMs = lineStart + 420;
+        if (celebrateStartMs === Infinity) celebrateStartMs = lineStart + Math.round(slice * 0.75);
       }
 
       if (!wl.keepOnTakeaway && clearP > 0) {
         wl.el.style.opacity = String(Math.max(0, 1 - clearP));
-        wl.el.style.maxHeight = clearP > 0.95 ? "0px" : "80px";
+        wl.el.style.maxHeight = clearP > 0.95 ? "0px" : "120px";
         wl.el.style.margin = clearP > 0.95 ? "0px" : "";
         wl.el.style.padding = clearP > 0.95 ? "0px" : "";
         wl.el.style.borderWidth = clearP > 0.95 ? "0px" : "";
@@ -1755,18 +1863,22 @@ ${extraFontLink}
         wl.el.style.padding = "";
         wl.el.style.borderWidth = "";
       }
-      wl.el.style.clipPath = "inset(0 " + ((1 - elp) * 100).toFixed(1) + "% 0 0)";
+      const activeTok = applyViralSequentialReveal(wl.seq, lp, DATA.isRtl);
 
       if (wl.isAnswerBox && lp > 0.5) {
         answerBoxRect = wl.el.getBoundingClientRect();
       }
 
-      if (lp > 0.02 && lp < 0.98 && (wl.keepOnTakeaway || clearP < 0.3)) {
-        const r = wl.el.getBoundingClientRect();
-        pencilActive = true;
-        pencilTone = wl.tone || seg.beat.pencil_tone || "black";
-        pencilX = r.left + r.width * elp;
-        pencilY = r.top + r.height * 0.62 + Math.sin(elp * 26) * 3.5;
+      if (lp > 0.01 && lp < 0.99 && (wl.keepOnTakeaway || clearP < 0.3)) {
+        const targetEl = activeTok && activeTok.el ? activeTok.el : wl.el;
+        const tokP = activeTok ? activeTok.progress : lp;
+        const r = targetEl.getBoundingClientRect();
+        if (r.width > 1 && r.height > 1) {
+          pencilActive = true;
+          pencilTone = wl.tone || seg.beat.pencil_tone || "black";
+          pencilX = DATA.isRtl ? r.left + r.width * (1 - tokP) : r.left + r.width * tokP;
+          pencilY = r.top + r.height * 0.62 + Math.sin(lp * 28) * 3.2;
+        }
       }
     });
 
@@ -1778,18 +1890,22 @@ ${extraFontLink}
       takeawayEls.forEach((te) => {
         const seg = SEGMENTS[te.beatIdx];
         if (!seg) return;
-        const slice = seg.durMs / Math.max(1, te.totalInBeat);
-        const start = seg.startMs + te.idxInBeat * slice * 0.65;
-        const p = clamp01((tMs - start) / Math.max(550, slice * 0.75));
-        const ep = easeOutCubic(p);
+        const activeDur = seg.durMs * 0.80;
+        const slice = activeDur / Math.max(1, te.totalInBeat);
+        const start = seg.startMs + seg.durMs * 0.08 + te.idxInBeat * slice;
+        const p = clamp01((tMs - start) / Math.max(450, slice * 0.92));
         te.el.style.opacity = p > 0 ? "1" : "0";
-        te.el.style.clipPath = "inset(0 " + ((1 - ep) * 100).toFixed(1) + "% 0 0)";
-        if (p > 0.02 && p < 0.98) {
-          const r = te.el.getBoundingClientRect();
-          pencilActive = true;
-          pencilTone = "black";
-          pencilX = r.left + r.width * ep;
-          pencilY = r.top + r.height * 0.62 + Math.sin(ep * 24) * 3;
+        const activeTok = applyViralSequentialReveal(te.seq, p, DATA.isRtl);
+        if (p > 0.01 && p < 0.99) {
+          const targetEl = activeTok && activeTok.el ? activeTok.el : te.el;
+          const tokP = activeTok ? activeTok.progress : p;
+          const r = targetEl.getBoundingClientRect();
+          if (r.width > 1 && r.height > 1) {
+            pencilActive = true;
+            pencilTone = "black";
+            pencilX = DATA.isRtl ? r.left + r.width * (1 - tokP) : r.left + r.width * tokP;
+            pencilY = r.top + r.height * 0.62 + Math.sin(p * 24) * 3;
+          }
         }
       });
     }
@@ -1820,6 +1936,21 @@ ${extraFontLink}
       pencilEl.style.transform = "translate(" + pencilX.toFixed(1) + "px, " + pencilY.toFixed(1) + "px)";
     } else {
       pencilEl.style.opacity = "0";
+    }
+
+    // I. Smooth 450ms Warm-Paper Crossfade Veil at Clip Entry & Exit
+    const veilEl = document.getElementById("paper-crossfade-veil");
+    if (veilEl) {
+      const total = window.__TOTAL_DURATION_MS__ || 15000;
+      const FADE_MS = 450;
+      let vOp = 0;
+      if (tMs < FADE_MS) {
+        vOp = 0.94 * (1 - easeOutCubic(tMs / FADE_MS));
+      } else if (total > 1800 && tMs > total - FADE_MS) {
+        const pOut = clamp01((tMs - (total - FADE_MS)) / FADE_MS);
+        vOp = 0.94 * pOut * pOut;
+      }
+      veilEl.style.opacity = vOp > 0.004 ? vOp.toFixed(3) : "0";
     }
   }
 

@@ -54,13 +54,20 @@ import {
   type ViralSubjectGraphic,
   type ViralWorkingLine,
 } from "./viralPaperHtmlBuilder.ts";
+import {
+  buildSpokenExaminerNoteLine,
+  computeHumanTutorPausesSec,
+  normalizeTutorSpeechForTts,
+} from "./serverTutorSpeech.ts";
 
-const VIRAL_PLANNER_SYSTEM_INSTRUCTION = `You are a master educator and viral visual storyboard director creating "Taped-Paper & Color-Pencil" educational explainer videos across ALL subjects (Mathematics, Physics, Chemistry, Biology, Economics, Computer Science, History, Literature, Languages).
+const VIRAL_PLANNER_SYSTEM_INSTRUCTION = `You are a warm, unhurried master classroom tutor creating "Taped-Paper & Color-Pencil" educational explainer videos across ALL subjects (Mathematics, Physics, Chemistry, Biology, Economics, Computer Science, History, Literature, Languages).
 
-TEACHING METHOD — ALWAYS FOLLOW THESE 4 PHASES IN ORDER:
-1. "understand" (1-2 beats): Unpack what the problem/topic gives and asks. Provide 2-4 exact short substrings from the question text in question_highlights (underline or circle with blue/orange/purple pencil) and a punchy 1-line hook_text revealing the core intuition.
+TEACHING METHOD — ALWAYS FOLLOW THESE 4 HUMAN-TUTOR PHASES IN ORDER:
+1. "understand" (1-2 beats — READ QUESTION LINE BY LINE + HINTS, NO WRITING SOLUTIONS YET): Read the printed problem calmly line by line, point out given numbers, units, command words, and helpful exam hints ("notice it says constant speed", "convert kPa to Pa"). Provide 2-4 exact short substrings from the question text in question_highlights (underline or circle with blue/orange/purple pencil) and a clear 1-line hook_text revealing the core intuition.
 2. "plan" (1-2 beats): Present a crisp 2-4 step Strategy Checklist ("plan_steps", each 4-9 words, clear action verbs). Reveal them via reveal_plan_steps (0-based indices).
-3. "solve" (3-6 beats): Teach visually by building a native subject_graphic stroke-by-stroke while writing concise color-coded working_lines underneath!
+3. "solve" (4-8 atomic beats — 1 CALCULATION STEP PER BEAT): Teach visually by building a native subject_graphic stroke-by-stroke while writing ONE detailed calculation step per beat underneath!
+   - NEVER skip intermediate math steps! Show formula recall -> substitution with explicit SI unit conversions -> intermediate arithmetic (e.g. 17^2 = 289, 460 x 289 = 132940) -> final rounded answer to correct significant figures.
+   - Match spoken_narration 1-to-1 with ONLY what is written or drawn in THAT beat so writing never races ahead of speech!
    - Pick the BEST subject_graphic.kind for the subject:
      * "coordinate_graph" (Math, Calculus, Algebra, Functions, Economics supply/demand): curves (smooth/dashed), shaded_regions (e.g. I1, I2), labeled points with project_x/project_y & tick labels, curly braces, optional highlight_rect. All coordinates are normalized 0..100 (x left->right, y bottom->top).
      * "geometric_figure" (Geometry, Trig, Vectors): vertices as nodes (shape "point" or "circle"), segments/arrows as edges, shaded polygons as shaded_regions.
@@ -720,7 +727,9 @@ async function generateViralPlannerScene(
     beats: cleanBeats,
   });
 
-  const narrationBeats = cleanBeats.map((b) => b.spoken_narration);
+  const narrationBeats = cleanBeats.map((b) =>
+    normalizeTutorSpeechForTts(b.spoken_narration, opts.narrationLanguage)
+  );
   const joinedNarration = narrationBeats.join(" ");
   const title =
     typeof parsed.title === "string" && parsed.title.trim()
@@ -1574,45 +1583,55 @@ YOUR TASK:
 6. Extract up to 30 distinct numbered questions in logical paper order so full past papers (e.g. Q1 to Q24) are covered completely. If a document has only 1 long problem, return 1 question.
 7. Return strictly valid JSON matching the schema.`;
 
-const DIRECT_PDF_SOLVER_SYSTEM_INSTRUCTION = `You are a beloved master tutor recording a crystal-clear Split-Screen Video Solution (Top: Cropped Exam Question, Bottom: Clean Solution Whiteboard)!
+const DIRECT_PDF_SOLVER_SYSTEM_INSTRUCTION = `You are a warm, unhurried, genuine human master tutor recording a crystal-clear Split-Screen Video Solution (Left/Top: Exam Question Paper, Right/Bottom: Ruled Notebook Paper)!
 
 You are given an image containing ONLY the single target exam question (cropped cleanly from the exam paper) and that single question's text.
-Your output drives a synchronized Split-Screen video engine where:
-- The TOP 46% displays the cropped question image with translucent highlight boxes over key numbers/phrases.
-- The BOTTOM 54% displays your sequential math working steps in a clean vertical flex stack (NEVER hardcoded x/y coordinates).
-- Each beat's highlight boxes and working steps animate 1:1 in sync with that beat's spoken narration.
+Your output drives a frame-locked video engine where EVERY beat's highlight sweep, SVG diagram stroke, and handwritten line is synchronized 1-to-1 with THAT beat's spoken audio duration.
 
-CRITICAL ACCURACY, CONTEXT-SYNC & COORDINATE RULES:
+CRITICAL HUMAN-TUTOR PACING, ACCURACY & SYNC RULES:
 1. STRICT IMAGE & QUESTION CONTEXT SYNC (NEVER DRIFT OR HALLUCINATE):
    - Solve ONLY the single target question shown in the attached cropped image and question text.
-   - NEVER solve a different question, NEVER substitute a generic linear equation when the image shows a pie chart / fuel gauge / geometry diagram / fraction / word problem!
-   - Always fill "question_summary" with ONE exact sentence restating what the attached cropped image actually asks (including its real topic and key numbers).
+   - Always fill "question_summary" with ONE exact sentence restating what the attached cropped image actually asks.
    - Always fill "verification_scratchpad" FIRST with your complete double-checked math, arithmetic, units, signs, and sub-parts (a), (b), (c).
-   - **GAUGES, DIALS, SCALES & GRAPHS:** Count EVERY tick mark and EVERY interval/gap individually from start to end inside "verification_scratchpad" (e.g., "empty -> tick 1 -> tick 2 -> tick 3 -> tick 4 (needle) -> tick 5 -> full = 6 intervals, so needle is at 4/6 = 2/3, NOT 4/5!").
+   - **GAUGES, DIALS, SCALES & GRAPHS:** Count EVERY tick mark and interval individually inside "verification_scratchpad".
    - **PIE CHARTS, TABLES & DIAGRAMS:** Read EVERY sector label, angle, fraction, or table entry directly from the cropped image before writing any arithmetic.
 
-2. NORMALIZED HIGHLIGHT BOUNDING BOXES (TOP-LEFT ORIGIN, 0.0 TO 1.0 RELATIVE TO THE CROPPED IMAGE):
-   - Every item in "highlights" MUST use a single **top-left origin** (x = 0.0 left edge, y = 0.0 top edge of the CROPPED question image; x = 1.0 right edge, y = 1.0 bottom edge).
-   - Format each highlight strictly as normalized floats between 0.0 and 1.0:
-     { "x": 0.12, "y": 0.18, "width": 0.34, "height": 0.09, "tone": "yellow" }
-   - Keep every box tightly around the real key phrase, given number, or diagram feature INSIDE the cropped question image (never in empty margins or below y = 0.94).
+2. EXACT SINGLE-LINE PRINTED TEXT HIGHLIGHTS (TOP-LEFT ORIGIN, 0.0 TO 1.0 RELATIVE TO CROPPED IMAGE):
+   - Every item in "highlights" MUST target ONE single printed text line or key value (height strictly 0.022..0.038, NEVER tall boxes crossing table borders or blank spaces) with its exact verbatim "phrase".
+   - Format: { "x": 0.10, "y": 0.14, "width": 0.62, "height": 0.028, "tone": "yellow", "phrase": "constant acceleration" }
 
-3. SEQUENTIAL VERTICAL-FLOW STEPS (NO HARDCODED X/Y):
-   - Populate "steps" as a clean ordered array of strings (3 to 8 concise, legible math lines — 1 idea per line).
+3. DETAILED STEP-BY-STEP WORKING (NEVER SKIP INTERMEDIATE MATH!):
+   - Populate "steps" as a clean ordered array of strings (4 to 12 legible math lines — strictly 1 atomic thought or calculation stage per line!).
+   - For EVERY calculation, ALWAYS show explicit intermediate stages on separate lines:
+     1) Formula recall (e.g., "(b)(ii) E_k = 1/2 m v²")
+     2) Explicit unit conversions & substitution (e.g., "m = 920 kg, v = 17 m s⁻¹  =>  E_k = 1/2 × 920 × 17²")
+     3) Intermediate arithmetic (e.g., "17² = 289, so E_k = 460 × 289 = 132,940 J")
+     4) Final rounded answer to correct significant figures (e.g., "E_k = 1.3 × 10⁵ J (2 s.f.)")
    - Use clean Unicode math (², ³, √, π, ×, ÷, ±, ≈, ≤, ≥, ≠, °, θ, →, ½). NEVER output raw LaTeX like \\frac or $.
-   - Put the verified final result cleanly in "final_answer" (e.g., "35°", "x = 7", "150 litres").
+   - Put the verified final result cleanly in "final_answer".
 
-4. BEAT-BY-BEAT STRUCTURE (3 to 8 beats total):
-   - Beat 1 ("intro"): Explain clearly what the cropped question asks in the requested Narration Language, reference 1 to 3 "highlight_indices" (0-based indices into "highlights") to illuminate key given values on the cropped image, leave "step_indices" EMPTY on Beat 1 when Explain-Question-First is ON, and transition warmly into solving.
-   - Working beats ("working"): Reveal 1 or 2 consecutive indices from "steps" via "step_indices" per beat (and optional "highlight_indices" pointing back to a diagram feature).
-   - Final beat ("answer"): Reveal the concluding step (if any) and state the verified "final_answer" clearly.
+4. HUMAN-TUTOR 5-STAGE BEAT STRUCTURE (5 to 14 beats total):
+   - **Stage A — Line-by-Line Reading & Tutor Hints (Beats 1–2, kind: "intro" / "read_line")**:
+     * Leave "step_indices" EMPTY! Do NOT start writing solutions yet!
+     * Read the printed question carefully line by line in natural teacher voice, illuminating 1–2 printed text lines per beat via "highlight_indices", and share helpful tutor hints (e.g., "Notice it says 'constant speed' — that immediately tells us acceleration is zero", "Watch out for kilopascals — we will need to convert to pascals").
+     * End the last reading beat warmly before picking up the pen (e.g., "Now let's take a breath and work through this step by step.").
+   - **Stage B — Live Diagram / Graph / Table Drawing (kind: "diagram", when applicable)**:
+     * Whenever a part asks to draw, plot, sketch, or tick on a figure/graph/table, emit concrete "diagram_cues" in green/red tutor ink while explaining what you are drawing.
+   - **Stage C — Atomic Working Beats (kind: "working")**:
+     * STRICT 1-TO-1 SPEECH-TO-INK SYNC: Reveal STRICTLY 1 index (at most 1 short step) in "step_indices" per working beat! NEVER cram 2 or 3 equations into a single beat!
+     * Your "spoken_narration" for that beat MUST talk through THAT EXACT single equation, substitution, or arithmetic step aloud so the pen writes at the exact pace of your voice—results must NEVER appear before you speak them!
+   - **Stage D — Final Answer Beat (kind: "answer")**:
+     * Clearly confirm the verified "final_answer" with units and significant figures.
+   - **Stage E — Spoken Examiner Note Beat (kind: "examiner_note", MANDATORY whenever examiner_trap is non-empty)**:
+     * Leave "step_indices" EMPTY and warmly read the bottom Examiner Note ("examiner_trap") aloud so the student hears the warning tip clearly before moving on!
 
 5. SPOKEN NARRATION RULES:
-   - Each beat's "spoken_narration" must be 1–2 calm, clear tutor sentences (~12 to 36 words) explaining ONLY what is highlighted or revealed in THAT beat.
-   - Spell out math naturally in speech. If Arabic script or Arabic letters appear, include accurate full Arabic Tashkeel (حركات).
+   - Speak like a patient, encouraging human tutor (1–2 natural sentences, ~14 to 34 words per beat).
+   - Write sub-parts cleanly in spoken words so TTS pronounces them smoothly: write "part b, one" instead of "part bi", "part b, two" instead of "part bii", "part b, four" instead of "part biv".
+   - Spell out math & units naturally in speech. If Arabic script appears, include accurate full Arabic Tashkeel (حركات).
    - NO markdown (*, #, backticks), NO stage directions ([pause]), NO speaker labels.
 
-6. Return strictly valid JSON matching the exact schema ("question_number", "question_summary", "steps", "final_answer", "highlights", "beats").`;
+6. Return strictly valid JSON matching the exact schema.`;
 
 const REAL_PAPER_TUTOR_SYSTEM_INSTRUCTION = `You are a patient, beloved master tutor solving an exam/homework paper live on real lined paper with a fountain/ballpoint pen.
 
@@ -1627,12 +1646,13 @@ CRITICAL ACCURACY & TEACHING RULES:
    - "verification_scratchpad" is NEVER shown or spoken aloud.
    - Because you verified everything privately first, NEVER stumble, contradict yourself, or say "wait, let me re-evaluate" or "actually" in spoken_narration! Every spoken beat must sound confident, calm, warm, and crystal clear.
 
-2. BEAT-BY-BEAT STRUCTURE (4 to 10 beats total):
-   - Break the solution into logical teaching beats in natural solving order:
-     * **Beat 1 ("question" — EXPLAIN & HIGHLIGHT THE QUESTION FIRST):**
-       - When Explain-Question-First mode is enabled: FIRST explain clearly what the question is asking in friendly, plain tutor language (in the requested Narration Language), point out every key given value, condition, and required unit, and populate "question_highlights" with 2 to 5 EXACT verbatim substrings copied directly from the printed Full Question text (numbers, keywords, conditions, required units) so the live yellow marker sweeps smoothly over those words as you speak!
-       - End Beat 1's "spoken_narration" with a natural transition phrase into solving in the requested Narration Language (e.g., "Now, let's start solving it step by step." in English, or the natural equivalent in Arabic, Urdu, Hindi, Spanish, French, etc.).
-       - Leave "handwriting_lines" EMPTY on Beat 1 (and omit "heading") so the student watches the printed question get explained & highlighted FIRST before Step 1 starts writing on Beat 2!
+2. FULL HUMAN-TUTOR BEAT STRUCTURE (5 to 12 unhurried beats total):
+   - Break the solution into logical, unhurried teaching beats in natural solving order:
+     * **Beat 1–2 ("question" — LINE-BY-LINE READING & TUTOR HINTS FIRST, NO WRITING YET):**
+       - Calmly read the printed question line by line, explain what it asks in friendly plain tutor language, point out key given values, unit traps, and exam strategy hints while NOT writing working steps yet.
+       - Populate "question_highlights" with 2 to 6 EXACT verbatim substrings copied directly from the printed Full Question text (numbers, keywords, conditions, required units) so the live yellow marker sweeps smoothly over those exact text lines as you speak!
+       - End the reading phase with a calm transition into solving (e.g., "Now let's take a breath and work through this step by step.").
+       - Leave "handwriting_lines" EMPTY on question-reading beats (and omit "heading") so the student watches the printed question get read & highlighted FIRST before Step 1 starts writing!
      * Optional Figure Beat ("figure_intro" or "figure_annotate"):
        - If a CROPPED PAPER SCREENSHOT image is provided, inspect the image carefully! Add 1-2 "figure_annotate" beats where the pen marks, circles, traces, arrows, or labels directly ON TOP of the exam figure using exact 0..100 percentage coordinates (x=0 left edge of image, x=100 right edge of image, y=0 top edge of image, y=100 bottom edge of image).
        - Keep "figure_annotate" beats clean: put ONLY the figure annotations (and optional 1 short conclusion line) in that beat so the camera stays smoothly framed on the figure while marking it!
@@ -1640,20 +1660,22 @@ CRITICAL ACCURACY & TEACHING RULES:
      * Optional Geometric Construction Beat ("geometry_draw"):
        - Whenever the question asks the student to CONSTRUCT or DRAW a figure using ruler and compasses (e.g., construct triangle ABC, perpendicular bisector, locus, angle bisector) OR involves geometry with no cropped image, ALWAYS include 1-2 "geometry_draw" beats with real "construction_steps" on the 640x340 drafting board (x in 40..600, y in 30..310) — EVEN IF a baseline image was cropped!
        - Draw the actual baseline (\`line\`), real compass arcs (\`arc\` with \`"compass_tick": true\`), intersection vertex (\`dot\`), connecting sides (\`line\`), and measured angle arc (\`angle\`) so the student watches the real geometric construction happen live!
-     * Working Steps ("step" / "equation"):
-       - Write each algebraic, arithmetic, or logical step cleanly in "handwriting_lines" (1 to 3 concise lines per beat, max ~60 characters per line).
-       - NEVER duplicate the beat's "heading" inside "handwriting_lines" (e.g., do NOT write heading "(a) Line of Symmetry" and then line "(a) Line of symmetry:"), and NEVER output a beat with ONLY a heading and no working/annotation!
+     * Detailed Working Steps ("step" / "equation" — 1 ATOMIC STEP PER BEAT):
+       - Write ONE atomic calculation or reasoning step per beat in "handwriting_lines" (1 to 2 crisp lines per beat, max ~60 characters per line) so writing speed stays 100% locked to your voice — NEVER dump 3 equations at once or jump straight to the final result!
+       - Always show FULL detailed intermediate math: (1) state & rearrange the formula, (2) convert units to SI & substitute numbers explicitly, (3) show intermediate numerator/denominator or unrounded value, (4) round to appropriate significant figures with units.
+       - NEVER duplicate the beat's "heading" inside "handwriting_lines", and NEVER output a beat with ONLY a heading and no working/annotation!
        - Use crisp Unicode math notation: ², ³, √, π, ×, ÷, ±, ≈, ≤, ≥, ≠, °, θ, Δ, →. Simple numeric fractions like \`7/13\` or \`15/100\` are automatically formatted neatly as stacked handwritten fractions. NEVER output raw LaTeX like \\frac or $.
        - Use tone "ink" (classic blue ink) for normal working, "accent" (red ink) for key formulas, "muted" (slate) for short side notes, and "answer" (green ink) for verified results.
        - Keep "underline": false on normal steps! ONLY set "underline": true sparingly on at most ONE final sub-part answer line when you genuinely want it underlined.
      * Final Answer Beat ("answer"):
        - Summarize and clearly state the final verified answer(s) in "handwriting_lines" with tone "answer" and \`underline: false\` (the engine automatically frames this beat in a clean green answer box!).
+       - Optionally add a closing tutor takeaway/examiner-tip line with tone "muted" and ALWAYS read that examiner tip aloud clearly before ending.
 
 3. SPOKEN NARRATION RULES (for each beat's "spoken_narration"):
    - Write natural, unhurried, human tutor speech in the requested Narration Language: 1 to 2 clear sentences (~14 to 36 words per beat) that directly explain ONLY what is being highlighted, written, or drawn in THAT beat!
-   - For Beat 1 (when explaining the question first), clearly explain what the question is asking while highlighting the key given phrases, and end with a warm transition into solving (e.g., "Now, let's start solving it step by step." in English, or the natural equivalent in the chosen Narration Language).
+   - Write sub-parts cleanly in spoken words so TTS pronounces them naturally: write "part b, one" instead of "part bi", "part b, two" instead of "part bii", "part b, four" instead of "part biv".
    - Because the highlighter and pen move during that exact beat's audio, the narration and visual actions MUST match each other 1-to-1.
-   - Spell out math naturally in speech (e.g., "five r plus ten s", not "5r+10s").
+   - Spell out math & SI units naturally in speech (e.g., "five r plus ten s", "kilograms per cubic meter", not "5r+10s").
    - Whenever Arabic words or Arabic letters appear (whether the Narration Language is Arabic or another language mentioning Arabic terms/letters), ALWAYS write them in real Arabic script with accurate Tashkeel / Harakat (فَتْحَة، ضَمَّة، كَسْرَة، سُكُون، شَدَّة) so TTS pronounces them smoothly and natively.
    - NO markdown (*, #, backticks), NO stage directions ([pause]), NO speaker labels.
 
@@ -2829,7 +2851,10 @@ async function createServer() {
         ? req.body.beats
             .map((b: unknown) => (typeof b === "string" ? b.trim() : ""))
             .filter((b: string) => b.length > 0)
-            .slice(0, 14)
+            .slice(0, 18)
+        : [];
+      const rawBeatKinds: string[] = Array.isArray(req.body?.beat_kinds)
+        ? req.body.beat_kinds.map((k: unknown) => String(k || "working"))
         : [];
       const voiceRaw = typeof req.body?.voice === "string" ? req.body.voice.trim() : "Kore";
       const validVoices = new Set(["Kore", "Puck", "Charon", "Fenrir", "Zephyr"]);
@@ -2946,15 +2971,20 @@ async function createServer() {
         return Buffer.from(audio.data, "base64");
       };
 
-      // Beat-by-beat mode: synthesize each beat with the SAME locked persona & exact measured ms timings!
+      // Beat-by-beat mode: synthesize each beat with normalized STEM/Roman pronunciation & human-tutor pauses!
       if (rawBeats.length >= 2) {
+        const normalizedBeats = rawBeats.map((seg: string) =>
+          normalizeTutorSpeechForTts(seg, narrationLanguage)
+        );
+        const inferredKinds = normalizedBeats.map((_: string, i: number) =>
+          rawBeatKinds[i] || (i === 0 ? "read_line" : i === normalizedBeats.length - 1 ? "examiner_note" : "working")
+        );
+        const pauseList = computeHumanTutorPausesSec(inferredKinds);
         const beatWavs: Buffer[] = [];
-        const pauseList: number[] = [];
-        for (let i = 0; i < rawBeats.length; i++) {
-          const wavBuf = await synthesizeOneSegment(rawBeats[i]);
+        for (let i = 0; i < normalizedBeats.length; i++) {
+          const wavBuf = await synthesizeOneSegment(normalizedBeats[i]);
           beatWavs.push(wavBuf);
-          pauseList.push(i === rawBeats.length - 1 ? 0.55 : 0.38);
-          if (i < rawBeats.length - 1) {
+          if (i < normalizedBeats.length - 1) {
             await new Promise((resolve) => setTimeout(resolve, 60));
           }
         }
@@ -2967,7 +2997,9 @@ async function createServer() {
         return;
       }
 
-      const wavBuf = await synthesizeOneSegment(text || rawBeats[0]);
+      const wavBuf = await synthesizeOneSegment(
+        normalizeTutorSpeechForTts(text || rawBeats[0], narrationLanguage)
+      );
       res.json({
         audio_base64: wavBuf.toString("base64"),
         mime_type: "audio/wav",
@@ -3752,10 +3784,13 @@ async function createServer() {
             examProfile.guidanceBlock,
             `RTL Mode: ${isRtlScript ? "true" : "false"}`,
             explainQuestionFirst
-              ? `EXPLAIN & HIGHLIGHT FIRST (BRIEF BEAT 1): Beat 1 (kind: "intro") MUST be concise (1 short sentence, 10-16 words max so writing begins quickly!), reference 1 to 2 thin single-line highlights (height 0.02..0.04 ONLY, never covering diagrams or blank spaces), and leave step_indices EMPTY on Beat 1.`
-              : `Explain-Question-First Mode: OFF (you may begin revealing steps on Beat 1).`,
-            `CRITICAL VISUAL RULES FOR REAL-PAPER SOLVING:`,
-            `- THIN HIGHLIGHTS ONLY: Every highlight MUST target a single printed text line or key value (height 0.020..0.040) with its exact verbatim "phrase". NEVER draw tall boxes over blank spaces or figures.`,
+              ? `LINE-BY-LINE READING & TUTOR HINTS FIRST (MANDATORY BEATS 1–2): Before writing ANY working steps (leave step_indices EMPTY on reading beats!), read the printed question carefully line by line (1 to 2 reading beats with kind="read_line" or "intro"), highlighting 1–2 exact printed text lines per beat and giving genuine tutor hints about key conditions, units, and command words before picking up the pen!`
+              : `Explain-Question-First Mode: OFF (still keep Beat 1 unhurried and clear).`,
+            `CRITICAL HUMAN-TUTOR & VISUAL RULES FOR REAL-PAPER SOLVING:`,
+            `- STRICT 1-STEP-PER-BEAT SYNC: Reveal ONLY 1 step index per working beat and show explicit intermediate math steps (formula -> substitution with SI unit conversions -> intermediate arithmetic -> final rounded answer to correct s.f.)! NEVER jump from formula straight to final rounded value, and NEVER cram multiple steps into 1 beat!`,
+            `- SPOKEN EXAMINER NOTE (MANDATORY CLOSING BEAT): Whenever you write an "examiner_trap", ALWAYS include a final beat with kind="examiner_note" (step_indices: []) where the tutor warmly reads that examiner tip aloud before moving on!`,
+            `- NATURAL SPOKEN SUB-PARTS: In spoken_narration, say "part b, one", "part b, two", "part b, four" (NEVER "part bi" or "part biv").`,
+            `- THIN EXACT TEXT-LINE HIGHLIGHTS ONLY: Every highlight MUST target ONE single printed text line or key value (height 0.022..0.038 ONLY, never covering diagrams, table borders, or blank spaces) with its exact verbatim "phrase".`,
             `- LIVE ANIMATED DIAGRAM / GRAPH / TABLE DRAWING (MANDATORY — NEVER JUST DESCRIBE IN TEXT): Whenever ANY part asks to draw, label, plot, sketch, or tick on a Figure, Graph, or Table, you MUST emit concrete "diagram_cues" in exact normalized (0.0..1.0) coordinates directly over the PDF figure:`,
             `  * Force / vector diagrams (e.g. Fig. 1.1 sphere): emit "arrow" cues anchored on the object (equal lengths when forces balance) with labels like "Drag force (F_D)" and "Weight (W)" in tone="green".`,
             `  * Graphs (e.g. Fig. 4.1 stress-strain): emit "line" or "curve" from origin to the exact grid point + a "dot" cue at that coordinate with label e.g. "(3.5, 4.0)" in tone="green".`,
@@ -3892,7 +3927,7 @@ async function createServer() {
                         id: { type: "string" },
                         kind: {
                           type: "string",
-                          enum: ["intro", "diagram", "working", "plot", "answer"],
+                          enum: ["intro", "read_line", "diagram", "working", "plot", "answer", "examiner_note"],
                         },
                         spoken_narration: { type: "string" },
                         step_indices: {
@@ -4136,15 +4171,17 @@ async function createServer() {
 
         const allowedKinds = new Set<DirectPdfBeat["kind"]>([
           "intro",
+          "read_line",
           "diagram",
           "working",
           "plot",
           "answer",
+          "examiner_note",
         ]);
         const rawBeats = Array.isArray(parsed.beats) ? parsed.beats : [];
         const cleanBeats: DirectPdfBeat[] = [];
 
-        for (let i = 0; i < rawBeats.length && cleanBeats.length < 12; i++) {
+        for (let i = 0; i < rawBeats.length && cleanBeats.length < 16; i++) {
           const b = rawBeats[i] as Record<string, unknown>;
           if (!b || typeof b !== "object") continue;
           const spoken =
@@ -4262,6 +4299,24 @@ async function createServer() {
           : [];
         const cleanExaminerTrap =
           typeof parsed.examiner_trap === "string" ? parsed.examiner_trap.trim().slice(0, 180) : "";
+
+        // Guarantee the bottom Examiner Note is ALWAYS narrated aloud as its own closing beat!
+        if (cleanExaminerTrap) {
+          const hasExplicitNoteBeat = cleanBeats.some((b) => b.kind === "examiner_note");
+          const lastSpokenLower = (cleanBeats[cleanBeats.length - 1]?.spoken_narration || "").toLowerCase();
+          const trapKeyPhrase = cleanExaminerTrap.toLowerCase().slice(0, 26);
+          if (!hasExplicitNoteBeat && (!trapKeyPhrase || !lastSpokenLower.includes(trapKeyPhrase))) {
+            const spokenNote = buildSpokenExaminerNoteLine(cleanExaminerTrap, narrationLanguage);
+            if (spokenNote) {
+              cleanBeats.push({
+                id: `beat_note_${cleanBeats.length + 1}`,
+                kind: "examiner_note",
+                spoken_narration: spokenNote,
+                focus_y_pct: 90,
+              });
+            }
+          }
+        }
         let cleanMcqElim: DirectPdfMcqElimination | null = null;
         if (parsed.mcq_elimination && typeof parsed.mcq_elimination === "object") {
           const rawMcq = parsed.mcq_elimination as Record<string, unknown>;
@@ -4363,7 +4418,9 @@ async function createServer() {
           beats: cleanBeats,
         });
 
-        const narrationBeats = cleanBeats.map((b) => b.spoken_narration);
+        const narrationBeats = cleanBeats.map((b) =>
+          normalizeTutorSpeechForTts(b.spoken_narration, narrationLanguage)
+        );
         const joinedNarration = narrationBeats.join(" ");
 
         res.json({
@@ -4877,6 +4934,7 @@ async function createServer() {
           questionText,
           paperStyle,
           penStyle,
+          writingStyle,
           aspectRatio,
           isRtl: isRtlScript,
           figureMode,
@@ -4884,7 +4942,9 @@ async function createServer() {
           beats: cleanBeats,
         });
 
-        const narrationBeats = cleanBeats.map((b) => b.spoken_narration);
+        const narrationBeats = cleanBeats.map((b) =>
+          normalizeTutorSpeechForTts(b.spoken_narration, narrationLanguage)
+        );
         const joinedNarration = narrationBeats.join(" ");
 
         res.json({
@@ -5543,6 +5603,9 @@ async function createServer() {
             ? planData.figure_mode
             : "none";
 
+        const rebuildPaperWritingStyle = normalizeWritingStyleId(
+          String(body.writing_style ?? planData.writing_style ?? "student")
+        );
         const html = buildRealPaperHtml({
           paperTitle,
           questionNumber,
@@ -5550,6 +5613,7 @@ async function createServer() {
           questionText,
           paperStyle,
           penStyle,
+          writingStyle: rebuildPaperWritingStyle,
           aspectRatio,
           isRtl,
           figureMode,
@@ -6172,12 +6236,20 @@ Return strictly valid JSON.`,
         await syncJobPatchToDokploy(job);
 
         const renderEngine = solved.engine === "manim" ? "manim" : "motion_html";
+        const normalizedJobBeats = Array.isArray(solved.narration_beats)
+          ? solved.narration_beats
+              .map((b) => normalizeTutorSpeechForTts(String(b || ""), job.detected_language || "English"))
+              .filter(Boolean)
+          : undefined;
+        const normalizedJobNarration = normalizedJobBeats?.length
+          ? normalizedJobBeats.join(" ")
+          : normalizeTutorSpeechForTts(solved.narration || "", job.detected_language || "English");
         const renderPayload: Record<string, unknown> = {
-          narration: (solved.narration || "").trim(),
-          narration_beats: Array.isArray(solved.narration_beats) ? solved.narration_beats : undefined,
+          narration: normalizedJobNarration,
+          narration_beats: normalizedJobBeats,
           engine: renderEngine,
           voice: job.voice || "en-US-AndrewNeural",
-          voice_rate: "+0%",
+          voice_rate: "-5%",
           voice_pitch: "+0Hz",
           quality: job.quality,
           aspect_ratio: job.aspect_ratio,

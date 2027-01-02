@@ -17,6 +17,10 @@ export type PaperArchetypeId =
   | "diagram_graph_heavy";
 
 export type WritingStyleId =
+  | "everyday"
+  | "neat"
+  | "student"
+  | "joined_up"
   | "goodnotes_hand"
   | "exam_ballpoint"
   | "bold_marker"
@@ -246,81 +250,85 @@ export const PAPER_ARCHETYPES: PaperArchetypeConfig[] = [
 
 export const WRITING_STYLES: WritingStyleConfig[] = [
   {
-    id: "goodnotes_hand",
-    label: "ET Physics Neat Hand (iPad GoodNotes)",
-    shortLabel: "GoodNotes Hand",
-    description: "Warm, ultra-legible neat tablet stylus handwriting inspired by top A-Level walkthrough channels.",
-    fontFamily: "'Patrick Hand', 'Kalam', 'Caveat', 'Segoe Print', cursive, sans-serif",
-    headingFontFamily: "'Kalam', 'Patrick Hand', 'Inter', sans-serif",
-    mathScale: 1.02,
-    fontWeight: 600,
-    letterSpacing: "0.01em",
-    lineHeight: 1.38,
+    id: "everyday",
+    label: "Everyday",
+    shortLabel: "Everyday",
+    description: "Natural everyday tutor ballpoint handwriting with relaxed rhythm and clear math numerals.",
+    fontFamily: "'Kalam', 'Patrick Hand', 'Segoe Print', cursive",
+    headingFontFamily: "'Kalam', 'Patrick Hand', cursive",
+    mathScale: 1.0,
+    fontWeight: 400,
+    letterSpacing: "0.012em",
+    lineHeight: 1.64,
     italicTrap: false,
     googleFontsCssUrl:
-      "https://fonts.googleapis.com/css2?family=Kalam:wght@400;700&family=Patrick+Hand&family=Inter:wght@600;700;800&display=swap",
+      "https://fonts.googleapis.com/css2?family=Kalam:wght@400;700&display=swap",
   },
   {
-    id: "exam_ballpoint",
-    label: "Real Exam Ballpoint / Gel Pen",
-    shortLabel: "Exam Ballpoint",
-    description: "Natural slim ink-pen handwriting like writing directly onto a Cambridge or AQA exam booklet.",
-    fontFamily: "'Kalam', 'Indie Flower', 'Bradley Hand', cursive, sans-serif",
-    headingFontFamily: "'Inter', system-ui, sans-serif",
-    mathScale: 0.98,
-    fontWeight: 500,
-    letterSpacing: "0.012em",
-    lineHeight: 1.42,
+    id: "neat",
+    label: "Neat",
+    shortLabel: "Neat",
+    description: "Tidy, upright classroom marker & tablet handwriting built for crisp readability.",
+    fontFamily: "'Patrick Hand', 'Kalam', 'Segoe Print', cursive",
+    headingFontFamily: "'Patrick Hand', 'Kalam', cursive",
+    mathScale: 1.03,
+    fontWeight: 400,
+    letterSpacing: "0.018em",
+    lineHeight: 1.62,
+    italicTrap: false,
+    googleFontsCssUrl:
+      "https://fonts.googleapis.com/css2?family=Patrick+Hand&family=Kalam:wght@400;700&display=swap",
+  },
+  {
+    id: "student",
+    label: "Student",
+    shortLabel: "Student",
+    description: "Authentic slightly slanted exam-paper student handwriting with lively ink flow.",
+    fontFamily: "'Caveat', 'Kalam', 'Segoe Print', cursive",
+    headingFontFamily: "'Caveat', 'Kalam', cursive",
+    mathScale: 1.16,
+    fontWeight: 700,
+    letterSpacing: "0.01em",
+    lineHeight: 1.56,
+    italicTrap: false,
+    googleFontsCssUrl:
+      "https://fonts.googleapis.com/css2?family=Caveat:wght@600;700&display=swap",
+  },
+  {
+    id: "joined_up",
+    label: "Joined-up",
+    shortLabel: "Joined-up",
+    description: "Flowing connected cursive script for graceful, organic fountain-pen tutor notes.",
+    fontFamily: "'Dancing Script', 'Caveat', 'Kalam', cursive",
+    headingFontFamily: "'Dancing Script', 'Caveat', cursive",
+    mathScale: 1.12,
+    fontWeight: 700,
+    letterSpacing: "0.008em",
+    lineHeight: 1.62,
     italicTrap: true,
     googleFontsCssUrl:
-      "https://fonts.googleapis.com/css2?family=Kalam:wght@400;700&family=Inter:wght@600;700;800&display=swap",
-  },
-  {
-    id: "bold_marker",
-    label: "Bold Felt-Tip / Study Marker",
-    shortLabel: "Study Marker",
-    description: "Thick, high-impact whiteboard marker lettering that pops clearly on mobile Shorts & YouTube.",
-    fontFamily: "'Fredoka', 'Patrick Hand', 'Inter', sans-serif",
-    headingFontFamily: "'Fredoka', 'Inter', sans-serif",
-    mathScale: 1.05,
-    fontWeight: 600,
-    letterSpacing: "0.015em",
-    lineHeight: 1.35,
-    italicTrap: false,
-    googleFontsCssUrl:
-      "https://fonts.googleapis.com/css2?family=Fredoka:wght@500;600;700&family=Inter:wght@600;700;800&display=swap",
+      "https://fonts.googleapis.com/css2?family=Dancing+Script:wght@600;700&display=swap",
   },
   {
     id: "clean_print",
-    label: "Clean Whiteboard / Textbook Print",
-    shortLabel: "Textbook Print",
-    description: "Crisp modern geometric sans typography for maximum readability on dense algebra and formulas.",
-    fontFamily: "'Plus Jakarta Sans', 'Inter', system-ui, -apple-system, sans-serif",
-    headingFontFamily: "'Plus Jakarta Sans', 'Inter', system-ui, sans-serif",
-    mathScale: 1.0,
+    label: "Clean Print",
+    shortLabel: "Clean Print",
+    description: "Crisp modern geometric sans typography for dense textbook-style algebra.",
+    fontFamily: "'Plus Jakarta Sans', system-ui, -apple-system, sans-serif",
+    headingFontFamily: "'Plus Jakarta Sans', system-ui, sans-serif",
+    mathScale: 0.96,
     fontWeight: 600,
     letterSpacing: "0em",
-    lineHeight: 1.38,
+    lineHeight: 1.58,
     italicTrap: false,
     googleFontsCssUrl:
       "https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@500;600;700;800&display=swap",
   },
-  {
-    id: "fountain_ink",
-    label: "Classic Fountain Pen (Academic & RTL)",
-    shortLabel: "Fountain Ink",
-    description: "Refined academic serif & calligraphic flow with crisp Arabic/Urdu RTL elegance.",
-    fontFamily: "'Newsreader', 'Noto Naskh Arabic', 'Georgia', serif",
-    headingFontFamily: "'Newsreader', 'Inter', Georgia, serif",
-    mathScale: 1.02,
-    fontWeight: 600,
-    letterSpacing: "0.005em",
-    lineHeight: 1.44,
-    italicTrap: true,
-    googleFontsCssUrl:
-      "https://fonts.googleapis.com/css2?family=Newsreader:ital,wght@0,500;0,600;0,700;1,500&family=Noto+Naskh+Arabic:wght@500;700&family=Inter:wght@600;700&display=swap",
-  },
 ];
+
+export const HANDWRITING_PICKER_STYLES: WritingStyleConfig[] = WRITING_STYLES.filter((s) =>
+  s.id === "everyday" || s.id === "neat" || s.id === "student" || s.id === "joined_up"
+);
 
 export const INK_PALETTES: InkPaletteConfig[] = [
   {
@@ -578,16 +586,12 @@ export function normalizePaperArchetypeId(value?: string | null): PaperArchetype
 
 export function normalizeWritingStyleId(value?: string | null): WritingStyleId {
   const s = (value || "").toLowerCase().trim();
-  if (
-    s === "goodnotes_hand" ||
-    s === "exam_ballpoint" ||
-    s === "bold_marker" ||
-    s === "clean_print" ||
-    s === "fountain_ink"
-  ) {
-    return s;
-  }
-  return "goodnotes_hand";
+  if (s === "everyday" || s === "exam_ballpoint") return "everyday";
+  if (s === "neat" || s === "goodnotes_hand" || s === "bold_marker") return "neat";
+  if (s === "student") return "student";
+  if (s === "joined_up" || s === "joined-up" || s === "fountain_ink") return "joined_up";
+  if (s === "clean_print") return "clean_print";
+  return "student";
 }
 
 export function normalizeInkPaletteId(value?: string | null): InkPaletteId {

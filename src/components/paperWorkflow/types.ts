@@ -237,7 +237,7 @@ export function createDefaultPaperPlanSettings(overrides?: {
     solverEngine: "direct_pdf",
     examBoard: "auto",
     paperArchetype: "auto",
-    writingStyle: "goodnotes_hand",
+    writingStyle: "student",
     inkPalette: "et_physics",
     showMarkBadges: true,
     paperStyle: "lined_paper",

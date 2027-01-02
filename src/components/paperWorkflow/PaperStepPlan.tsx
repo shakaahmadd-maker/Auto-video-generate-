@@ -40,12 +40,13 @@ import {
 } from "../../types";
 import {
   EXAM_BOARDS,
+  HANDWRITING_PICKER_STYLES,
   INK_PALETTES,
   PAPER_ARCHETYPES,
-  WRITING_STYLES,
   getExamBoardConfig,
   getPaperArchetypeConfig,
   getWritingStyleConfig,
+  normalizeWritingStyleId,
 } from "../../data/examBoards";
 import {
   estimatePaperApiCostUsd,
@@ -1090,26 +1091,65 @@ export const PaperStepPlan: React.FC<PaperStepPlanProps> = ({
                   )}
 
                   <div>
-                    <label className={`block text-[10px] font-medium mb-1 ${mutedCls}`}>
-                      Handwriting / Script Style
+                    <label className={`block text-[10px] font-medium mb-1.5 ${mutedCls}`}>
+                      Handwriting
                     </label>
-                    <select
-                      value={settings.writingStyle}
-                      onChange={(e) =>
-                        onUpdateSettings((prev) => ({
-                          ...prev,
-                          writingStyle: e.target.value as WritingStyleId,
-                        }))
-                      }
-                      className={`w-full rounded-lg border px-2.5 py-1.5 text-xs outline-none ${inputCls}`}
-                    >
-                      {WRITING_STYLES.map((style) => (
-                        <option key={style.id} value={style.id}>
-                          {style.label}
-                        </option>
-                      ))}
-                    </select>
-                    <p className={`text-[10px] mt-1 ${mutedCls}`}>
+                    <div className="grid grid-cols-2 gap-2">
+                      {HANDWRITING_PICKER_STYLES.map((style) => {
+                        const activeId = normalizeWritingStyleId(settings.writingStyle);
+                        const active = activeId === style.id;
+                        const previewSize =
+                          style.id === "student"
+                            ? "text-[22px]"
+                            : style.id === "joined_up"
+                              ? "text-[21px]"
+                              : "text-[18px]";
+                        return (
+                          <button
+                            key={style.id}
+                            type="button"
+                            onClick={() =>
+                              onUpdateSettings((prev) => ({
+                                ...prev,
+                                writingStyle: style.id as WritingStyleId,
+                              }))
+                            }
+                            aria-pressed={active}
+                            className={`rounded-xl border px-3 py-2.5 text-left transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#FF6B00] ${
+                              active
+                                ? isLight
+                                  ? "bg-[#181614] border-[#181614] text-[#FAF8F4] shadow-sm"
+                                  : "bg-[#FAF8F4] border-[#FAF8F4] text-[#181614] shadow-sm"
+                                : isLight
+                                  ? "bg-[#FAF8F4] border-slate-200/90 text-slate-900 hover:border-slate-300"
+                                  : "bg-slate-900/70 border-slate-800 text-slate-100 hover:border-slate-600"
+                            }`}
+                          >
+                            <span
+                              className={`block leading-tight tracking-tight ${previewSize}`}
+                              style={{
+                                fontFamily: style.fontFamily,
+                                fontWeight: style.fontWeight,
+                              }}
+                            >
+                              Handwriting
+                            </span>
+                            <span
+                              className={`block text-[11px] font-medium mt-1 ${
+                                active
+                                  ? isLight
+                                    ? "text-stone-300"
+                                    : "text-stone-600"
+                                  : mutedCls
+                              }`}
+                            >
+                              {style.label}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                    <p className={`text-[10px] mt-1.5 ${mutedCls}`}>
                       {getWritingStyleConfig(settings.writingStyle).description}
                     </p>
                   </div>

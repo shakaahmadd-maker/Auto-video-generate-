@@ -16,52 +16,22 @@
  *
  * Locked 1:1 to spoken audio via window.__BEAT_DURATIONS_MS__ and window.__seekToMs(ms).
  */
-import fs from "node:fs";
-import path from "node:path";
 import {
   getExamBoardConfig,
   getInkPaletteConfig,
   getPaperArchetypeConfig,
-  getWritingStyleConfig,
   type ExamBoardId,
   type InkPaletteId,
   type PaperArchetypeId,
   type WritingStyleId,
 } from "./src/data/examBoards";
+import { resolvePaperHandwritingTypography } from "./serverHandwritingFonts";
 import {
   compileAnimatedDiagramElements,
   tokenizeDiagramLabel,
   type AnimatedDiagramElement,
   type DiagramPrimitiveKind,
 } from "./src/lib/animatedDiagramPrimitives";
-
-let _cachedOfflineFontCss: string | null = null;
-function getEmbeddedHandwritingFontCss(): string {
-  if (_cachedOfflineFontCss !== null) return _cachedOfflineFontCss;
-  const specs: Array<{ family: string; weight: number; file: string }> = [
-    { family: "Kalam", weight: 400, file: "Kalam-400.woff2" },
-    { family: "Kalam", weight: 700, file: "Kalam-700.woff2" },
-    { family: "Caveat", weight: 700, file: "Caveat-700.woff2" },
-    { family: "Patrick Hand", weight: 400, file: "PatrickHand-400.woff2" },
-  ];
-  const rules: string[] = [];
-  const fontsDir = path.resolve(process.cwd(), "assets", "fonts");
-  for (const s of specs) {
-    try {
-      const fp = path.join(fontsDir, s.file);
-      if (fs.existsSync(fp)) {
-        const b64 = fs.readFileSync(fp).toString("base64");
-        rules.push(
-          `@font-face{font-family:'${s.family}';font-style:normal;font-weight:${s.weight};font-display:block;src:url('data:font/woff2;base64,${b64}') format('woff2');}`
-        );
-      }
-    } catch {
-      // Ignore missing font file and rely on remaining installed fonts
-    }
-  }
-  _cachedOfflineFontCss = rules.length > 0 ? `<style id="offline-handwriting-fonts">${rules.join("\n")}</style>` : "";
-  return _cachedOfflineFontCss;
-}
 
 export interface DirectPdfNormalizedHighlight {
   /** Normalized left edge (0.0 to 1.0) relative to the active question image (top-left origin) */
@@ -215,7 +185,7 @@ export interface DirectPdfGridPlot {
 
 export interface DirectPdfBeat {
   id: string;
-  kind: "intro" | "diagram" | "working" | "plot" | "answer";
+  kind: "intro" | "read_line" | "diagram" | "working" | "plot" | "answer" | "examiner_note";
   spoken_narration: string;
   focus_y_pct: number;
   sheet?: "pdf" | "overflow";
@@ -507,9 +477,16 @@ export function buildDirectPdfPaperHtml(opts: BuildDirectPdfPaperHtmlOptions): s
     if (unassigned.length > 0 && opts.beats.length > 0) {
       const workingBeatIndices = opts.beats
         .map((b, i) => ({ b, i }))
-        .filter(({ b, i }) => b.kind !== "intro" || i > 0)
+        .filter(({ b, i }) => b.kind !== "intro" && b.kind !== "read_line" && b.kind !== "examiner_note" && i >= 0)
         .map(({ i }) => i);
-      const targets = workingBeatIndices.length > 0 ? workingBeatIndices : [opts.beats.length - 1];
+      let fallbackBeatIdx = Math.max(0, opts.beats.length - 1);
+      for (let bi = opts.beats.length - 1; bi >= 0; bi--) {
+        if (opts.beats[bi].kind !== "examiner_note") {
+          fallbackBeatIdx = bi;
+          break;
+        }
+      }
+      const targets = workingBeatIndices.length > 0 ? workingBeatIndices : [fallbackBeatIdx];
       unassigned.forEach((stepIdx, pos) => {
         const targetBeat = targets[Math.min(targets.length - 1, Math.floor((pos * targets.length) / unassigned.length))];
         beatStepIdMap[targetBeat] = beatStepIdMap[targetBeat] || [];
@@ -559,9 +536,25 @@ export function buildDirectPdfPaperHtml(opts: BuildDirectPdfPaperHtmlOptions): s
         markTag: opts.showMarkBadges === false ? "" : "[A1]",
         tone: "answer",
       });
-      const lastBeatIdx = Math.max(0, opts.beats.length - 1);
-      beatStepIdMap[lastBeatIdx] = beatStepIdMap[lastBeatIdx] || [];
-      beatStepIdMap[lastBeatIdx].push(finalIdx);
+      // Attach final answer to the last answer/working beat — NEVER to a closing examiner_note beat!
+      let targetAnswerBeatIdx = -1;
+      for (let bi = opts.beats.length - 1; bi >= 0; bi--) {
+        if (opts.beats[bi].kind === "answer") {
+          targetAnswerBeatIdx = bi;
+          break;
+        }
+      }
+      if (targetAnswerBeatIdx < 0) {
+        for (let bi = opts.beats.length - 1; bi >= 0; bi--) {
+          if (opts.beats[bi].kind !== "examiner_note") {
+            targetAnswerBeatIdx = bi;
+            break;
+          }
+        }
+      }
+      if (targetAnswerBeatIdx < 0) targetAnswerBeatIdx = Math.max(0, opts.beats.length - 1);
+      beatStepIdMap[targetAnswerBeatIdx] = beatStepIdMap[targetAnswerBeatIdx] || [];
+      beatStepIdMap[targetAnswerBeatIdx].push(finalIdx);
     }
   } else if (compiledSteps.length > 0) {
     compiledSteps[compiledSteps.length - 1].isFinal = true;
@@ -655,8 +648,8 @@ export function buildDirectPdfPaperHtml(opts: BuildDirectPdfPaperHtmlOptions): s
         .slice(0, 120)
     : [];
 
-  // Resolve Writing Style, Semantic Ink Palette, and Exam Board Badge
-  const writingCfg = getWritingStyleConfig(opts.writingStyle || "goodnotes_hand");
+  // Resolve Writing Style (all 4 offline bundled handwriting families), Semantic Ink Palette & Exam Board Badge
+  const typo = resolvePaperHandwritingTypography(opts.writingStyle || "student", opts.isRtl);
   const fallbackPaletteId: InkPaletteId =
     opts.paperStyle === "chalkboard"
       ? "dark_chalkboard"
@@ -680,15 +673,10 @@ export function buildDirectPdfPaperHtml(opts: BuildDirectPdfPaperHtmlOptions): s
   const uiFontFamily = opts.isRtl
     ? "'Noto Naskh Arabic', 'Amiri', system-ui, sans-serif"
     : "'Plus Jakarta Sans', 'Inter', system-ui, sans-serif";
-  // Always prioritize bundled offline handwriting fonts (`Kalam`, `Caveat`, `Patrick Hand`) when not clean_print!
-  const handFontFamily = opts.isRtl
-    ? "'Noto Naskh Arabic', 'Amiri', Georgia, serif"
-    : writingCfg.id === "clean_print"
-      ? writingCfg.fontFamily
-      : `'Kalam', 'Caveat', 'Patrick Hand', ${writingCfg.fontFamily}`;
-
-  const googleFontsLink = writingCfg.googleFontsCssUrl
-    ? `<link rel="preconnect" href="https://fonts.googleapis.com" /><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin /><link href="${writingCfg.googleFontsCssUrl}" rel="stylesheet" />`
+  const handFontFamily = typo.fontFamily;
+  const googleFontsLink = typo.googleFontsLinkHtml;
+  const embeddedFontCss = typo.offlineFontFaceCss
+    ? `<style id="offline-handwriting-fonts">${typo.offlineFontFaceCss}</style>`
     : "";
 
   const penPrimaryColor = inkCfg.coreInk || "#1E3A8A";
@@ -729,6 +717,7 @@ export function buildDirectPdfPaperHtml(opts: BuildDirectPdfPaperHtmlOptions): s
     debugBoxes: Boolean(opts.debugBoxes),
     penEnabled: opts.penStyle !== "none",
     showMarkBadges: opts.showMarkBadges !== false,
+    writingSizeMult: typo.sizeMultiplier,
     ink: {
       core: inkCfg.coreInk,
       formula: inkCfg.formulaInk,
@@ -743,7 +732,7 @@ export function buildDirectPdfPaperHtml(opts: BuildDirectPdfPaperHtmlOptions): s
   const isPortrait = opts.aspectRatio === "9:16" || opts.aspectRatio === "4:5";
   const topPanelFlexBasis = isPortrait ? "42%" : "48%";
   const deskBg = inkCfg.isDark ? "#0D111A" : "#E8E3D9";
-  const embeddedFontCss = opts.isRtl ? "" : getEmbeddedHandwritingFontCss();
+  const veilBg = inkCfg.isDark ? "#0D111A" : "#FAF8F4";
 
   return `<!DOCTYPE html>
 <html lang="${opts.isRtl ? "ar" : "en"}" dir="${dirAttr}">
@@ -856,9 +845,9 @@ export function buildDirectPdfPaperHtml(opts: BuildDirectPdfPaperHtmlOptions): s
     .pdf-ink-line {
       position: absolute;
       font-family: ${handFontFamily};
-      font-weight: ${writingCfg.fontWeight};
-      line-height: 1.24;
-      letter-spacing: ${writingCfg.letterSpacing};
+      font-weight: ${typo.fontWeight};
+      line-height: 1.38;
+      letter-spacing: ${typo.letterSpacing};
       color: ${inkCfg.coreInk};
       white-space: pre-wrap;
       word-break: break-word;
@@ -869,8 +858,16 @@ export function buildDirectPdfPaperHtml(opts: BuildDirectPdfPaperHtmlOptions): s
     .pdf-ink-text {
       display: inline-block;
       max-width: 100%;
+    }
+    .hw-tok {
+      display: inline-block;
+      opacity: 0;
       clip-path: inset(0 100% 0 0);
-      will-change: clip-path;
+      will-change: opacity, clip-path;
+      vertical-align: baseline;
+    }
+    .hw-sp {
+      white-space: pre-wrap;
     }
     .pdf-ink-mark {
       position: absolute;
@@ -1094,47 +1091,53 @@ export function buildDirectPdfPaperHtml(opts: BuildDirectPdfPaperHtmlOptions): s
     #steps-stack {
       display: flex;
       flex-direction: column;
-      gap: 11px;
+      gap: ${isPortrait ? "14px" : "18px"};
       align-items: flex-start;
       width: 100%;
-      padding: 2px 4px 24px 4px;
+      padding: 6px 8px 34px 4px;
       will-change: transform;
     }
 
-    /* Card-free handwritten working line */
+    /* Card-free handwritten working line with clean gutter & generous notebook breathing room */
     .hand-row {
       width: 100%;
       display: flex;
-      align-items: baseline;
-      gap: 12px;
-      padding: 2px 4px;
+      align-items: flex-start;
+      gap: 14px;
+      padding: 3px 4px;
       opacity: 0;
       transform: translateY(4px);
     }
+    .hand-row.is-new-part {
+      margin-top: 20px;
+      padding-top: 14px;
+      border-top: 1px dashed ${inkCfg.isDark ? "rgba(148, 163, 184, 0.25)" : "rgba(148, 163, 184, 0.42)"};
+    }
     .hand-margin-num {
-      flex: 0 0 auto;
+      flex: 0 0 34px;
+      width: 34px;
+      text-align: right;
+      padding-top: 3px;
       font-family: ${handFontFamily};
-      font-size: ${isPortrait ? "18px" : "22px"};
+      font-size: ${isPortrait ? "19px" : "22px"};
       font-weight: 700;
       color: ${inkCfg.mutedInk};
       opacity: 0.72;
-      min-width: 24px;
     }
     .hand-text-wrap {
       flex: 1 1 auto;
+      min-width: 0;
       position: relative;
-      display: inline-block;
+      display: block;
     }
     .hand-text {
-      display: inline-block;
+      display: inline;
       font-family: ${handFontFamily};
-      font-size: ${isPortrait ? `${Math.round(25 * writingCfg.mathScale)}px` : `${Math.round(27 * writingCfg.mathScale)}px`};
-      font-weight: ${Math.max(500, writingCfg.fontWeight)};
-      line-height: 1.34;
-      letter-spacing: ${writingCfg.letterSpacing};
+      font-size: ${isPortrait ? `${Math.round(24 * typo.sizeMultiplier)}px` : `${Math.round(26 * typo.sizeMultiplier)}px`};
+      font-weight: ${Math.max(400, typo.fontWeight)};
+      line-height: ${typo.lineHeight};
+      letter-spacing: ${typo.letterSpacing};
       color: ${inkCfg.coreInk};
-      clip-path: inset(0 100% 0 0);
-      will-change: clip-path;
       white-space: pre-wrap;
       word-break: break-word;
     }
@@ -1142,37 +1145,37 @@ export function buildDirectPdfPaperHtml(opts: BuildDirectPdfPaperHtmlOptions): s
       color: ${inkCfg.formulaInk};
       text-decoration: underline;
       text-decoration-color: rgba(37, 99, 235, 0.35);
-      text-underline-offset: 5px;
+      text-underline-offset: 6px;
     }
     .hand-row.tone-trap .hand-text {
       color: ${inkCfg.trapInk};
     }
     .hand-row.is-final {
-      margin-top: 8px;
+      margin-top: 20px;
       margin-bottom: 18px;
-      padding: 6px 14px 10px 14px;
+      padding: 8px 16px 12px 16px;
       width: auto;
       max-width: 96%;
       position: relative;
     }
     .hand-row.is-final.is-long-final {
-      padding: 4px 4px 12px 4px;
+      padding: 6px 4px 14px 4px;
       width: 100%;
     }
     .hand-row.is-final .hand-text {
       color: ${inkCfg.answerInk};
       font-weight: 700;
-      font-size: ${isPortrait ? "26px" : "29px"};
+      font-size: ${isPortrait ? `${Math.round(25 * typo.sizeMultiplier)}px` : `${Math.round(28 * typo.sizeMultiplier)}px`};
     }
     .hand-intro-hdr {
       font-family: ${handFontFamily};
-      font-size: ${isPortrait ? "20px" : "22px"};
+      font-size: ${isPortrait ? `${Math.round(20 * typo.sizeMultiplier)}px` : `${Math.round(22 * typo.sizeMultiplier)}px`};
       font-weight: 700;
       color: ${inkCfg.formulaInk};
       opacity: 0;
-      margin-bottom: 4px;
+      margin-bottom: 6px;
       border-bottom: 1.5px dashed rgba(37, 99, 235, 0.35);
-      padding-bottom: 3px;
+      padding-bottom: 4px;
       display: inline-block;
     }
     .pdf-final-underline {
@@ -1194,25 +1197,68 @@ export function buildDirectPdfPaperHtml(opts: BuildDirectPdfPaperHtmlOptions): s
       color: #DC2626;
       opacity: 0.85;
       padding-left: 12px;
+      padding-top: 4px;
       white-space: nowrap;
     }
 
-    /* Compact handwritten examiner warning note */
+    /* Handwritten spoken Examiner Note (beat-synced, never pops up silently) */
     .hand-trap-note {
-      margin-top: 6px;
+      margin-top: 18px;
+      width: 100%;
+      padding: 10px 14px;
+      border-left: 3.5px solid ${inkCfg.trapInk};
+      border-radius: 0 8px 8px 0;
+      background: ${inkCfg.isDark ? "rgba(251, 191, 36, 0.10)" : "rgba(254, 243, 199, 0.52)"};
       font-family: ${handFontFamily};
-      font-size: ${isPortrait ? "19px" : "22px"};
+      font-size: ${isPortrait ? `${Math.round(19 * typo.sizeMultiplier)}px` : `${Math.round(21 * typo.sizeMultiplier)}px`};
+      line-height: 1.58;
       color: ${inkCfg.trapInk};
-      font-style: italic;
       opacity: 0;
       display: flex;
       align-items: baseline;
       gap: 8px;
+      transition: box-shadow 0.25s ease;
+    }
+    .hand-trap-note.speaking-now {
+      box-shadow: 0 0 0 2px rgba(217, 119, 6, 0.28);
     }
     .hand-trap-star {
       font-weight: 700;
       font-style: normal;
       text-decoration: underline;
+      flex-shrink: 0;
+    }
+    #on-paper-note-banner {
+      position: absolute;
+      left: 22px;
+      right: 22px;
+      bottom: 18px;
+      z-index: 38;
+      padding: 11px 18px;
+      border-left: 4px solid ${inkCfg.trapInk};
+      border-radius: 8px;
+      background: rgba(255, 251, 235, 0.96);
+      box-shadow: 0 10px 28px rgba(15, 23, 42, 0.18);
+      font-family: ${handFontFamily};
+      font-size: ${isPortrait ? `${Math.round(19 * typo.sizeMultiplier)}px` : `${Math.round(22 * typo.sizeMultiplier)}px`};
+      line-height: 1.5;
+      color: ${inkCfg.trapInk};
+      opacity: 0;
+      transform: translateY(14px);
+      pointer-events: none;
+      display: flex;
+      align-items: baseline;
+      gap: 10px;
+    }
+    /* Smooth 450ms warm-paper crossfade veil between stitched question clips */
+    #paper-crossfade-veil {
+      position: fixed;
+      inset: 0;
+      background: ${veilBg};
+      z-index: 120;
+      pointer-events: none;
+      opacity: 0;
+      will-change: opacity;
     }
 
     /* MCQ handwritten elimination row (unboxed, organic strikethrough + hand circle) */
@@ -1338,6 +1384,11 @@ export function buildDirectPdfPaperHtml(opts: BuildDirectPdfPaperHtmlOptions): s
       <div class="rough-pad-hdr">Working Continuation (${escapeHtml(opts.questionNumber)})</div>
       <div id="rough-pad-lines"></div>
     </div>
+    ${
+      cleanExaminerTrap
+        ? `<div id="on-paper-note-banner"><span class="hand-trap-star">Note:</span><span id="on-paper-note-text"></span></div>`
+        : ""
+    }
   </div>`
       : `
   <div id="split-viewport">
@@ -1368,6 +1419,7 @@ export function buildDirectPdfPaperHtml(opts: BuildDirectPdfPaperHtmlOptions): s
   }
 
   <div id="writing-pen">${penSvg}</div>
+  <div id="paper-crossfade-veil"></div>
 
   <script>
     (function () {
@@ -1752,8 +1804,208 @@ export function buildDirectPdfPaperHtml(opts: BuildDirectPdfPaperHtmlOptions): s
 
       // Extract part key like "(a)", "(b)", "(b)(i)", "(c)" from start of a step for multi-part block alignment
       function extractStepPartKey(txt) {
-        const m = String(txt || "").trim().match(/^(\([a-z]\)(?:\s*\([ivx]+\))?)/i);
-        return m ? m[1].replace(/\s+/g, "").toLowerCase() : "";
+        const m = String(txt || "").trim().match(/^(\\([a-z]\\)(?:\\s*\\([ivx]+\\))?)/i);
+        return m ? m[1].replace(/\\s+/g, "").toLowerCase() : "";
+      }
+
+      // ================================================================
+      // EXACT INK-ROW HIGHLIGHT SNAPPER (snaps yellow bars onto real printed text!)
+      // ================================================================
+      const _inkBufCache = new WeakMap();
+      function getImageInkBuffer(imgEl) {
+        if (!imgEl || !imgEl.naturalWidth || !imgEl.naturalHeight) return null;
+        if (_inkBufCache.has(imgEl)) return _inkBufCache.get(imgEl);
+        try {
+          const W = Math.min(640, imgEl.naturalWidth);
+          const H = Math.max(180, Math.round(W * (imgEl.naturalHeight / imgEl.naturalWidth)));
+          const c = document.createElement("canvas");
+          c.width = W;
+          c.height = H;
+          const ctx = c.getContext("2d", { willReadFrequently: true });
+          if (!ctx) return null;
+          ctx.drawImage(imgEl, 0, 0, W, H);
+          const buf = { W, H, data: ctx.getImageData(0, 0, W, H).data };
+          _inkBufCache.set(imgEl, buf);
+          return buf;
+        } catch {
+          _inkBufCache.set(imgEl, null);
+          return null;
+        }
+      }
+
+      function snapHighlightBoxToInkLine(imgEl, box) {
+        const buf = getImageInkBuffer(imgEl);
+        if (!buf) return box;
+        const { W, H, data } = buf;
+        const x0 = Math.max(2, Math.floor(box.x * W));
+        const x1 = Math.min(W - 2, Math.ceil((box.x + box.width) * W));
+        const spanW = Math.max(12, x1 - x0);
+        const centerY = (box.y + box.height * 0.5) * H;
+        const searchHalf = Math.max(14, Math.round(H * 0.048));
+        const yMin = Math.max(2, Math.floor(centerY - searchHalf));
+        const yMax = Math.min(H - 3, Math.ceil(centerY + searchHalf));
+
+        const rowDark = new Float32Array(H);
+        const rowLeft = new Int32Array(H);
+        const rowRight = new Int32Array(H);
+        const rowSpanFrac = new Float32Array(H);
+
+        for (let y = yMin; y <= yMax; y++) {
+          let dark = 0;
+          let lx = -1;
+          let rx = -1;
+          const off = y * W * 4;
+          for (let x = x0; x < x1; x++) {
+            const p = off + x * 4;
+            const lum = (data[p] + data[p + 1] + data[p + 2]) * 0.3333;
+            if (lum < 208) {
+              dark++;
+              if (lx < 0) lx = x;
+              rx = x;
+            }
+          }
+          rowDark[y] = dark / spanW;
+          rowLeft[y] = lx;
+          rowRight[y] = rx;
+          rowSpanFrac[y] = lx >= 0 ? (rx - lx + 1) / spanW : 0;
+        }
+
+        // Collect contiguous horizontal ink bands inside the search window
+        const bands = [];
+        let ry = yMin;
+        while (ry <= yMax) {
+          if (rowDark[ry] >= 0.008) {
+            const top = ry;
+            let bot = ry;
+            let minL = rowLeft[ry] >= 0 ? rowLeft[ry] : x0;
+            let maxR = rowRight[ry] >= 0 ? rowRight[ry] : x1;
+            let peakDark = rowDark[ry];
+            let maxSpan = rowSpanFrac[ry];
+            while (bot + 1 <= yMax && (rowDark[bot + 1] >= 0.007 || (bot + 2 <= yMax && rowDark[bot + 2] >= 0.012 && bot - top < Math.max(12, H * 0.032)))) {
+              bot++;
+              if (rowLeft[bot] >= 0 && rowLeft[bot] < minL) minL = rowLeft[bot];
+              if (rowRight[bot] >= 0 && rowRight[bot] > maxR) maxR = rowRight[bot];
+              if (rowDark[bot] > peakDark) peakDark = rowDark[bot];
+              if (rowSpanFrac[bot] > maxSpan) maxSpan = rowSpanFrac[bot];
+            }
+            const bh = bot - top + 1;
+            // Filter out 1-2px solid table borders/rules (very high solid density & razor-thin height)
+            const isTableRule = bh <= 2 && peakDark > 0.55 && maxSpan > 0.72;
+            if (!isTableRule && bh >= 3 && bh <= Math.max(24, Math.round(H * 0.055))) {
+              const mid = (top + bot) * 0.5;
+              bands.push({
+                top,
+                bot,
+                minL,
+                maxR,
+                dist: Math.abs(mid - centerY),
+                density: peakDark,
+              });
+            }
+            ry = bot + 1;
+          } else {
+            ry++;
+          }
+        }
+
+        if (bands.length === 0) return box;
+        bands.sort((a, b) => a.dist - b.dist);
+        const best = bands[0];
+        const padY = Math.max(2, Math.round(H * 0.0035));
+        const padX = Math.max(3, Math.round(W * 0.006));
+        const snappedY = Math.max(0.01, (best.top - padY) / H);
+        const snappedH = Math.max(0.015, Math.min(0.044, (best.bot - best.top + 1 + padY * 2) / H));
+        const tightL = Math.max(box.x, (best.minL - padX) / W);
+        const tightR = Math.min(box.x + box.width, (best.maxR + padX) / W);
+        const useTightX = tightR - tightL >= Math.max(0.04, box.width * 0.35);
+
+        return {
+          x: useTightX ? Number(tightL.toFixed(4)) : box.x,
+          y: Number(snappedY.toFixed(4)),
+          width: useTightX ? Number(Math.max(0.04, tightR - tightL).toFixed(4)) : box.width,
+          height: Number(snappedH.toFixed(4)),
+        };
+      }
+
+      // ================================================================
+      // TRUE LINE-BY-LINE SEQUENTIAL HANDWRITING REVEAL (NO CURTAIN WIPE!)
+      // ================================================================
+      function prepareSequentialLineReveal(containerEl) {
+        const tokens = [];
+        const origNodes = Array.from(containerEl.childNodes);
+        const frag = document.createDocumentFragment();
+
+        function wrapWordText(str) {
+          const parts = str.split(/(\\s+)/);
+          for (let i = 0; i < parts.length; i++) {
+            const part = parts[i];
+            if (!part) continue;
+            if (/^\\s+$/.test(part)) {
+              const sp = document.createElement("span");
+              sp.className = "hw-sp";
+              sp.textContent = part;
+              frag.appendChild(sp);
+            } else {
+              const tk = document.createElement("span");
+              tk.className = "hw-tok";
+              tk.textContent = part;
+              frag.appendChild(tk);
+              tokens.push({ el: tk, weight: Math.max(1.2, part.length) });
+            }
+          }
+        }
+
+        for (let i = 0; i < origNodes.length; i++) {
+          const nd = origNodes[i];
+          if (nd.nodeType === 3) {
+            wrapWordText(nd.textContent || "");
+          } else if (nd.nodeType === 1) {
+            // Keep math fractions, nuclides, sub/sup atomic so they never tear mid-glyph!
+            const tk = document.createElement("span");
+            tk.className = "hw-tok";
+            tk.appendChild(nd);
+            frag.appendChild(tk);
+            const txtLen = (tk.textContent || "").length;
+            tokens.push({ el: tk, weight: Math.max(2.0, txtLen * 1.15) });
+          }
+        }
+
+        containerEl.innerHTML = "";
+        containerEl.appendChild(frag);
+        const totalWeight = tokens.reduce((a, t) => a + t.weight, 0) || 1;
+        let acc = 0;
+        for (let i = 0; i < tokens.length; i++) {
+          tokens[i].w0 = acc / totalWeight;
+          acc += tokens[i].weight;
+          tokens[i].w1 = acc / totalWeight;
+        }
+        return { containerEl, tokens };
+      }
+
+      function applySequentialLineProgress(revealObj, writeP, isRtl) {
+        if (!revealObj || !revealObj.tokens || revealObj.tokens.length === 0) return null;
+        const p = Math.max(0, Math.min(1, writeP));
+        const toks = revealObj.tokens;
+        let activeTok = null;
+        for (let i = 0; i < toks.length; i++) {
+          const tk = toks[i];
+          if (p <= tk.w0) {
+            tk.el.style.opacity = "0";
+            tk.el.style.clipPath = isRtl ? "inset(0 0 0 100%)" : "inset(0 100% 0 0)";
+          } else if (p >= tk.w1) {
+            tk.el.style.opacity = "1";
+            tk.el.style.clipPath = "inset(0 0 0 0)";
+          } else {
+            const lp = (p - tk.w0) / Math.max(0.0001, tk.w1 - tk.w0);
+            const pct = ((1 - lp) * 100).toFixed(1) + "%";
+            tk.el.style.opacity = "1";
+            tk.el.style.clipPath = isRtl
+              ? "inset(0 0 0 " + pct + ")"
+              : "inset(0 " + pct + " 0 0)";
+            activeTok = { el: tk.el, progress: lp };
+          }
+        }
+        return activeTok;
       }
 
       // ================================================================
@@ -1761,6 +2013,7 @@ export function buildDirectPdfPaperHtml(opts: BuildDirectPdfPaperHtmlOptions): s
       // ================================================================
       let onPaperRefs = null;
       let splitRefs = null;
+      const crossfadeVeilEl = document.getElementById("paper-crossfade-veil");
 
       function buildOnPaperScene() {
         const worldEl = document.getElementById("camera-world");
@@ -1977,6 +2230,7 @@ export function buildDirectPdfPaperHtml(opts: BuildDirectPdfPaperHtmlOptions): s
             const txtEl = document.createElement("span");
             txtEl.className = "pdf-ink-text";
             txtEl.innerHTML = formatMathHtml(st.text);
+            const seqReveal = prepareSequentialLineReveal(txtEl);
             lineEl.appendChild(txtEl);
 
             if (DATA.showMarkBadges && st.markTag) {
@@ -1996,6 +2250,7 @@ export function buildDirectPdfPaperHtml(opts: BuildDirectPdfPaperHtmlOptions): s
             stepEls.push({
               row: lineEl,
               txt: txtEl,
+              seqReveal,
               loop: loopObj,
               isOverflow: false,
               focusYNorm: Math.max(0.06, Math.min(0.88, slot.y)),
@@ -2007,14 +2262,21 @@ export function buildDirectPdfPaperHtml(opts: BuildDirectPdfPaperHtmlOptions): s
             if (st.isFinal) {
               loopObj = createFinalEmphasisSvg(DATA.ink.answer, st.text.length);
             }
-            row.className = "hand-row" + (st.isFinal ? " is-final" + (loopObj && loopObj.isLong ? " is-long-final" : "") : "");
+            const prevPart = idx > 0 ? extractStepPartKey(DATA.steps[idx - 1].text) : "";
+            const curPart = extractStepPartKey(st.text);
+            const isNewPart = Boolean(curPart && prevPart && curPart !== prevPart);
+            row.className =
+              "hand-row" +
+              (isNewPart ? " is-new-part" : "") +
+              (st.isFinal ? " is-final" + (loopObj && loopObj.isLong ? " is-long-final" : "") : "");
             const wrap = document.createElement("span");
             wrap.className = "hand-text-wrap";
             const txt = document.createElement("span");
             txt.className = "hand-text";
-            txt.style.fontSize = "22px";
+            txt.style.fontSize = Math.round(22 * (DATA.writingSizeMult || 1)) + "px";
             txt.style.color = inkColor;
             txt.innerHTML = formatMathHtml(st.text);
+            const seqReveal = prepareSequentialLineReveal(txt);
             wrap.appendChild(txt);
             if (loopObj) {
               wrap.appendChild(loopObj.svg);
@@ -2031,6 +2293,7 @@ export function buildDirectPdfPaperHtml(opts: BuildDirectPdfPaperHtmlOptions): s
             stepEls.push({
               row,
               txt,
+              seqReveal,
               loop: loopObj,
               isOverflow: true,
               focusYNorm: cb.y + cb.h * 0.45,
@@ -2098,18 +2361,21 @@ export function buildDirectPdfPaperHtml(opts: BuildDirectPdfPaperHtmlOptions): s
               const boxEl = document.createElement("div");
               boxEl.className = "hl-box" + (DATA.debugBoxes ? " debug-hl" : "");
               boxEl.style.background = HL_COLORS[h.tone || "yellow"] || HL_COLORS.yellow;
-              // Map crop-relative highlight (0..1) into full-page coordinates
-              const px = cb.x + h.x * cb.w;
-              const py = cb.y + h.y * cb.h;
-              const pw = h.width * cb.w;
-              const ph = h.height * cb.h;
-              boxEl.style.left = (px * 100).toFixed(2) + "%";
-              boxEl.style.top = (py * 100).toFixed(2) + "%";
-              boxEl.style.width = (pw * 100).toFixed(2) + "%";
-              boxEl.style.height = (ph * 100).toFixed(2) + "%";
+              // Map crop-relative highlight (0..1) into full-page coordinates & snap tightly to real printed ink rows!
+              const rawBox = {
+                x: cb.x + h.x * cb.w,
+                y: cb.y + h.y * cb.h,
+                width: h.width * cb.w,
+                height: h.height * cb.h,
+              };
+              const snapped = snapHighlightBoxToInkLine(imgEl, rawBox);
+              boxEl.style.left = (snapped.x * 100).toFixed(2) + "%";
+              boxEl.style.top = (snapped.y * 100).toFixed(2) + "%";
+              boxEl.style.width = (snapped.width * 100).toFixed(2) + "%";
+              boxEl.style.height = (snapped.height * 100).toFixed(2) + "%";
               hlLayer.appendChild(boxEl);
               items.push({ kind: "highlight", el: boxEl, weight: 0.85 });
-              beatFocusY = py;
+              beatFocusY = snapped.y;
             });
           }
 
@@ -2139,18 +2405,27 @@ export function buildDirectPdfPaperHtml(opts: BuildDirectPdfPaperHtmlOptions): s
 
           const totalW = items.reduce((a, it) => a + it.weight, 0) || 1;
           let accW = 0;
+          // Steady speech-matched window: 8% -> 88% of this beat's actual TTS duration
           const scheduled = items.map((it) => {
-            const t0 = (accW / totalW) * 0.88;
+            const t0 = 0.08 + (accW / totalW) * 0.80;
             accW += it.weight;
-            const t1 = (accW / totalW) * 0.88;
+            const t1 = 0.08 + (accW / totalW) * 0.80;
             return Object.assign({}, it, { t0, t1 });
           });
 
-          return { startMs, endMs, durMs, items: scheduled, focusY: beatFocusY };
+          return { kind: beat.kind || "working", startMs, endMs, durMs, items: scheduled, focusY: beatFocusY };
         });
 
         totalDurationMs = Math.max(1500, cursorMs);
         window.__TOTAL_DURATION_MS__ = totalDurationMs;
+
+        const onPaperNoteBanner = document.getElementById("on-paper-note-banner");
+        const onPaperNoteText = document.getElementById("on-paper-note-text");
+        let onPaperNoteSeq = null;
+        if (onPaperNoteText && DATA.examinerTrap) {
+          onPaperNoteText.innerHTML = formatMathHtml(DATA.examinerTrap);
+          onPaperNoteSeq = prepareSequentialLineReveal(onPaperNoteText);
+        }
 
         onPaperRefs = {
           worldEl,
@@ -2164,6 +2439,8 @@ export function buildDirectPdfPaperHtml(opts: BuildDirectPdfPaperHtmlOptions): s
           hasOverflow: overflowStepIndices.length > 0,
           fullSideBySideOverflow,
           customStrokeEls,
+          onPaperNoteBanner,
+          onPaperNoteSeq,
         };
       }
 
@@ -2209,19 +2486,24 @@ export function buildDirectPdfPaperHtml(opts: BuildDirectPdfPaperHtmlOptions): s
           stepsStack.appendChild(mcqRow);
         }
 
-        // Card-free handwritten lines directly on notebook paper
+        // Card-free handwritten lines directly on notebook paper (with sub-part breaks & sequential line reveal)
+        let lastPartKey = "";
         DATA.steps.forEach((st, idx) => {
           const row = document.createElement("div");
           let loopObj = null;
           if (st.isFinal) {
             loopObj = createFinalEmphasisSvg(DATA.ink.answer, st.text.length);
           }
+          const curPartKey = extractStepPartKey(st.text);
+          const isNewPart = Boolean(curPartKey && lastPartKey && curPartKey !== lastPartKey && !st.isFinal);
+          if (curPartKey) lastPartKey = curPartKey;
+
           const toneCls = st.isFinal
             ? " is-final" + (loopObj && loopObj.isLong ? " is-long-final" : "")
             : st.tone && st.tone !== "core"
               ? " tone-" + st.tone
               : "";
-          row.className = "hand-row" + toneCls;
+          row.className = "hand-row" + (isNewPart ? " is-new-part" : "") + toneCls;
 
           if (!st.isFinal) {
             const num = document.createElement("span");
@@ -2235,6 +2517,7 @@ export function buildDirectPdfPaperHtml(opts: BuildDirectPdfPaperHtmlOptions): s
           const txt = document.createElement("span");
           txt.className = "hand-text";
           txt.innerHTML = formatMathHtml(st.text);
+          const seqReveal = prepareSequentialLineReveal(txt);
           wrap.appendChild(txt);
 
           if (loopObj) {
@@ -2250,16 +2533,21 @@ export function buildDirectPdfPaperHtml(opts: BuildDirectPdfPaperHtmlOptions): s
           }
 
           stepsStack.appendChild(row);
-          stepRowEls.push({ row, txt, loop: loopObj });
+          stepRowEls.push({ row, txt, seqReveal, loop: loopObj });
         });
 
+        let trapNoteSeq = null;
         if (DATA.examinerTrap) {
           trapNoteEl = document.createElement("div");
           trapNoteEl.className = "hand-trap-note";
-          trapNoteEl.innerHTML =
-            '<span class="hand-trap-star">Note:</span> <span>' +
-            formatMathHtml(DATA.examinerTrap) +
-            "</span>";
+          const starSpan = document.createElement("span");
+          starSpan.className = "hand-trap-star";
+          starSpan.textContent = "Note:";
+          const noteBody = document.createElement("span");
+          noteBody.innerHTML = formatMathHtml(DATA.examinerTrap);
+          trapNoteSeq = prepareSequentialLineReveal(noteBody);
+          trapNoteEl.appendChild(starSpan);
+          trapNoteEl.appendChild(noteBody);
           stepsStack.appendChild(trapNoteEl);
         }
 
@@ -2282,7 +2570,9 @@ export function buildDirectPdfPaperHtml(opts: BuildDirectPdfPaperHtmlOptions): s
               boxEl.className = "hl-box" + (DATA.debugBoxes ? " debug-hl" : "");
               boxEl.style.background = HL_COLORS[h.tone || "yellow"] || HL_COLORS.yellow;
               hlLayer.appendChild(boxEl);
-              hlEntries.push({ el: boxEl, norm: h });
+              // Snap highlight box tightly onto the real printed text line inside the cropped question image!
+              const snappedNorm = snapHighlightBoxToInkLine(qImg, h);
+              hlEntries.push({ el: boxEl, norm: snappedNorm });
               items.push({ kind: "highlight", el: boxEl, weight: 0.9 });
             });
           }
@@ -2310,20 +2600,21 @@ export function buildDirectPdfPaperHtml(opts: BuildDirectPdfPaperHtmlOptions): s
 
           const totalW = items.reduce((a, it) => a + it.weight, 0) || 1;
           let accW = 0;
+          // Speech-matched steady pacing: 8% -> 88% of this beat's real TTS audio duration
           const scheduled = items.map((it) => {
-            const t0 = (accW / totalW) * 0.88;
+            const t0 = 0.08 + (accW / totalW) * 0.80;
             accW += it.weight;
-            const t1 = (accW / totalW) * 0.88;
+            const t1 = 0.08 + (accW / totalW) * 0.80;
             return Object.assign({}, it, { t0, t1 });
           });
 
-          return { startMs, endMs, durMs, items: scheduled };
+          return { kind: beat.kind || "working", startMs, endMs, durMs, items: scheduled };
         });
 
         totalDurationMs = Math.max(1500, cursorMs);
         window.__TOTAL_DURATION_MS__ = totalDurationMs;
 
-        splitRefs = { cropStage, qImg, hlEntries, stepsScrollBox, stepsStack, mcqCardEls, trapNoteEl, introHdrEl };
+        splitRefs = { cropStage, qImg, hlEntries, stepsScrollBox, stepsStack, mcqCardEls, trapNoteEl, trapNoteSeq, introHdrEl };
       }
 
       function syncSplitHighlights() {
@@ -2434,18 +2725,27 @@ export function buildDirectPdfPaperHtml(opts: BuildDirectPdfPaperHtmlOptions): s
               const ref = it.ref;
               if (itemP <= 0) {
                 ref.row.style.opacity = "0";
-                ref.txt.style.clipPath = DATA.isRtl ? "inset(0 0 0 100%)" : "inset(0 100% 0 0)";
+                if (ref.seqReveal) {
+                  applySequentialLineProgress(ref.seqReveal, 0, DATA.isRtl);
+                } else {
+                  ref.txt.style.clipPath = DATA.isRtl ? "inset(0 0 0 100%)" : "inset(0 100% 0 0)";
+                }
                 if (ref.loop) ref.loop.path.setAttribute("stroke-dashoffset", String(ref.loop.len));
               } else {
-                ref.row.style.opacity = String(Math.min(1, itemP * 6).toFixed(3));
-                const writeP = Math.min(1, itemP / 0.88);
-                const pct = ((1 - writeP) * 100).toFixed(2) + "%";
-                ref.txt.style.clipPath = DATA.isRtl
-                  ? "inset(0 0 0 " + pct + ")"
-                  : "inset(0 " + pct + " 0 0)";
+                ref.row.style.opacity = String(Math.min(1, itemP * 8).toFixed(3));
+                const writeP = Math.min(1, itemP / 0.94);
+                let activeTok = null;
+                if (ref.seqReveal) {
+                  activeTok = applySequentialLineProgress(ref.seqReveal, writeP, DATA.isRtl);
+                } else {
+                  const pct = ((1 - writeP) * 100).toFixed(2) + "%";
+                  ref.txt.style.clipPath = DATA.isRtl
+                    ? "inset(0 0 0 " + pct + ")"
+                    : "inset(0 " + pct + " 0 0)";
+                }
 
                 if (ref.loop) {
-                  const loopP = Math.max(0, Math.min(1, (itemP - 0.72) / 0.28));
+                  const loopP = Math.max(0, Math.min(1, (itemP - 0.74) / 0.26));
                   ref.loop.path.setAttribute(
                     "stroke-dashoffset",
                     String((ref.loop.len * (1 - loopP)).toFixed(1))
@@ -2457,17 +2757,48 @@ export function buildDirectPdfPaperHtml(opts: BuildDirectPdfPaperHtmlOptions): s
                 }
                 lastRevealedRow = ref.row;
 
-                if (DATA.penEnabled && writeP > 0.02 && writeP < 0.99) {
-                  activePen = { el: ref.txt, progress: writeP };
+                if (DATA.penEnabled && writeP > 0.01 && writeP < 0.99) {
+                  if (activeTok && activeTok.el) {
+                    activePen = { el: activeTok.el, progress: activeTok.progress };
+                  } else {
+                    activePen = { el: ref.txt, progress: writeP };
+                  }
                 }
               }
             }
           }
         }
 
-        // Update ON-PAPER camera glide + custom user handwriting stroke replay
+        // Compute spoken Examiner Note progress directly from its dedicated "examiner_note" beat!
+        const noteBeatPlan = beatPlans.find((bp) => bp.kind === "examiner_note") || null;
+        let noteProgress = 0;
+        let noteSpeakingNow = false;
+        if (noteBeatPlan) {
+          if (t >= noteBeatPlan.startMs) {
+            noteProgress = Math.max(0, Math.min(1, (t - noteBeatPlan.startMs) / Math.max(400, noteBeatPlan.durMs * 0.82)));
+            noteSpeakingNow = t >= noteBeatPlan.startMs && t <= noteBeatPlan.endMs;
+          }
+        } else if (DATA.examinerTrap) {
+          // Graceful backward-compatible fallback for older saved plans without an examiner_note beat
+          noteProgress = Math.max(0, Math.min(1, (globalP - 0.84) / 0.12));
+        }
+
+        // Update ON-PAPER camera glide, spoken Examiner Note ribbon & custom user handwriting stroke replay
         if (onPaperRefs) {
-          const { worldEl, sheetW, sheetH, vw, vh, cb, roughPad, hasOverflow, fullSideBySideOverflow, customStrokeEls } = onPaperRefs;
+          const {
+            worldEl,
+            sheetW,
+            sheetH,
+            vw,
+            vh,
+            cb,
+            roughPad,
+            hasOverflow,
+            fullSideBySideOverflow,
+            customStrokeEls,
+            onPaperNoteBanner,
+            onPaperNoteSeq,
+          } = onPaperRefs;
           const xCenter = fullSideBySideOverflow ? 16 : (vw - sheetW) / 2;
           const qTopPx = cb.y * sheetH;
           const qBotPx = (cb.y + cb.h) * sheetH;
@@ -2494,6 +2825,15 @@ export function buildDirectPdfPaperHtml(opts: BuildDirectPdfPaperHtmlOptions): s
             roughPad.style.transform = showPad ? "translateX(0)" : "translateX(36px)";
           }
 
+          if (onPaperNoteBanner) {
+            const fadeP = Math.min(1, noteProgress * 4);
+            onPaperNoteBanner.style.opacity = fadeP.toFixed(3);
+            onPaperNoteBanner.style.transform = "translateY(" + ((1 - fadeP) * 14).toFixed(1) + "px)";
+            if (onPaperNoteSeq) {
+              applySequentialLineProgress(onPaperNoteSeq, noteProgress, DATA.isRtl);
+            }
+          }
+
           // Animate user-drawn strokes from Interactive Handwriting Pad across global timeline (12%..88%)
           if (customStrokeEls.length > 0) {
             const count = customStrokeEls.length;
@@ -2506,7 +2846,7 @@ export function buildDirectPdfPaperHtml(opts: BuildDirectPdfPaperHtmlOptions): s
           }
         }
 
-        // Update SPLIT-WHITEBOARD smooth internal scroll, instant intro header, MCQ elimination & trap note
+        // Update SPLIT-WHITEBOARD smooth internal scroll, instant intro header, MCQ elimination & spoken Examiner Note
         if (splitRefs) {
           syncSplitHighlights();
           if (splitRefs.introHdrEl) {
@@ -2526,17 +2866,39 @@ export function buildDirectPdfPaperHtml(opts: BuildDirectPdfPaperHtmlOptions): s
             });
           }
           if (splitRefs.trapNoteEl) {
-            const tp = Math.max(0, Math.min(1, (globalP - 0.82) / 0.12));
-            splitRefs.trapNoteEl.style.opacity = tp.toFixed(3);
-            if (tp > 0.2) lastRevealedRow = splitRefs.trapNoteEl;
+            const fadeP = Math.min(1, noteProgress * 4);
+            splitRefs.trapNoteEl.style.opacity = fadeP.toFixed(3);
+            splitRefs.trapNoteEl.classList.toggle("speaking-now", noteSpeakingNow);
+            if (splitRefs.trapNoteSeq) {
+              const activeNoteTok = applySequentialLineProgress(splitRefs.trapNoteSeq, noteProgress, DATA.isRtl);
+              if (DATA.penEnabled && noteSpeakingNow && activeNoteTok && activeNoteTok.el && !activePen) {
+                activePen = { el: activeNoteTok.el, progress: activeNoteTok.progress };
+              }
+            }
+            if (fadeP > 0.1) lastRevealedRow = splitRefs.trapNoteEl;
           }
           const boxH = splitRefs.stepsScrollBox.clientHeight || 340;
           let scrollY = 0;
           if (lastRevealedRow) {
-            const bot = lastRevealedRow.offsetTop + lastRevealedRow.offsetHeight + 28;
+            const bot = lastRevealedRow.offsetTop + lastRevealedRow.offsetHeight + 36;
             if (bot > boxH) scrollY = bot - boxH;
           }
           splitRefs.stepsStack.style.transform = "translate3d(0, " + (-scrollY).toFixed(1) + "px, 0)";
+        }
+
+        // Smooth 450ms warm-paper crossfade veil at clip entry & exit (seamless transition between stitched questions!)
+        if (crossfadeVeilEl) {
+          const FADE_MS = 450;
+          let veilOpacity = 0;
+          if (t < FADE_MS) {
+            const pIn = Math.max(0, Math.min(1, t / FADE_MS));
+            const eased = 1 - Math.pow(1 - pIn, 3);
+            veilOpacity = 0.94 * (1 - eased);
+          } else if (totalDurationMs > 1800 && t > totalDurationMs - FADE_MS) {
+            const pOut = Math.max(0, Math.min(1, (t - (totalDurationMs - FADE_MS)) / FADE_MS));
+            veilOpacity = 0.94 * (pOut * pOut);
+          }
+          crossfadeVeilEl.style.opacity = veilOpacity > 0.004 ? veilOpacity.toFixed(3) : "0";
         }
 
         // Position realistic moving stylus pen tip directly at the live ink writing/drawing edge

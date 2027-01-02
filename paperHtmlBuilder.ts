@@ -8,6 +8,9 @@
  * - Smooth downward-scrolling paper camera keeping active writing above the subtitle safe zone
  */
 
+import type { WritingStyleId } from "./src/data/examBoards";
+import { resolvePaperHandwritingTypography } from "./serverHandwritingFonts";
+
 export type PaperAnnotationItem =
   | {
       type: "circle";
@@ -145,6 +148,7 @@ export interface BuildRealPaperHtmlOptions {
   questionText: string;
   paperStyle: "lined_paper" | "whiteboard" | "chalkboard";
   penStyle: "stylus" | "hand_pen" | "none";
+  writingStyle?: WritingStyleId;
   aspectRatio: "16:9" | "9:16" | "1:1" | "4:5";
   isRtl: boolean;
   figureMode: "cropped_image" | "geometric_construction" | "none";
@@ -273,25 +277,30 @@ export function buildRealPaperHtml(opts: BuildRealPaperHtmlOptions): string {
   const marginOffset = isVertical ? 42 : 76;
   const contentPadLeft = opts.isRtl ? (isVertical ? 26 : 56) : marginOffset + (isVertical ? 18 : 28);
   const contentPadRight = opts.isRtl ? marginOffset + (isVertical ? 18 : 28) : isVertical ? 26 : 56;
-  const handwritingFont = opts.isRtl
-    ? "'Amiri', 'Noto Naskh Arabic', 'Noto Sans Arabic', serif"
-    : "'Caveat', 'Kalam', 'Patrick Hand', 'Segoe Print', 'Bradley Hand', cursive";
-  const handwritingSize = opts.isRtl
+  const typo = resolvePaperHandwritingTypography(opts.writingStyle || "student", opts.isRtl);
+  const handwritingFont = typo.fontFamily;
+  const offlineFontStyle = typo.offlineFontFaceCss
+    ? `<style id="offline-handwriting-fonts">${typo.offlineFontFaceCss}</style>`
+    : "";
+  const extraFontLink = typo.googleFontsLinkHtml;
+  const baseBodyPx = opts.isRtl
     ? isVertical
-      ? "28px"
-      : "32px"
+      ? 28
+      : 32
     : isVertical
-      ? "31px"
+      ? 28
       : isSquare
-        ? "33px"
-        : "36px";
-  const headingSize = opts.isRtl
+        ? 30
+        : 32;
+  const baseHeadPx = opts.isRtl
     ? isVertical
-      ? "24px"
-      : "27px"
+      ? 24
+      : 27
     : isVertical
-      ? "27px"
-      : "30px";
+      ? 24
+      : 27;
+  const handwritingSize = `${Math.round(baseBodyPx * typo.sizeMultiplier)}px`;
+  const headingSize = `${Math.round(baseHeadPx * typo.sizeMultiplier)}px`;
 
   const compiledPlan = {
     paperTitle: opts.paperTitle,
@@ -375,6 +384,8 @@ export function buildRealPaperHtml(opts: BuildRealPaperHtmlOptions): string {
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  ${offlineFontStyle}
+  ${extraFontLink}
   <style>
     * { box-sizing: border-box; margin: 0; padding: 0; }
     html, body {
@@ -605,42 +616,61 @@ export function buildRealPaperHtml(opts: BuildRealPaperHtmlOptions): string {
       background-size: 24px 24px;
     }
 
-    /* Handwritten Solution Steps Flow */
+    /* Handwritten Solution Steps Flow (generous human-tutor breathing space) */
     #solution-flow {
       display: flex;
       flex-direction: column;
-      gap: 16px;
+      gap: 22px;
     }
 
     .beat-block {
       position: relative;
-      padding: 4px 0 8px 0;
+      padding: 6px 0 12px 0;
     }
 
     .beat-heading {
       font-family: ${handwritingFont};
       font-size: ${headingSize};
       font-weight: 700;
+      letter-spacing: ${typo.letterSpacing};
       color: ${p.accent};
-      line-height: 1.3;
-      margin-bottom: 6px;
+      line-height: 1.45;
+      margin-bottom: 8px;
       min-height: 1.2em;
     }
 
     .hw-line {
       font-family: ${handwritingFont};
       font-size: ${handwritingSize};
-      font-weight: 600;
-      line-height: 1.35;
+      font-weight: ${Math.max(400, typo.fontWeight)};
+      letter-spacing: ${typo.letterSpacing};
+      line-height: ${typo.lineHeight};
       color: ${p.ink};
-      margin: 4px 0;
-      min-height: 1.25em;
+      margin: 8px 0;
+      min-height: 1.3em;
       white-space: pre-wrap;
       word-break: break-word;
     }
     .hw-line.tone-accent { color: ${p.accent}; }
     .hw-line.tone-answer { color: ${p.answer}; font-weight: 700; }
-    .hw-line.tone-muted { color: ${p.muted}; font-size: 0.88em; }
+    .hw-line.tone-muted {
+      color: ${p.muted};
+      font-size: 0.90em;
+      margin-top: 12px;
+      padding: 8px 14px;
+      border-left: 3px solid ${p.accent};
+      background: rgba(245, 158, 11, 0.08);
+      border-radius: 0 8px 8px 0;
+    }
+    #paper-crossfade-veil {
+      position: fixed;
+      inset: 0;
+      background: ${p.bg};
+      z-index: 120;
+      pointer-events: none;
+      opacity: 0;
+      will-change: opacity;
+    }
     .hw-line .ink-underline {
       border-bottom: 2.5px solid ${p.accent};
       padding-bottom: 1px;
@@ -768,6 +798,7 @@ export function buildRealPaperHtml(opts: BuildRealPaperHtmlOptions): string {
 
       <div id="pen-actor">${handPenSvg}</div>
     </div>
+    <div id="paper-crossfade-veil"></div>
   </div>
 
   <script type="application/json" id="paper-plan">${safeJsonForScriptTag(compiledPlan)}</script>
@@ -1499,9 +1530,10 @@ export function buildRealPaperHtml(opts: BuildRealPaperHtmlOptions): string {
             continue;
           }
 
-          // Reserve final 15% of each beat as a natural reading/breathing pause
-          const writeWindowMs = Math.max(900, b.durationMs * 0.85);
-          const progress = Math.max(0, Math.min(1, localMs / writeWindowMs));
+          // Steady speech-matched window: 6% lead-in -> 88% of this beat's real TTS audio duration
+          const leadInMs = b.durationMs * 0.06;
+          const writeWindowMs = Math.max(900, b.durationMs * 0.82);
+          const progress = Math.max(0, Math.min(1, (localMs - leadInMs) / writeWindowMs));
           const isBeatActive = elapsedMs >= b.startMs && elapsedMs <= b.endMs;
 
           if (isBeatActive) {
@@ -1678,6 +1710,21 @@ export function buildRealPaperHtml(opts: BuildRealPaperHtmlOptions): string {
           penActor.classList.toggle("active", penVisible);
           penActor.classList.toggle("highlighting", penVisible && isHighlightingNow);
           penActor.style.transform = "translate3d(" + penX.toFixed(1) + "px, " + penY.toFixed(1) + "px, 0)";
+        }
+
+        // Smooth 450ms warm-paper crossfade veil at clip entry & exit
+        const veilEl = document.getElementById("paper-crossfade-veil");
+        if (veilEl) {
+          const FADE_MS = 450;
+          let vOp = 0;
+          if (elapsedMs < FADE_MS) {
+            const pIn = Math.max(0, Math.min(1, elapsedMs / FADE_MS));
+            vOp = 0.94 * (1 - (1 - Math.pow(1 - pIn, 3)));
+          } else if (totalDurationMs > 1800 && elapsedMs > totalDurationMs - FADE_MS) {
+            const pOut = Math.max(0, Math.min(1, (elapsedMs - (totalDurationMs - FADE_MS)) / FADE_MS));
+            vOp = 0.94 * pOut * pOut;
+          }
+          veilEl.style.opacity = vOp > 0.004 ? vOp.toFixed(3) : "0";
         }
       }
 
