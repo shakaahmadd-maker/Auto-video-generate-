@@ -16,6 +16,8 @@
  *
  * Locked 1:1 to spoken audio via window.__BEAT_DURATIONS_MS__ and window.__seekToMs(ms).
  */
+import fs from "node:fs";
+import path from "node:path";
 import {
   getExamBoardConfig,
   getInkPaletteConfig,
@@ -26,6 +28,40 @@ import {
   type PaperArchetypeId,
   type WritingStyleId,
 } from "./src/data/examBoards";
+import {
+  compileAnimatedDiagramElements,
+  tokenizeDiagramLabel,
+  type AnimatedDiagramElement,
+  type DiagramPrimitiveKind,
+} from "./src/lib/animatedDiagramPrimitives";
+
+let _cachedOfflineFontCss: string | null = null;
+function getEmbeddedHandwritingFontCss(): string {
+  if (_cachedOfflineFontCss !== null) return _cachedOfflineFontCss;
+  const specs: Array<{ family: string; weight: number; file: string }> = [
+    { family: "Kalam", weight: 400, file: "Kalam-400.woff2" },
+    { family: "Kalam", weight: 700, file: "Kalam-700.woff2" },
+    { family: "Caveat", weight: 700, file: "Caveat-700.woff2" },
+    { family: "Patrick Hand", weight: 400, file: "PatrickHand-400.woff2" },
+  ];
+  const rules: string[] = [];
+  const fontsDir = path.resolve(process.cwd(), "assets", "fonts");
+  for (const s of specs) {
+    try {
+      const fp = path.join(fontsDir, s.file);
+      if (fs.existsSync(fp)) {
+        const b64 = fs.readFileSync(fp).toString("base64");
+        rules.push(
+          `@font-face{font-family:'${s.family}';font-style:normal;font-weight:${s.weight};font-display:block;src:url('data:font/woff2;base64,${b64}') format('woff2');}`
+        );
+      }
+    } catch {
+      // Ignore missing font file and rely on remaining installed fonts
+    }
+  }
+  _cachedOfflineFontCss = rules.length > 0 ? `<style id="offline-handwriting-fonts">${rules.join("\n")}</style>` : "";
+  return _cachedOfflineFontCss;
+}
 
 export interface DirectPdfNormalizedHighlight {
   /** Normalized left edge (0.0 to 1.0) relative to the active question image (top-left origin) */
@@ -59,14 +95,18 @@ export interface DirectPdfWritableZone {
 }
 
 export interface DirectPdfDiagramCue {
-  kind: "arrow" | "circle" | "label" | "underline";
+  kind: DiagramPrimitiveKind;
   /** Normalized 0.0..1.0 relative to the question image */
   x1: number;
   y1: number;
   x2?: number;
   y2?: number;
+  /** Normalized 0.0..1.0 spline points for smooth curves / inverted waves */
+  points?: Array<[number, number]>;
   text?: string;
+  dashed?: boolean;
   tone?: "blue" | "red" | "green" | "orange";
+  order?: number;
 }
 
 export interface DirectPdfCustomStroke {
@@ -330,13 +370,14 @@ export function normalizeHighlightBox(
     y = convertBottomLeftToTopLeft(y, height, 1.0);
   }
 
-  x = Math.max(0.01, Math.min(0.95, x));
-  y = Math.max(0.01, Math.min(0.92, y));
-  width = Math.max(0.04, Math.min(0.99 - x, width));
-  height = Math.max(0.025, Math.min(0.96 - y, height));
+  x = Math.max(0.02, Math.min(0.92, x));
+  y = Math.max(0.02, Math.min(0.88, y));
+  width = Math.max(0.05, Math.min(0.96 - x, width));
+  // Clamp to thin single-line highlighter ribbon (never a giant rectangle swallowing diagrams/blank space!)
+  height = Math.max(0.018, Math.min(0.044, height));
 
-  if (y + height > 0.96) {
-    height = Math.max(0.025, 0.96 - y);
+  if (y + height > 0.90) {
+    y = Math.max(0.02, 0.90 - height);
   }
 
   const toneRaw = typeof raw.tone === "string" ? raw.tone : "yellow";
@@ -405,17 +446,11 @@ export function buildDirectPdfPaperHtml(opts: BuildDirectPdfPaperHtmlOptions): s
   const cleanAnswerLine: DirectPdfDottedLine | null =
     opts.answerLine && Number.isFinite(opts.answerLine.y) ? opts.answerLine : null;
 
-  const hasPdfWritableSpace =
-    cleanWritableZones.reduce((acc, z) => acc + z.height, 0) >= 0.075 ||
-    cleanDottedLines.length >= 2;
-
-  // Decide Genuine Direct-On-Paper vs Card-Free Split Paper:
-  // Use Genuine Direct-On-Paper whenever we have the full PDF page AND either PyMuPDF found blank space
-  // OR user didn't explicitly force split_whiteboard (we still create a clean fallback blank margin pad if tight).
+  // Decide Genuine Direct-On-Paper vs Card-Free Left/Right Split Paper:
+  // Always honor on_paper when full PDF page exists (even on Dokploy v5.4.1 without /writable-zones,
+  // because our instant client-side canvas pixel scanner detects exact dotted lines & blank spaces!).
   const useOnPaperMode =
-    hasFullPage &&
-    opts.layoutMode !== "split_whiteboard" &&
-    (hasPdfWritableSpace || opts.layoutMode === "on_paper");
+    hasFullPage && opts.layoutMode !== "split_whiteboard";
 
   const activeQuestionImageSrc = useOnPaperMode
     ? opts.pageImageDataUrl
@@ -532,7 +567,16 @@ export function buildDirectPdfPaperHtml(opts: BuildDirectPdfPaperHtmlOptions): s
     compiledSteps[compiledSteps.length - 1].isFinal = true;
   }
 
-  // Build normalized beat data (highlights + diagram cues + step indices)
+  // Build normalized beat data (highlights + pre-compiled fixed-seed hand-drawn diagram cues + step indices)
+  const cropBoxForCues = clampedCropBox
+    ? {
+        y: clampedCropBox[0] / 1000,
+        x: clampedCropBox[1] / 1000,
+        h: Math.max(0.15, (clampedCropBox[2] - clampedCropBox[0]) / 1000),
+        w: Math.max(0.25, (clampedCropBox[3] - clampedCropBox[1]) / 1000),
+      }
+    : { x: 0.05, y: 0.06, w: 0.90, h: 0.82 };
+
   const normalizedBeats = opts.beats.map((beat, bIdx) => {
     const highlights: DirectPdfNormalizedHighlight[] = [];
     if (Array.isArray(beat.highlights)) {
@@ -541,15 +585,51 @@ export function buildDirectPdfPaperHtml(opts: BuildDirectPdfPaperHtmlOptions): s
         if (norm) highlights.push(norm);
       }
     }
-    const diagramCues: DirectPdfDiagramCue[] = Array.isArray(beat.diagram_cues)
-      ? beat.diagram_cues.slice(0, 8)
+    const rawCues: DirectPdfDiagramCue[] = Array.isArray(beat.diagram_cues)
+      ? beat.diagram_cues.slice(0, 12)
       : [];
+
+    // Map cues into target SVG space (full-page for on_paper; crop-relative for split_whiteboard)
+    const mappedElements: AnimatedDiagramElement[] = rawCues.map((c, cIdx) => {
+      const mx = (v: number) =>
+        useOnPaperMode ? cropBoxForCues.x + Math.max(0.01, Math.min(0.99, v)) * cropBoxForCues.w : v;
+      const my = (v: number) =>
+        useOnPaperMode ? cropBoxForCues.y + Math.max(0.01, Math.min(0.99, v)) * cropBoxForCues.h : v;
+      return {
+        id: `b${bIdx}_c${cIdx}`,
+        kind: c.kind || "arrow",
+        x1: mx(Number(c.x1) || 0.5),
+        y1: my(Number(c.y1) || 0.5),
+        x2: c.x2 !== undefined ? mx(Number(c.x2)) : undefined,
+        y2: c.y2 !== undefined ? my(Number(c.y2)) : undefined,
+        points: Array.isArray(c.points)
+          ? c.points
+              .filter((p) => Array.isArray(p) && p.length >= 2)
+              .map(([px, py]) => [mx(Number(px)), my(Number(py))] as [number, number])
+          : undefined,
+        text: c.text,
+        dashed: Boolean(c.dashed),
+        tone: c.tone || (c.kind === "checkmark" ? "red" : "green"),
+        order: c.order,
+      };
+    });
+
+    const compiledCues = compileAnimatedDiagramElements(mappedElements, {
+      width: 1000,
+      height: 1000,
+      seed: 2024 + bIdx * 37,
+      roughness: 0.85,
+    }).map((item) => ({
+      ...item,
+      labelTokens: item.label ? tokenizeDiagramLabel(item.label.text) : undefined,
+    }));
+
     return {
       id: beat.id || `beat_${bIdx + 1}`,
       kind: beat.kind || "working",
       stepIds: beatStepIdMap[bIdx] || [],
       highlights,
-      diagramCues,
+      compiledCues,
     };
   });
 
@@ -661,8 +741,9 @@ export function buildDirectPdfPaperHtml(opts: BuildDirectPdfPaperHtmlOptions): s
   };
 
   const isPortrait = opts.aspectRatio === "9:16" || opts.aspectRatio === "4:5";
-  const topPanelFlexBasis = isPortrait ? "42%" : "44%";
+  const topPanelFlexBasis = isPortrait ? "42%" : "48%";
   const deskBg = inkCfg.isDark ? "#0D111A" : "#E8E3D9";
+  const embeddedFontCss = opts.isRtl ? "" : getEmbeddedHandwritingFontCss();
 
   return `<!DOCTYPE html>
 <html lang="${opts.isRtl ? "ar" : "en"}" dir="${dirAttr}">
@@ -670,6 +751,7 @@ export function buildDirectPdfPaperHtml(opts: BuildDirectPdfPaperHtmlOptions): s
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>${escapeHtml(opts.questionNumber)} — ${escapeHtml(opts.paperTitle)}</title>
+  ${embeddedFontCss}
   ${googleFontsLink}
   <style>
     * { box-sizing: border-box; margin: 0; padding: 0; }
@@ -914,13 +996,23 @@ export function buildDirectPdfPaperHtml(opts: BuildDirectPdfPaperHtmlOptions): s
       max-width: 48%;
     }
 
+    #split-body {
+      flex: 1 1 0;
+      min-height: 0;
+      display: flex;
+      flex-direction: ${isPortrait ? "column" : "row"};
+      gap: 12px;
+      overflow: hidden;
+    }
+
     #question-panel {
       flex: 0 0 ${topPanelFlexBasis};
       min-height: 0;
+      min-width: 0;
       background: #FFFFFF;
       border: 1px solid ${inkCfg.cropCardBorder};
       border-radius: 10px;
-      padding: 10px 16px;
+      padding: ${isPortrait ? "8px 12px" : "12px 14px"};
       display: flex;
       align-items: center;
       justify-content: center;
@@ -945,7 +1037,7 @@ export function buildDirectPdfPaperHtml(opts: BuildDirectPdfPaperHtmlOptions): s
     #question-img {
       display: block;
       max-width: 100%;
-      max-height: calc(${topPanelFlexBasis === "42%" ? "42vh" : "44vh"} - 24px);
+      max-height: ${isPortrait ? "calc(42vh - 20px)" : "calc(100vh - 96px)"};
       width: auto;
       height: auto;
       object-fit: contain;
@@ -1036,9 +1128,9 @@ export function buildDirectPdfPaperHtml(opts: BuildDirectPdfPaperHtmlOptions): s
     .hand-text {
       display: inline-block;
       font-family: ${handFontFamily};
-      font-size: ${isPortrait ? `${Math.round(24 * writingCfg.mathScale)}px` : `${Math.round(29 * writingCfg.mathScale)}px`};
-      font-weight: ${writingCfg.fontWeight};
-      line-height: 1.32;
+      font-size: ${isPortrait ? `${Math.round(25 * writingCfg.mathScale)}px` : `${Math.round(27 * writingCfg.mathScale)}px`};
+      font-weight: ${Math.max(500, writingCfg.fontWeight)};
+      line-height: 1.34;
       letter-spacing: ${writingCfg.letterSpacing};
       color: ${inkCfg.coreInk};
       clip-path: inset(0 100% 0 0);
@@ -1056,16 +1148,42 @@ export function buildDirectPdfPaperHtml(opts: BuildDirectPdfPaperHtmlOptions): s
       color: ${inkCfg.trapInk};
     }
     .hand-row.is-final {
-      margin-top: 4px;
-      padding: 6px 14px;
+      margin-top: 8px;
+      margin-bottom: 18px;
+      padding: 6px 14px 10px 14px;
       width: auto;
       max-width: 96%;
       position: relative;
     }
+    .hand-row.is-final.is-long-final {
+      padding: 4px 4px 12px 4px;
+      width: 100%;
+    }
     .hand-row.is-final .hand-text {
       color: ${inkCfg.answerInk};
       font-weight: 700;
-      font-size: ${isPortrait ? "26px" : "31px"};
+      font-size: ${isPortrait ? "26px" : "29px"};
+    }
+    .hand-intro-hdr {
+      font-family: ${handFontFamily};
+      font-size: ${isPortrait ? "20px" : "22px"};
+      font-weight: 700;
+      color: ${inkCfg.formulaInk};
+      opacity: 0;
+      margin-bottom: 4px;
+      border-bottom: 1.5px dashed rgba(37, 99, 235, 0.35);
+      padding-bottom: 3px;
+      display: inline-block;
+    }
+    .pdf-final-underline {
+      position: absolute;
+      left: 0;
+      right: 0;
+      bottom: -5px;
+      width: 100%;
+      height: 11px;
+      pointer-events: none;
+      overflow: visible;
     }
     .hand-mark-tag {
       flex: 0 0 auto;
@@ -1231,17 +1349,19 @@ export function buildDirectPdfPaperHtml(opts: BuildDirectPdfPaperHtmlOptions): s
       <div class="q-meta-right">${escapeHtml(opts.questionTitle)} · Page ${opts.pageNumber}</div>
     </div>
 
-    <div id="question-panel">
-      <div id="crop-stage" class="${opts.debugBoxes ? "debug-active" : ""}">
-        <img id="question-img" src="${activeQuestionImageSrc}" alt="${escapeHtml(opts.questionNumber)}" />
-        <div id="highlight-layer"></div>
-        <svg id="split-cue-svg" viewBox="0 0 1000 1000" preserveAspectRatio="none"></svg>
+    <div id="split-body">
+      <div id="question-panel">
+        <div id="crop-stage" class="${opts.debugBoxes ? "debug-active" : ""}">
+          <img id="question-img" src="${activeQuestionImageSrc}" alt="${escapeHtml(opts.questionNumber)}" />
+          <div id="highlight-layer"></div>
+          <svg id="split-cue-svg" viewBox="0 0 1000 1000" preserveAspectRatio="none"></svg>
+        </div>
       </div>
-    </div>
 
-    <div id="whiteboard-panel">
-      <div id="steps-scroll-box">
-        <div id="steps-stack"></div>
+      <div id="whiteboard-panel">
+        <div id="steps-scroll-box">
+          <div id="steps-stack"></div>
+        </div>
       </div>
     </div>
   </div>`
@@ -1253,10 +1373,10 @@ export function buildDirectPdfPaperHtml(opts: BuildDirectPdfPaperHtmlOptions): s
     (function () {
       const DATA = ${safeJsonForInlineScript(payload)};
       const HL_COLORS = {
-        yellow: "rgba(250, 204, 21, 0.36)",
-        green: "rgba(74, 222, 128, 0.32)",
-        pink: "rgba(244, 114, 182, 0.30)",
-        blue: "rgba(96, 165, 250, 0.32)",
+        yellow: "rgba(250, 204, 21, 0.30)",
+        green: "rgba(74, 222, 128, 0.26)",
+        pink: "rgba(244, 114, 182, 0.24)",
+        blue: "rgba(96, 165, 250, 0.26)",
       };
       const CUE_COLORS = {
         blue: "#2563EB",
@@ -1309,109 +1429,331 @@ export function buildDirectPdfPaperHtml(opts: BuildDirectPdfPaperHtmlOptions): s
         // Subscripts: R_T, V_1, E_k, I_max
         s = s.replace(/([A-Za-z])_\\{([^}]+)\\}/g, "$1<sub>$2</sub>");
         s = s.replace(/([A-Za-z])_([A-Za-z0-9]{1,4})\\b/g, "$1<sub>$2</sub>");
+        // Common un-underscored physics subscripts when standalone tokens (FD -> F_D, RT -> R_T, Ek -> E_k)
+        s = s.replace(/\\bF(D|T|net|max)\\b/g, "F<sub>$1</sub>");
+        s = s.replace(/\\bR(T|tot|eff)\\b/g, "R<sub>$1</sub>");
+        s = s.replace(/\\bE(k|p|K|P)\\b/g, "E<sub>$1</sub>");
         // Clean multiplication asterisk between digits/variables
         s = s.replace(/(\\d|\\))\\s*\\*\\s*(\\d|\\()/g, "$1 × $2");
         return s;
       }
 
-      // Organic hand-drawn sketchy SVG ellipse loop around final answers
-      function createSketchyLoopSvg(color) {
+      // Organic hand-drawn emerald emphasis: sketchy ellipse loop for short answers, crisp double-underline for long multi-part answers!
+      function createFinalEmphasisSvg(color, textLen) {
         const ns = "http://www.w3.org/2000/svg";
         const svg = document.createElementNS(ns, "svg");
+        const path = document.createElementNS(ns, "path");
+        const strokeCol = color || "#059669";
+        if ((textLen || 0) > 26) {
+          svg.setAttribute("class", "pdf-final-underline");
+          svg.setAttribute("viewBox", "0 0 300 12");
+          svg.setAttribute("preserveAspectRatio", "none");
+          path.setAttribute("d", "M 2 3 Q 150 1 298 3.5 M 6 9 Q 150 7.5 294 9.5");
+          path.setAttribute("fill", "none");
+          path.setAttribute("stroke", strokeCol);
+          path.setAttribute("stroke-width", "2.4");
+          path.setAttribute("stroke-linecap", "round");
+          path.setAttribute("stroke-dasharray", "620");
+          path.setAttribute("stroke-dashoffset", "620");
+          svg.appendChild(path);
+          return { svg, path, len: 620, isLong: true };
+        }
         svg.setAttribute("class", "pdf-final-loop");
         svg.setAttribute("viewBox", "0 0 240 60");
         svg.setAttribute("preserveAspectRatio", "none");
-        const path = document.createElementNS(ns, "path");
         path.setAttribute(
           "d",
           "M 14 14 C 60 3, 185 4, 226 14 C 238 22, 236 44, 222 50 C 175 58, 52 57, 14 48 C 3 40, 4 19, 18 11"
         );
         path.setAttribute("fill", "rgba(16, 185, 129, 0.08)");
-        path.setAttribute("stroke", color || "#059669");
+        path.setAttribute("stroke", strokeCol);
         path.setAttribute("stroke-width", "2.6");
         path.setAttribute("stroke-linecap", "round");
         path.setAttribute("stroke-dasharray", "640");
         path.setAttribute("stroke-dashoffset", "640");
         svg.appendChild(path);
-        return { svg, path, len: 640 };
+        return { svg, path, len: 640, isLong: false };
       }
 
-      // Add a hand-drawn SVG diagram cue (arrow, circle, underline, label)
-      function appendDiagramCue(svgEl, cue, baseBox) {
+      // Render a pre-compiled fixed-seed Rough-style SVG diagram element (zero frame flicker!)
+      // Supports axes, lines, smooth/dashed curves, arrows, plotted dots, circles, table checkmarks & math-subscript labels.
+      function appendCompiledDiagramCue(svgEl, item) {
         const ns = "http://www.w3.org/2000/svg";
-        const color = CUE_COLORS[cue.tone || "red"] || "#DC2626";
-        const bx = baseBox ? baseBox.x : 0;
-        const by = baseBox ? baseBox.y : 0;
-        const bw = baseBox ? baseBox.w : 1;
-        const bh = baseBox ? baseBox.h : 1;
-
-        const mapX = (nx) => (bx + Math.max(0.01, Math.min(0.99, Number(nx) || 0.5)) * bw) * 1000;
-        const mapY = (ny) => (by + Math.max(0.01, Math.min(0.99, Number(ny) || 0.5)) * bh) * 1000;
-
         const g = document.createElementNS(ns, "g");
         g.style.opacity = "0";
-        const x1 = mapX(cue.x1);
-        const y1 = mapY(cue.y1);
-        const x2 = mapX(cue.x2 !== undefined ? cue.x2 : cue.x1 + 0.12);
-        const y2 = mapY(cue.y2 !== undefined ? cue.y2 : cue.y1);
 
-        let strokePath = null;
-        let pathLen = 300;
-        if (cue.kind === "circle") {
-          const r = Math.max(18, Math.min(85, Math.hypot(x2 - x1, y2 - y1) || 34));
-          strokePath = document.createElementNS(ns, "ellipse");
-          strokePath.setAttribute("cx", String(x1));
-          strokePath.setAttribute("cy", String(y1));
-          strokePath.setAttribute("rx", String(r));
-          strokePath.setAttribute("ry", String(r * 0.78));
-          strokePath.setAttribute("fill", "none");
-          strokePath.setAttribute("stroke", color);
-          strokePath.setAttribute("stroke-width", "4");
-          strokePath.setAttribute("stroke-linecap", "round");
-          pathLen = Math.round(2 * Math.PI * r);
-          strokePath.setAttribute("stroke-dasharray", String(pathLen));
-          strokePath.setAttribute("stroke-dashoffset", String(pathLen));
-          g.appendChild(strokePath);
-        } else if (cue.kind === "arrow" || cue.kind === "underline") {
-          strokePath = document.createElementNS(ns, "path");
-          const mx = (x1 + x2) / 2;
-          const my = (y1 + y2) / 2 - (cue.kind === "arrow" ? 12 : 0);
-          let d = "M " + x1.toFixed(1) + " " + y1.toFixed(1) + " Q " + mx.toFixed(1) + " " + my.toFixed(1) + " " + x2.toFixed(1) + " " + y2.toFixed(1);
-          if (cue.kind === "arrow") {
-            const ang = Math.atan2(y2 - my, x2 - mx);
-            const hl = 15;
-            const ax1 = x2 - hl * Math.cos(ang - 0.52);
-            const ay1 = y2 - hl * Math.sin(ang - 0.52);
-            const ax2 = x2 - hl * Math.cos(ang + 0.52);
-            const ay2 = y2 - hl * Math.sin(ang + 0.52);
-            d += " M " + ax1.toFixed(1) + " " + ay1.toFixed(1) + " L " + x2.toFixed(1) + " " + y2.toFixed(1) + " L " + ax2.toFixed(1) + " " + ay2.toFixed(1);
+        let mainPath = null;
+        let headPath = null;
+        let dotEl = null;
+        let labelGroup = null;
+
+        if (item.pathD) {
+          if (item.dashed) {
+            const defs = document.createElementNS(ns, "defs");
+            const mask = document.createElementNS(ns, "mask");
+            const maskId = "dm-" + item.key;
+            mask.setAttribute("id", maskId);
+            const maskPath = document.createElementNS(ns, "path");
+            maskPath.setAttribute("d", item.pathD);
+            maskPath.setAttribute("fill", "none");
+            maskPath.setAttribute("stroke", "#FFFFFF");
+            maskPath.setAttribute("stroke-width", String((item.strokeWidth || 4.6) + 8));
+            maskPath.setAttribute("stroke-linecap", "round");
+            maskPath.setAttribute("stroke-dasharray", String(item.pathLength || 300));
+            maskPath.setAttribute("stroke-dashoffset", String(item.pathLength || 300));
+            mask.appendChild(maskPath);
+            defs.appendChild(mask);
+            g.appendChild(defs);
+
+            const visPath = document.createElementNS(ns, "path");
+            visPath.setAttribute("d", item.pathD);
+            visPath.setAttribute("fill", "none");
+            visPath.setAttribute("stroke", item.color || "#1E8449");
+            visPath.setAttribute("stroke-width", String(item.strokeWidth || 4.6));
+            visPath.setAttribute("stroke-linecap", "round");
+            visPath.setAttribute("stroke-linejoin", "round");
+            visPath.setAttribute("stroke-dasharray", "13 10");
+            visPath.setAttribute("mask", "url(#" + maskId + ")");
+            g.appendChild(visPath);
+            mainPath = maskPath;
+          } else {
+            mainPath = document.createElementNS(ns, "path");
+            mainPath.setAttribute("d", item.pathD);
+            mainPath.setAttribute("fill", "none");
+            mainPath.setAttribute("stroke", item.color || "#1E8449");
+            mainPath.setAttribute("stroke-width", String(item.strokeWidth || 4.6));
+            mainPath.setAttribute("stroke-linecap", "round");
+            mainPath.setAttribute("stroke-linejoin", "round");
+            mainPath.setAttribute("stroke-dasharray", String(item.pathLength || 300));
+            mainPath.setAttribute("stroke-dashoffset", String(item.pathLength || 300));
+            g.appendChild(mainPath);
           }
-          strokePath.setAttribute("d", d);
-          strokePath.setAttribute("fill", "none");
-          strokePath.setAttribute("stroke", color);
-          strokePath.setAttribute("stroke-width", "4");
-          strokePath.setAttribute("stroke-linecap", "round");
-          strokePath.setAttribute("stroke-linejoin", "round");
-          pathLen = Math.max(80, Math.round(Math.hypot(x2 - x1, y2 - y1) * 1.45) + 40);
-          strokePath.setAttribute("stroke-dasharray", String(pathLen));
-          strokePath.setAttribute("stroke-dashoffset", String(pathLen));
-          g.appendChild(strokePath);
         }
 
-        if (cue.text) {
-          const txt = document.createElementNS(ns, "text");
-          txt.setAttribute("x", String(cue.kind === "label" ? x1 : x2 + 6));
-          txt.setAttribute("y", String(cue.kind === "label" ? y1 : y2 - 6));
-          txt.setAttribute("fill", color);
-          txt.setAttribute("font-size", "22");
-          txt.setAttribute("font-weight", "700");
-          txt.setAttribute("font-family", "${handFontFamily.replace(/"/g, "'")}");
-          txt.textContent = cue.text;
-          g.appendChild(txt);
+        if (item.headPathD) {
+          headPath = document.createElementNS(ns, "path");
+          headPath.setAttribute("d", item.headPathD);
+          headPath.setAttribute("fill", "none");
+          headPath.setAttribute("stroke", item.color || "#1E8449");
+          headPath.setAttribute("stroke-width", String(item.strokeWidth || 4.6));
+          headPath.setAttribute("stroke-linecap", "round");
+          headPath.setAttribute("stroke-linejoin", "round");
+          headPath.setAttribute("stroke-dasharray", String(item.headLength || 80));
+          headPath.setAttribute("stroke-dashoffset", String(item.headLength || 80));
+          g.appendChild(headPath);
+        }
+
+        if (item.dot) {
+          dotEl = document.createElementNS(ns, "circle");
+          dotEl.setAttribute("cx", String(item.dot.cx));
+          dotEl.setAttribute("cy", String(item.dot.cy));
+          dotEl.setAttribute("r", "0");
+          dotEl.setAttribute("fill", item.color || "#1E8449");
+          dotEl.setAttribute("stroke", "#FFFFFF");
+          dotEl.setAttribute("stroke-width", "2.5");
+          g.appendChild(dotEl);
+        }
+
+        if (item.label) {
+          labelGroup = document.createElementNS(ns, "g");
+          labelGroup.style.opacity = "0";
+          const tokens = Array.isArray(item.labelTokens) ? item.labelTokens : [{ text: item.label.text }];
+          const buildTextEl = (isHalo) => {
+            const el = document.createElementNS(ns, "text");
+            el.setAttribute("x", String(item.label.x));
+            el.setAttribute("y", String(item.label.y));
+            el.setAttribute("text-anchor", item.label.anchor || "start");
+            el.setAttribute("font-size", "24");
+            el.setAttribute("font-weight", "700");
+            el.setAttribute("font-family", "${handFontFamily.replace(/"/g, "'")}");
+            if (isHalo) {
+              el.setAttribute("fill", "#FFFFFF");
+              el.setAttribute("stroke", "#FFFFFF");
+              el.setAttribute("stroke-width", "7");
+              el.setAttribute("stroke-linejoin", "round");
+            } else {
+              el.setAttribute("fill", item.color || "#1E8449");
+            }
+            tokens.forEach((tk) => {
+              const span = document.createElementNS(ns, "tspan");
+              if (tk.script === "sub") {
+                span.setAttribute("font-size", "0.72em");
+                span.setAttribute("dy", "0.28em");
+                span.textContent = tk.text;
+                el.appendChild(span);
+                const reset = document.createElementNS(ns, "tspan");
+                reset.setAttribute("dy", "-0.28em");
+                reset.textContent = "\\u200B";
+                el.appendChild(reset);
+              } else if (tk.script === "sup") {
+                span.setAttribute("font-size", "0.72em");
+                span.setAttribute("dy", "-0.38em");
+                span.textContent = tk.text;
+                el.appendChild(span);
+                const reset = document.createElementNS(ns, "tspan");
+                reset.setAttribute("dy", "0.38em");
+                reset.textContent = "\\u200B";
+                el.appendChild(reset);
+              } else {
+                span.textContent = tk.text;
+                el.appendChild(span);
+              }
+            });
+            return el;
+          };
+          labelGroup.appendChild(buildTextEl(true));
+          labelGroup.appendChild(buildTextEl(false));
+          g.appendChild(labelGroup);
         }
 
         svgEl.appendChild(g);
-        return { g, strokePath, pathLen };
+        return {
+          g,
+          svgEl,
+          mainPath,
+          pathLen: item.pathLength || 300,
+          headPath,
+          headLen: item.headLength || 80,
+          dotEl,
+          dotR: item.dot ? item.dot.r : 0,
+          labelGroup,
+        };
+      }
+
+      // Instant client-side pixel scanner: detects real dotted answer lines & open white working zones
+      // directly from the rendered PDF page image (works even on Dokploy v5.4.1 without PyMuPDF /writable-zones!).
+      function scanPdfImageWritableZones(imgEl, cb) {
+        const result = { zones: [], dottedLines: [], answerLine: null };
+        try {
+          if (!imgEl || !imgEl.naturalWidth || !imgEl.naturalHeight) return result;
+          const W = 480;
+          const H = Math.max(240, Math.round(W * (imgEl.naturalHeight / imgEl.naturalWidth)));
+          const canvas = document.createElement("canvas");
+          canvas.width = W;
+          canvas.height = H;
+          const ctx = canvas.getContext("2d", { willReadFrequently: true });
+          if (!ctx) return result;
+          ctx.drawImage(imgEl, 0, 0, W, H);
+          const data = ctx.getImageData(0, 0, W, H).data;
+
+          const xMin = Math.max(8, Math.floor(Math.max(0.06, cb.x) * W));
+          const xMax = Math.min(W - 8, Math.ceil(Math.min(0.94, cb.x + cb.w) * W));
+          const scanW = Math.max(40, xMax - xMin);
+          const yStart = Math.max(8, Math.floor(cb.y * H));
+          const yEnd = Math.min(Math.floor(0.895 * H), Math.ceil((cb.y + cb.h) * H));
+
+          const rowDark = new Float32Array(H);
+          const rowSpan = new Float32Array(H);
+          const rowLeft = new Float32Array(H);
+          const rowTrans = new Int32Array(H);
+
+          for (let y = yStart; y < yEnd; y++) {
+            let dark = 0;
+            let firstX = -1;
+            let lastX = -1;
+            let prevDark = false;
+            let trans = 0;
+            const rowOff = y * W * 4;
+            for (let x = xMin; x < xMax; x++) {
+              const i = rowOff + x * 4;
+              const lum = (data[i] + data[i + 1] + data[i + 2]) * 0.3333;
+              const isDark = lum < 210;
+              if (isDark) {
+                dark++;
+                if (firstX < 0) firstX = x;
+                lastX = x;
+              }
+              if (isDark && !prevDark) trans++;
+              prevDark = isDark;
+            }
+            rowDark[y] = dark / scanW;
+            rowSpan[y] = firstX >= 0 ? (lastX - firstX) / W : 0;
+            rowLeft[y] = firstX >= 0 ? firstX / W : 0.1;
+            rowTrans[y] = trans;
+          }
+
+          // 1. Detect dotted/solid exam answer lines (thin 1-3px ink band with >= 10px pure white directly above)
+          let y = yStart + 10;
+          while (y < yEnd - 4) {
+            if (rowDark[y] > 0.008 && rowSpan[y] >= 0.22) {
+              let bandEnd = y;
+              let maxSpan = rowSpan[y];
+              let bestLeft = rowLeft[y];
+              let maxTrans = rowTrans[y];
+              while (bandEnd + 1 < yEnd && rowDark[bandEnd + 1] > 0.006) {
+                bandEnd++;
+                if (rowSpan[bandEnd] > maxSpan) {
+                  maxSpan = rowSpan[bandEnd];
+                  bestLeft = rowLeft[bandEnd];
+                }
+                if (rowTrans[bandEnd] > maxTrans) maxTrans = rowTrans[bandEnd];
+              }
+              const bandH = bandEnd - y + 1;
+              if (bandH <= 4 && (maxTrans >= 10 || maxSpan >= 0.28)) {
+                let clearAbove = 0;
+                for (let k = y - 1; k >= Math.max(yStart, y - 18); k--) {
+                  if (rowDark[k] <= 0.005) clearAbove++;
+                  else break;
+                }
+                if (clearAbove >= 9) {
+                  result.dottedLines.push({
+                    x: Math.max(0.08, Math.min(0.65, bestLeft)),
+                    y: Number(((y + bandEnd) * 0.5 / H).toFixed(4)),
+                    width: Math.max(0.24, Math.min(0.84, maxSpan)),
+                    is_final_answer_line: false,
+                  });
+                }
+              }
+              y = bandEnd + 2;
+            } else {
+              y++;
+            }
+          }
+
+          if (result.dottedLines.length > 0) {
+            const lastDl = result.dottedLines[result.dottedLines.length - 1];
+            if (lastDl.width <= 0.58 || result.dottedLines.length === 1) {
+              lastDl.is_final_answer_line = true;
+              result.answerLine = lastDl;
+            }
+          }
+
+          // 2. Detect open white blank working spaces (contiguous pure white bands >= 22px tall)
+          let runStart = -1;
+          for (let ry = yStart; ry <= yEnd; ry++) {
+            const isBlank = ry < yEnd && rowDark[ry] <= 0.0045;
+            if (isBlank) {
+              if (runStart < 0) runStart = ry;
+            } else if (runStart >= 0) {
+              const runH = ry - runStart;
+              if (runH >= 22) {
+                const padTop = Math.min(6, Math.floor(runH * 0.14));
+                const padBot = Math.min(6, Math.floor(runH * 0.14));
+                const zy = (runStart + padTop) / H;
+                const zh = (runH - padTop - padBot) / H;
+                if (zh >= 0.025 && zy + zh <= 0.898) {
+                  result.zones.push({
+                    kind: "open_space",
+                    x: Math.max(0.085, cb.x + 0.02),
+                    y: Number(zy.toFixed(4)),
+                    width: Math.min(0.82, Math.max(0.55, cb.w - 0.06)),
+                    height: Number(zh.toFixed(4)),
+                  });
+                }
+              }
+              runStart = -1;
+            }
+          }
+        } catch {
+          // Ignore canvas errors gracefully
+        }
+        return result;
+      }
+
+      // Extract part key like "(a)", "(b)", "(b)(i)", "(c)" from start of a step for multi-part block alignment
+      function extractStepPartKey(txt) {
+        const m = String(txt || "").trim().match(/^(\([a-z]\)(?:\s*\([ivx]+\))?)/i);
+        return m ? m[1].replace(/\s+/g, "").toLowerCase() : "";
       }
 
       // ================================================================
@@ -1451,38 +1793,78 @@ export function buildDirectPdfPaperHtml(opts: BuildDirectPdfPaperHtmlOptions): s
             }
           : { x: 0.05, y: 0.06, w: 0.90, h: 0.82 };
 
-        // Determine writable slots directly on the real PDF page from PyMuPDF zones
+        // Determine writable slots directly on the real PDF page:
+        // Prefer PyMuPDF vector zones when available; otherwise run instant client-side canvas pixel scan
+        // so Direct-On-PDF works even on Dokploy v5.4.1 without /writable-zones!
         const stepEls = [];
-        const dotted = Array.isArray(DATA.dottedLines) ? DATA.dottedLines.filter((d) => d.y <= 0.905) : [];
-        const zones = Array.isArray(DATA.writableZones) ? DATA.writableZones : [];
+        let dotted = Array.isArray(DATA.dottedLines) ? DATA.dottedLines.filter((d) => d.y <= 0.905) : [];
+        let zones = Array.isArray(DATA.writableZones) ? DATA.writableZones : [];
+        let resolvedAnswerLine = DATA.answerLine || null;
 
-        // Build vertical writing anchors inside PyMuPDF's exact safe blank zones
+        if (dotted.length < 2 && zones.length === 0) {
+          const scanned = scanPdfImageWritableZones(imgEl, cb);
+          if (scanned.dottedLines.length > 0) dotted = scanned.dottedLines;
+          if (scanned.zones.length > 0) zones = scanned.zones;
+          if (!resolvedAnswerLine && scanned.answerLine) resolvedAnswerLine = scanned.answerLine;
+        }
+
+        // Build vertical writing anchors inside safe blank zones / dotted lines
         const stepSlots = [];
         const overflowStepIndices = [];
-
-        // Prefer dotted answer lines if enough dotted lines exist; otherwise use largest open blank zones
         const totalSteps = DATA.steps.length;
         const usableDotted = dotted.filter((d) => !d.is_final_answer_line);
 
-        if (usableDotted.length >= Math.max(2, totalSteps - 1)) {
-          // Snap each handwritten step directly onto the exam paper's real dotted lines!
+        // Group dotted lines into distinct part blocks whenever vertical gap > 5.5% of page (e.g. skipped over a diagram/prompt)
+        const dottedBlocks = [];
+        for (let di = 0; di < dotted.length; di++) {
+          const dl = dotted[di];
+          if (dottedBlocks.length === 0 || dl.y - dottedBlocks[dottedBlocks.length - 1][dottedBlocks[dottedBlocks.length - 1].length - 1].y > 0.055) {
+            dottedBlocks.push([dl]);
+          } else {
+            dottedBlocks[dottedBlocks.length - 1].push(dl);
+          }
+        }
+
+        if (usableDotted.length >= Math.max(2, Math.min(totalSteps - 1, 3)) && dotted.length >= 2) {
+          // Multi-part aware dotted-line assignment: jump cleanly to next blank block when step switches (a) -> (b) -> (c)!
+          let blockIdx = 0;
+          let lineInBlock = 0;
+          let lastPart = "";
+          const baseFont = Math.max(18, Math.min(26, Math.round(sheetW * 0.0215)));
+
           for (let i = 0; i < totalSteps; i++) {
             const st = DATA.steps[i];
-            if (st.isFinal && DATA.answerLine) {
+            const partKey = extractStepPartKey(st.text);
+            if (partKey && lastPart && partKey !== lastPart && blockIdx + 1 < dottedBlocks.length) {
+              blockIdx++;
+              lineInBlock = 0;
+            }
+            if (partKey) lastPart = partKey;
+
+            if (st.isFinal && resolvedAnswerLine && st.text.length <= 36) {
               stepSlots.push({
-                x: DATA.answerLine.x,
-                y: DATA.answerLine.y - 0.022,
-                width: DATA.answerLine.width,
-                fontSize: Math.max(17, Math.round(sheetW * 0.021)),
+                x: resolvedAnswerLine.x + 0.008,
+                y: Math.max(0.04, resolvedAnswerLine.y - 0.024),
+                width: Math.max(0.32, resolvedAnswerLine.width - 0.015),
+                fontSize: Math.min(27, baseFont + 2),
                 isOverflow: false,
               });
-            } else if (i < dotted.length) {
-              const dl = dotted[i];
+              continue;
+            }
+
+            while (blockIdx < dottedBlocks.length && lineInBlock >= dottedBlocks[blockIdx].length) {
+              blockIdx++;
+              lineInBlock = 0;
+            }
+
+            if (blockIdx < dottedBlocks.length) {
+              const dl = dottedBlocks[blockIdx][lineInBlock];
+              lineInBlock++;
               stepSlots.push({
                 x: dl.x + 0.008,
-                y: dl.y - 0.021,
-                width: Math.max(0.35, dl.width - 0.02),
-                fontSize: Math.max(17, Math.round(sheetW * 0.0205)),
+                y: Math.max(0.04, dl.y - 0.023),
+                width: Math.max(0.38, dl.width - 0.016),
+                fontSize: baseFont,
                 isOverflow: false,
               });
             } else {
@@ -1491,19 +1873,28 @@ export function buildDirectPdfPaperHtml(opts: BuildDirectPdfPaperHtmlOptions): s
             }
           }
         } else if (zones.length > 0) {
-          // Flow handwritten steps smoothly inside PyMuPDF's open white working boxes (strict running cursor_y!)
+          // Flow handwritten steps smoothly inside open white working boxes (multi-part aware!)
           let zIdx = 0;
           let cursorY = zones[0].y + 0.008;
-          const lineStepNorm = Math.max(0.028, Math.min(0.044, (zones.reduce((a, z) => a + z.height, 0) - 0.02) / Math.max(1, totalSteps)));
-          const fontPx = Math.max(17, Math.min(27, Math.round(sheetH * lineStepNorm * 0.62)));
+          let lastPart = "";
+          const totalZoneH = zones.reduce((a, z) => a + z.height, 0);
+          const lineStepNorm = Math.max(0.027, Math.min(0.044, (totalZoneH - 0.018) / Math.max(1, totalSteps)));
+          const fontPx = Math.max(18, Math.min(27, Math.round(sheetH * lineStepNorm * 0.64)));
 
           for (let i = 0; i < totalSteps; i++) {
             const st = DATA.steps[i];
-            if (st.isFinal && DATA.answerLine) {
+            const partKey = extractStepPartKey(st.text);
+            if (partKey && lastPart && partKey !== lastPart && zIdx + 1 < zones.length) {
+              zIdx++;
+              cursorY = zones[zIdx].y + 0.008;
+            }
+            if (partKey) lastPart = partKey;
+
+            if (st.isFinal && resolvedAnswerLine && st.text.length <= 36) {
               stepSlots.push({
-                x: DATA.answerLine.x + 0.01,
-                y: DATA.answerLine.y - 0.022,
-                width: Math.max(0.30, DATA.answerLine.width - 0.02),
+                x: resolvedAnswerLine.x + 0.01,
+                y: Math.max(0.04, resolvedAnswerLine.y - 0.024),
+                width: Math.max(0.30, resolvedAnswerLine.width - 0.02),
                 fontSize: Math.min(27, fontPx + 2),
                 isOverflow: false,
               });
@@ -1524,7 +1915,7 @@ export function buildDirectPdfPaperHtml(opts: BuildDirectPdfPaperHtmlOptions): s
                 fontSize: fontPx,
                 isOverflow: false,
               });
-              const extraLines = st.text.length > 68 ? 1.55 : 1.0;
+              const extraLines = st.text.length > 64 ? 1.55 : 1.0;
               cursorY += lineStepNorm * extraLines;
             } else {
               overflowStepIndices.push(i);
@@ -1532,17 +1923,38 @@ export function buildDirectPdfPaperHtml(opts: BuildDirectPdfPaperHtmlOptions): s
             }
           }
         } else {
-          // No PyMuPDF blank zone detected -> place overflow steps cleanly on rough-work sheet beside PDF
+          // Dense page (no blank white working zones) -> clean side-by-side lined pad beside the exam paper
           for (let i = 0; i < totalSteps; i++) {
             overflowStepIndices.push(i);
             stepSlots.push({ isOverflow: true });
           }
         }
 
+        // If ALL steps went to overflow (dense MCQ page with zero blank space) on landscape 16:9,
+        // dock paper cleanly on the left 47% and expand rough-work pad cleanly on the right 49% so zero overlap occurs!
+        const fullSideBySideOverflow =
+          DATA.aspectRatio !== "9:16" &&
+          DATA.aspectRatio !== "4:5" &&
+          overflowStepIndices.length >= Math.max(2, totalSteps - 1);
+        let effSheetW = sheetW;
+        let effSheetH = sheetH;
+        if (fullSideBySideOverflow) {
+          effSheetW = Math.round(vw * 0.465);
+          effSheetH = Math.round(effSheetW * (natH / natW));
+          wrapEl.style.width = effSheetW + "px";
+          wrapEl.style.height = effSheetH + "px";
+          if (roughPad) {
+            roughPad.style.width = "48.5vw";
+            roughPad.style.top = "56px";
+            roughPad.style.bottom = "16px";
+            roughPad.style.maxHeight = "calc(100vh - 72px)";
+          }
+        }
+
         // Render DOM elements for every handwritten step directly on the paper (or rough-work pad)
         DATA.steps.forEach((st, idx) => {
           const slot = stepSlots[idx] || { isOverflow: true };
-          const slant = (((idx * 7) % 5) - 2) * 0.16; // subtle organic handwriting micro-tilt
+          const slant = (((idx * 7) % 5) - 2) * 0.14; // subtle organic handwriting micro-tilt
           const inkColor =
             st.isFinal || st.tone === "answer"
               ? DATA.ink.answer
@@ -1576,7 +1988,7 @@ export function buildDirectPdfPaperHtml(opts: BuildDirectPdfPaperHtmlOptions): s
 
             let loopObj = null;
             if (st.isFinal) {
-              loopObj = createSketchyLoopSvg(DATA.ink.answer);
+              loopObj = createFinalEmphasisSvg(DATA.ink.answer, st.text.length);
               lineEl.appendChild(loopObj.svg);
             }
 
@@ -1591,24 +2003,29 @@ export function buildDirectPdfPaperHtml(opts: BuildDirectPdfPaperHtmlOptions): s
           } else {
             // Overflow line inside the slide-in rough-work pad
             const row = document.createElement("div");
-            row.className = "hand-row" + (st.isFinal ? " is-final" : "");
+            let loopObj = null;
+            if (st.isFinal) {
+              loopObj = createFinalEmphasisSvg(DATA.ink.answer, st.text.length);
+            }
+            row.className = "hand-row" + (st.isFinal ? " is-final" + (loopObj && loopObj.isLong ? " is-long-final" : "") : "");
+            const wrap = document.createElement("span");
+            wrap.className = "hand-text-wrap";
             const txt = document.createElement("span");
             txt.className = "hand-text";
-            txt.style.fontSize = "21px";
+            txt.style.fontSize = "22px";
             txt.style.color = inkColor;
             txt.innerHTML = formatMathHtml(st.text);
-            row.appendChild(txt);
+            wrap.appendChild(txt);
+            if (loopObj) {
+              wrap.appendChild(loopObj.svg);
+            }
+            row.appendChild(wrap);
             if (DATA.showMarkBadges && st.markTag) {
               const mk = document.createElement("span");
               mk.className = "hand-mark-tag";
-              mk.style.fontSize = "15px";
+              mk.style.fontSize = "16px";
               mk.textContent = st.markTag;
               row.appendChild(mk);
-            }
-            let loopObj = null;
-            if (st.isFinal) {
-              loopObj = createSketchyLoopSvg(DATA.ink.answer);
-              row.appendChild(loopObj.svg);
             }
             roughLinesEl.appendChild(row);
             stepEls.push({
@@ -1616,7 +2033,7 @@ export function buildDirectPdfPaperHtml(opts: BuildDirectPdfPaperHtmlOptions): s
               txt,
               loop: loopObj,
               isOverflow: true,
-              focusYNorm: cb.y + cb.h * 0.5,
+              focusYNorm: cb.y + cb.h * 0.45,
             });
           }
         });
@@ -1696,10 +2113,12 @@ export function buildDirectPdfPaperHtml(opts: BuildDirectPdfPaperHtmlOptions): s
             });
           }
 
-          if (Array.isArray(beat.diagramCues)) {
-            beat.diagramCues.forEach((cue) => {
-              const cueObj = appendDiagramCue(cueSvg, cue, cb);
-              items.push({ kind: "cue", cueObj, weight: 0.9 });
+          if (Array.isArray(beat.compiledCues)) {
+            beat.compiledCues.forEach((cue) => {
+              const cueObj = appendCompiledDiagramCue(cueSvg, cue);
+              items.push({ kind: "cue", cueObj, weight: 1.15 });
+              if (cue.dot) beatFocusY = cue.dot.cy / 1000;
+              else if (cue.label) beatFocusY = cue.label.y / 1000;
             });
           }
 
@@ -1736,19 +2155,20 @@ export function buildDirectPdfPaperHtml(opts: BuildDirectPdfPaperHtmlOptions): s
         onPaperRefs = {
           worldEl,
           wrapEl,
-          sheetW,
-          sheetH,
+          sheetW: effSheetW,
+          sheetH: effSheetH,
           vw,
           vh,
           cb,
           roughPad,
           hasOverflow: overflowStepIndices.length > 0,
+          fullSideBySideOverflow,
           customStrokeEls,
         };
       }
 
       // ================================================================
-      // CARD-FREE GOODNOTES SPLIT RENDERER (FALLBACK FOR DENSE MCQs)
+      // CARD-FREE GOODNOTES SPLIT RENDERER (LEFT/RIGHT ON 16:9, TOP/BOT ON 9:16)
       // ================================================================
       function buildSplitScene() {
         const cropStage = document.getElementById("crop-stage");
@@ -1762,6 +2182,14 @@ export function buildDirectPdfPaperHtml(opts: BuildDirectPdfPaperHtmlOptions): s
         const stepRowEls = [];
         const mcqCardEls = [];
         let trapNoteEl = null;
+
+        // Instant handwritten topic header so the notebook is NEVER blank during the opening intro narration
+        const introHdrEl = document.createElement("div");
+        introHdrEl.className = "hand-intro-hdr";
+        introHdrEl.textContent =
+          (DATA.questionNumber ? DATA.questionNumber + " — " : "") +
+          (DATA.questionTitle || "Worked Solution");
+        stepsStack.appendChild(introHdrEl);
 
         // Optional handwritten MCQ elimination row
         if (Array.isArray(DATA.mcqOptions) && DATA.mcqOptions.length >= 2) {
@@ -1784,7 +2212,15 @@ export function buildDirectPdfPaperHtml(opts: BuildDirectPdfPaperHtmlOptions): s
         // Card-free handwritten lines directly on notebook paper
         DATA.steps.forEach((st, idx) => {
           const row = document.createElement("div");
-          const toneCls = st.isFinal ? " is-final" : st.tone && st.tone !== "core" ? " tone-" + st.tone : "";
+          let loopObj = null;
+          if (st.isFinal) {
+            loopObj = createFinalEmphasisSvg(DATA.ink.answer, st.text.length);
+          }
+          const toneCls = st.isFinal
+            ? " is-final" + (loopObj && loopObj.isLong ? " is-long-final" : "")
+            : st.tone && st.tone !== "core"
+              ? " tone-" + st.tone
+              : "";
           row.className = "hand-row" + toneCls;
 
           if (!st.isFinal) {
@@ -1801,9 +2237,7 @@ export function buildDirectPdfPaperHtml(opts: BuildDirectPdfPaperHtmlOptions): s
           txt.innerHTML = formatMathHtml(st.text);
           wrap.appendChild(txt);
 
-          let loopObj = null;
-          if (st.isFinal) {
-            loopObj = createSketchyLoopSvg(DATA.ink.answer);
+          if (loopObj) {
             wrap.appendChild(loopObj.svg);
           }
           row.appendChild(wrap);
@@ -1853,10 +2287,10 @@ export function buildDirectPdfPaperHtml(opts: BuildDirectPdfPaperHtmlOptions): s
             });
           }
 
-          if (Array.isArray(beat.diagramCues)) {
-            beat.diagramCues.forEach((cue) => {
-              const cueObj = appendDiagramCue(cueSvg, cue, null);
-              items.push({ kind: "cue", cueObj, weight: 0.9 });
+          if (Array.isArray(beat.compiledCues)) {
+            beat.compiledCues.forEach((cue) => {
+              const cueObj = appendCompiledDiagramCue(cueSvg, cue);
+              items.push({ kind: "cue", cueObj, weight: 1.15 });
             });
           }
 
@@ -1889,7 +2323,7 @@ export function buildDirectPdfPaperHtml(opts: BuildDirectPdfPaperHtmlOptions): s
         totalDurationMs = Math.max(1500, cursorMs);
         window.__TOTAL_DURATION_MS__ = totalDurationMs;
 
-        splitRefs = { cropStage, qImg, hlEntries, stepsScrollBox, stepsStack, mcqCardEls, trapNoteEl };
+        splitRefs = { cropStage, qImg, hlEntries, stepsScrollBox, stepsStack, mcqCardEls, trapNoteEl, introHdrEl };
       }
 
       function syncSplitHighlights() {
@@ -1958,15 +2392,42 @@ export function buildDirectPdfPaperHtml(opts: BuildDirectPdfPaperHtmlOptions): s
                 it.el.style.transform = "scaleX(" + itemP.toFixed(4) + ")";
               }
             } else if (it.kind === "cue") {
+              const c = it.cueObj;
               if (itemP <= 0) {
-                it.cueObj.g.style.opacity = "0";
+                c.g.style.opacity = "0";
               } else {
-                it.cueObj.g.style.opacity = "1";
-                if (it.cueObj.strokePath) {
-                  it.cueObj.strokePath.setAttribute(
-                    "stroke-dashoffset",
-                    String((it.cueObj.pathLen * (1 - itemP)).toFixed(1))
-                  );
+                c.g.style.opacity = "1";
+                const strokeP = c.headPath ? Math.min(1, itemP / 0.74) : Math.min(1, itemP / 0.84);
+                const headP = c.headPath ? Math.max(0, Math.min(1, (itemP - 0.64) / 0.28)) : 0;
+                const labelP = Math.max(0, Math.min(1, (itemP - 0.68) / 0.30));
+                if (c.mainPath) {
+                  c.mainPath.setAttribute("stroke-dashoffset", String((c.pathLen * (1 - strokeP)).toFixed(1)));
+                  if (DATA.penEnabled && strokeP > 0.02 && strokeP < 0.99 && typeof c.mainPath.getTotalLength === "function") {
+                    try {
+                      const totalL = c.mainPath.getTotalLength();
+                      const pt = c.mainPath.getPointAtLength(totalL * strokeP);
+                      const svgRect = c.svgEl.getBoundingClientRect();
+                      if (svgRect.width > 10 && svgRect.height > 10) {
+                        activePen = {
+                          screenX: svgRect.left + (pt.x / 1000) * svgRect.width,
+                          screenY: svgRect.top + (pt.y / 1000) * svgRect.height,
+                          progress: strokeP,
+                        };
+                      }
+                    } catch {
+                      // ignore SVG path length errors
+                    }
+                  }
+                }
+                if (c.headPath) {
+                  c.headPath.setAttribute("stroke-dashoffset", String((c.headLen * (1 - headP)).toFixed(1)));
+                }
+                if (c.dotEl && c.dotR > 0) {
+                  const dotScale = Math.min(1, itemP / 0.45);
+                  c.dotEl.setAttribute("r", (c.dotR * dotScale).toFixed(2));
+                }
+                if (c.labelGroup) {
+                  c.labelGroup.style.opacity = labelP.toFixed(3);
                 }
               }
             } else if (it.kind === "step") {
@@ -2006,8 +2467,8 @@ export function buildDirectPdfPaperHtml(opts: BuildDirectPdfPaperHtmlOptions): s
 
         // Update ON-PAPER camera glide + custom user handwriting stroke replay
         if (onPaperRefs) {
-          const { worldEl, wrapEl, sheetW, sheetH, vw, vh, cb, roughPad, hasOverflow, customStrokeEls } = onPaperRefs;
-          const xCenter = (vw - sheetW) / 2;
+          const { worldEl, sheetW, sheetH, vw, vh, cb, roughPad, hasOverflow, fullSideBySideOverflow, customStrokeEls } = onPaperRefs;
+          const xCenter = fullSideBySideOverflow ? 16 : (vw - sheetW) / 2;
           const qTopPx = cb.y * sheetH;
           const qBotPx = (cb.y + cb.h) * sheetH;
           const focusPx = targetFocusY * sheetH;
@@ -2028,8 +2489,9 @@ export function buildDirectPdfPaperHtml(opts: BuildDirectPdfPaperHtmlOptions): s
 
           if (hasOverflow && roughPad) {
             roughPad.style.display = "block";
-            roughPad.style.opacity = anyOverflowVisible ? "1" : "0";
-            roughPad.style.transform = anyOverflowVisible ? "translateX(0)" : "translateX(36px)";
+            const showPad = fullSideBySideOverflow || anyOverflowVisible;
+            roughPad.style.opacity = showPad ? "1" : "0";
+            roughPad.style.transform = showPad ? "translateX(0)" : "translateX(36px)";
           }
 
           // Animate user-drawn strokes from Interactive Handwriting Pad across global timeline (12%..88%)
@@ -2044,9 +2506,13 @@ export function buildDirectPdfPaperHtml(opts: BuildDirectPdfPaperHtmlOptions): s
           }
         }
 
-        // Update SPLIT-WHITEBOARD smooth internal scroll, MCQ elimination & trap note
+        // Update SPLIT-WHITEBOARD smooth internal scroll, instant intro header, MCQ elimination & trap note
         if (splitRefs) {
           syncSplitHighlights();
+          if (splitRefs.introHdrEl) {
+            const hp = Math.max(0, Math.min(1, t / 450));
+            splitRefs.introHdrEl.style.opacity = hp.toFixed(3);
+          }
           if (splitRefs.mcqCardEls.length > 0) {
             const elims = splitRefs.mcqCardEls.filter((m) => m.opt.status !== "correct");
             splitRefs.mcqCardEls.forEach((m) => {
@@ -2067,25 +2533,34 @@ export function buildDirectPdfPaperHtml(opts: BuildDirectPdfPaperHtmlOptions): s
           const boxH = splitRefs.stepsScrollBox.clientHeight || 340;
           let scrollY = 0;
           if (lastRevealedRow) {
-            const bot = lastRevealedRow.offsetTop + lastRevealedRow.offsetHeight + 24;
+            const bot = lastRevealedRow.offsetTop + lastRevealedRow.offsetHeight + 28;
             if (bot > boxH) scrollY = bot - boxH;
           }
           splitRefs.stepsStack.style.transform = "translate3d(0, " + (-scrollY).toFixed(1) + "px, 0)";
         }
 
-        // Position realistic moving stylus pen tip directly at the live ink writing edge
+        // Position realistic moving stylus pen tip directly at the live ink writing/drawing edge
         if (activePen && penEl) {
-          const rect = activePen.el.getBoundingClientRect();
-          if (rect.width > 2 && rect.height > 2) {
-            const x = DATA.isRtl
-              ? rect.left + rect.width * (1 - activePen.progress)
-              : rect.left + rect.width * activePen.progress;
-            const wobbleY = Math.sin(activePen.progress * 38) * 3.2;
-            const wobbleRot = Math.cos(activePen.progress * 26) * 2.5;
-            const y = rect.top + rect.height * 0.62 + wobbleY;
+          if (typeof activePen.screenX === "number" && typeof activePen.screenY === "number") {
+            const wobbleRot = Math.cos(activePen.progress * 26) * 2.2;
             penEl.style.opacity = "1";
             penEl.style.transform =
-              "translate3d(" + x.toFixed(1) + "px, " + y.toFixed(1) + "px, 0) rotate(" + wobbleRot.toFixed(1) + "deg)";
+              "translate3d(" + activePen.screenX.toFixed(1) + "px, " + activePen.screenY.toFixed(1) + "px, 0) rotate(" + wobbleRot.toFixed(1) + "deg)";
+          } else if (activePen.el) {
+            const rect = activePen.el.getBoundingClientRect();
+            if (rect.width > 2 && rect.height > 2) {
+              const x = DATA.isRtl
+                ? rect.left + rect.width * (1 - activePen.progress)
+                : rect.left + rect.width * activePen.progress;
+              const wobbleY = Math.sin(activePen.progress * 38) * 3.2;
+              const wobbleRot = Math.cos(activePen.progress * 26) * 2.5;
+              const y = rect.top + rect.height * 0.62 + wobbleY;
+              penEl.style.opacity = "1";
+              penEl.style.transform =
+                "translate3d(" + x.toFixed(1) + "px, " + y.toFixed(1) + "px, 0) rotate(" + wobbleRot.toFixed(1) + "deg)";
+            } else {
+              penEl.style.opacity = "0";
+            }
           } else {
             penEl.style.opacity = "0";
           }
@@ -2112,9 +2587,23 @@ export function buildDirectPdfPaperHtml(opts: BuildDirectPdfPaperHtmlOptions): s
       }
 
       function startNow() {
-        buildScene();
-        renderAtMs(0);
-        if (!rafId) rafId = requestAnimationFrame(playRealtime);
+        const launch = () => {
+          buildScene();
+          renderAtMs(0);
+          if (!rafId) rafId = requestAnimationFrame(playRealtime);
+        };
+        if (document.fonts && document.fonts.ready) {
+          let done = false;
+          const finish = () => {
+            if (done) return;
+            done = true;
+            launch();
+          };
+          document.fonts.ready.then(finish, finish);
+          setTimeout(finish, 260);
+        } else {
+          launch();
+        }
       }
 
       const activeImg =

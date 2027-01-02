@@ -3523,9 +3523,7 @@ async function createServer() {
         ((croppedImageDataUrl && croppedImageBase64 && croppedImageMime) ||
           (pageImageDataUrl && pageImageBase64 && pageImageMime))
       ) {
-        const debugBoxes =
-          req.body?.debug_boxes === true ||
-          String(process.env.DEBUG_BOXES || "").toLowerCase() === "true";
+        const debugBoxes = req.body?.debug_boxes === true;
 
         const clampedCropBox = clampQuestionCropBox(questionBox);
 
@@ -3754,8 +3752,16 @@ async function createServer() {
             examProfile.guidanceBlock,
             `RTL Mode: ${isRtlScript ? "true" : "false"}`,
             explainQuestionFirst
-              ? `EXPLAIN & HIGHLIGHT FIRST (MANDATORY BEAT 1): Beat 1 (kind: "intro") MUST explain what the cropped question asks in ${narrationLanguage}, reference 1 to 3 normalized highlight indices (0.0..1.0 top-left origin relative to the cropped image), leave step_indices EMPTY on Beat 1, and transition warmly into solving.`
+              ? `EXPLAIN & HIGHLIGHT FIRST (BRIEF BEAT 1): Beat 1 (kind: "intro") MUST be concise (1 short sentence, 10-16 words max so writing begins quickly!), reference 1 to 2 thin single-line highlights (height 0.02..0.04 ONLY, never covering diagrams or blank spaces), and leave step_indices EMPTY on Beat 1.`
               : `Explain-Question-First Mode: OFF (you may begin revealing steps on Beat 1).`,
+            `CRITICAL VISUAL RULES FOR REAL-PAPER SOLVING:`,
+            `- THIN HIGHLIGHTS ONLY: Every highlight MUST target a single printed text line or key value (height 0.020..0.040) with its exact verbatim "phrase". NEVER draw tall boxes over blank spaces or figures.`,
+            `- LIVE ANIMATED DIAGRAM / GRAPH / TABLE DRAWING (MANDATORY — NEVER JUST DESCRIBE IN TEXT): Whenever ANY part asks to draw, label, plot, sketch, or tick on a Figure, Graph, or Table, you MUST emit concrete "diagram_cues" in exact normalized (0.0..1.0) coordinates directly over the PDF figure:`,
+            `  * Force / vector diagrams (e.g. Fig. 1.1 sphere): emit "arrow" cues anchored on the object (equal lengths when forces balance) with labels like "Drag force (F_D)" and "Weight (W)" in tone="green".`,
+            `  * Graphs (e.g. Fig. 4.1 stress-strain): emit "line" or "curve" from origin to the exact grid point + a "dot" cue at that coordinate with label e.g. "(3.5, 4.0)" in tone="green".`,
+            `  * Wave / curve sketches (e.g. Fig. 5.3 inverted wave): emit a "curve" cue with dashed=true and 6-9 [x, y] points passing through the exact printed nodes/antinodes + label e.g. "t = 0.24 s" in tone="green".`,
+            `  * Tick-box tables (e.g. Table 4.1): emit "checkmark" cues placed cleanly inside each correct cell in tone="red".`,
+            `- MULTI-PART PREFIXES: For multi-part questions, begin each part's working lines with its exact part prefix like "(a) ...", "(b)(i) ...", "(c) ..." and use proper underscores for subscripts (e.g. "F_D", "R_T", "66_29Cu").`,
             retryReason
               ? `\nCORRECTION REQUIRED — PREVIOUS ATTEMPT WAS REJECTED: ${retryReason}\nSTOP AND RE-READ THE CROPPED IMAGE CAREFULLY! Your question_summary, steps, and final_answer MUST solve the exact problem shown in the attached cropped image for ${questionNumber}.`
               : "",
@@ -3903,17 +3909,41 @@ async function createServer() {
                         diagram_cues: {
                           type: "array",
                           description:
-                            "Optional hand-drawn pen annotations on any diagram/graph (arrows like current I, circled nodes, short labels V1/V2) in 0.0..1.0 normalized coords relative to the question image.",
+                            "Animated tutor-ink SVG overlays drawn directly on top of the PDF figure, graph, or table in 0.0..1.0 normalized coords (use green for figures/graphs/waves, red for table checkmarks & mark points).",
                           items: {
                             type: "object",
                             properties: {
-                              kind: { type: "string", enum: ["arrow", "circle", "label", "underline"] },
+                              kind: {
+                                type: "string",
+                                enum: [
+                                  "axes",
+                                  "line",
+                                  "curve",
+                                  "arrow",
+                                  "dot",
+                                  "circle",
+                                  "checkmark",
+                                  "underline",
+                                  "label",
+                                ],
+                              },
                               x1: { type: "number" },
                               y1: { type: "number" },
                               x2: { type: "number" },
                               y2: { type: "number" },
+                              points: {
+                                type: "array",
+                                description:
+                                  "Normalized [[x, y], ...] control points for smooth curves/waves (e.g. inverted stationary wave).",
+                                items: {
+                                  type: "array",
+                                  items: { type: "number" },
+                                },
+                              },
+                              dashed: { type: "boolean" },
                               text: { type: "string" },
-                              tone: { type: "string", enum: ["blue", "red", "green", "orange"] },
+                              tone: { type: "string", enum: ["green", "red", "blue", "orange"] },
+                              order: { type: "integer" },
                             },
                             required: ["kind", "x1", "y1"],
                           },
@@ -4141,32 +4171,51 @@ async function createServer() {
           }
 
           const beatDiagramCues: DirectPdfDiagramCue[] = [];
+          const allowedCueKinds = new Set([
+            "axes",
+            "line",
+            "curve",
+            "arrow",
+            "dot",
+            "circle",
+            "checkmark",
+            "underline",
+            "label",
+          ]);
           if (Array.isArray(b.diagram_cues)) {
-            for (const rawCue of b.diagram_cues.slice(0, 6)) {
+            for (const rawCue of b.diagram_cues.slice(0, 12)) {
               if (!rawCue || typeof rawCue !== "object") continue;
               const c = rawCue as Record<string, unknown>;
-              const ck = String(c.kind || "");
-              if (ck !== "arrow" && ck !== "circle" && ck !== "label" && ck !== "underline") continue;
+              const ck = String(c.kind || "") as DirectPdfDiagramCue["kind"];
+              if (!allowedCueKinds.has(ck)) continue;
               const x1 = Number(c.x1);
               const y1 = Number(c.y1);
               if (!Number.isFinite(x1) || !Number.isFinite(y1)) continue;
               const normCoord = (v: number) => (v > 100 ? v / 1000 : v > 1.05 ? v / 100 : v);
-              const toneStr = String(c.tone || "red");
+              const clampX = (v: number) => Math.max(0.02, Math.min(0.98, normCoord(v)));
+              const clampY = (v: number) => Math.max(0.02, Math.min(0.96, normCoord(v)));
+              const rawPts = Array.isArray(c.points)
+                ? (c.points as unknown[])
+                    .filter((p): p is [number, number] => Array.isArray(p) && p.length >= 2 && Number.isFinite(Number(p[0])) && Number.isFinite(Number(p[1])))
+                    .slice(0, 24)
+                    .map(([px, py]) => [clampX(Number(px)), clampY(Number(py))] as [number, number])
+                : undefined;
+              const defaultTone = ck === "checkmark" ? "red" : "green";
+              const toneStr = String(c.tone || defaultTone);
               beatDiagramCues.push({
                 kind: ck,
-                x1: Math.max(0.02, Math.min(0.98, normCoord(x1))),
-                y1: Math.max(0.02, Math.min(0.96, normCoord(y1))),
-                x2: Number.isFinite(Number(c.x2))
-                  ? Math.max(0.02, Math.min(0.98, normCoord(Number(c.x2))))
-                  : undefined,
-                y2: Number.isFinite(Number(c.y2))
-                  ? Math.max(0.02, Math.min(0.96, normCoord(Number(c.y2))))
-                  : undefined,
-                text: typeof c.text === "string" ? c.text.trim().slice(0, 28) : undefined,
+                x1: clampX(x1),
+                y1: clampY(y1),
+                x2: Number.isFinite(Number(c.x2)) ? clampX(Number(c.x2)) : undefined,
+                y2: Number.isFinite(Number(c.y2)) ? clampY(Number(c.y2)) : undefined,
+                points: rawPts && rawPts.length >= 2 ? rawPts : undefined,
+                dashed: c.dashed === true,
+                text: typeof c.text === "string" ? c.text.trim().slice(0, 38) : undefined,
                 tone:
-                  toneStr === "blue" || toneStr === "green" || toneStr === "orange"
+                  toneStr === "blue" || toneStr === "green" || toneStr === "orange" || toneStr === "red"
                     ? toneStr
-                    : "red",
+                    : defaultTone,
+                order: Number.isFinite(Number(c.order)) ? Math.round(Number(c.order)) : undefined,
               });
             }
           }
@@ -5405,10 +5454,17 @@ async function createServer() {
           : undefined;
         const rebuildFinalAnswer =
           typeof planData.final_answer === "string" ? planData.final_answer : undefined;
-        const rebuildDebugBoxes =
-          body.debug_boxes === true ||
-          planData.debug_boxes === true ||
-          String(process.env.DEBUG_BOXES || "").toLowerCase() === "true";
+        // Strictly OFF unless explicitly requested on this rebuild (never resurrect stale saved debug borders!)
+        const rebuildDebugBoxes = body.debug_boxes === true;
+        const rebuildLayoutMode: "on_paper" | "split_whiteboard" =
+          body.pdf_layout_mode === "split_whiteboard" || planData.pdf_layout_mode === "split_whiteboard"
+            ? "split_whiteboard"
+            : "on_paper";
+        const rebuildCustomStrokes: DirectPdfCustomStroke[] = Array.isArray(body.custom_strokes)
+          ? (body.custom_strokes as DirectPdfCustomStroke[]).slice(0, 120)
+          : Array.isArray(planData.custom_strokes)
+            ? (planData.custom_strokes as DirectPdfCustomStroke[]).slice(0, 120)
+            : [];
 
         const rebuildExamBoard = normalizeExamBoardId(
           String(body.exam_board ?? planData.exam_board ?? "auto")
@@ -5440,6 +5496,8 @@ async function createServer() {
           steps: rebuildSteps,
           finalAnswer: rebuildFinalAnswer,
           questionBox,
+          customStrokes: rebuildCustomStrokes,
+          layoutMode: rebuildLayoutMode,
           penStyle,
           paperStyle: rawPaperStyle,
           cameraMode,
@@ -6413,9 +6471,7 @@ Return strictly valid JSON.`,
         pdf_layout_mode:
           req.body?.pdf_layout_mode === "split_whiteboard" ? "split_whiteboard" : "on_paper",
         explain_question_first: req.body?.explain_question_first !== false,
-        debug_boxes:
-          req.body?.debug_boxes === true ||
-          String(process.env.DEBUG_BOXES || "").toLowerCase() === "true",
+        debug_boxes: req.body?.debug_boxes === true,
         voice: String(req.body?.voice || "en-US-AndrewNeural"),
         speaker_persona: String(req.body?.speaker_persona || "standard"),
         custom_speaker_persona: String(req.body?.custom_speaker_persona || ""),

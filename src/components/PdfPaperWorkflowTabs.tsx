@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Check, ChevronRight, Clapperboard, FileText, Film, Loader2 } from "lucide-react";
+import { Check, ChevronRight, Clapperboard, FileText, Film, Loader2, Sparkles } from "lucide-react";
 import type {
   AspectRatio,
   ExamBoardId,
@@ -29,6 +29,7 @@ import {
   isValidBoundingBox,
   renderPdfPageRangeToImages,
 } from "../utils/pdfPageRenderer";
+import { SphereForcesDiagramExample } from "./paperWorkflow/AnimatedDiagramOverlay";
 import { HandwritingPadModal } from "./paperWorkflow/HandwritingPadModal";
 import { PaperStepOutput } from "./paperWorkflow/PaperStepOutput";
 import { PaperStepPlan } from "./paperWorkflow/PaperStepPlan";
@@ -143,6 +144,7 @@ export const PdfPaperWorkflowTabs: React.FC<PdfPaperWorkflowTabsProps> = ({
   const [handwritingPadQId, setHandwritingPadQId] = useState<string | null>(null);
   const [handwritingPadPageImg, setHandwritingPadPageImg] = useState<string | null>(null);
   const [loadingHandwritingPage, setLoadingHandwritingPage] = useState(false);
+  const [showDiagramDemo, setShowDiagramDemo] = useState(false);
 
   // Hoisted solving + packaging settings (defaults: Direct-on-PDF + Overflow, Both Clips + Master)
   const [settings, setSettings] = useState<PaperPlanSettings>(() =>
@@ -1046,12 +1048,13 @@ export const PdfPaperWorkflowTabs: React.FC<PdfPaperWorkflowTabsProps> = ({
 
   return (
     <div className="space-y-4">
-      {/* Sequential 3-Stage Top Stepper (matches Template Studio exactly) */}
+      {/* Sequential 3-Stage Top Stepper + Diagram Preview Launcher */}
       <nav
         aria-label="Long-PDF video solver sequence"
         className={`rounded-xl border p-2 ${stepperWrapCls}`}
       >
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-2">
+        <div className="flex flex-col lg:flex-row items-stretch lg:items-center gap-2">
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-2 flex-1">
           {steps.map((step, index) => {
             const Icon = step.icon;
             const active = activeStep === step.id;
@@ -1110,6 +1113,20 @@ export const PdfPaperWorkflowTabs: React.FC<PdfPaperWorkflowTabsProps> = ({
               </button>
             );
           })}
+          </div>
+          <button
+            type="button"
+            onClick={() => setShowDiagramDemo(true)}
+            title="Preview animated tutor-ink diagram drawing (forces, graphs, waves, checkmarks)"
+            className={`shrink-0 inline-flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-lg border text-xs font-semibold transition-colors ${
+              isLight
+                ? "border-emerald-200 bg-emerald-50 text-emerald-800 hover:bg-emerald-100"
+                : "border-emerald-500/30 bg-emerald-500/10 text-emerald-300 hover:bg-emerald-500/20"
+            }`}
+          >
+            <Sparkles className="w-3.5 h-3.5 shrink-0" />
+            <span>Diagram Preview</span>
+          </button>
         </div>
       </nav>
 
@@ -1212,6 +1229,10 @@ export const PdfPaperWorkflowTabs: React.FC<PdfPaperWorkflowTabsProps> = ({
           />
         );
       })()}
+
+      {showDiagramDemo && (
+        <SphereForcesDiagramExample onClose={() => setShowDiagramDemo(false)} />
+      )}
 
       {activeStep === "render" && (
         <PaperStepRender
